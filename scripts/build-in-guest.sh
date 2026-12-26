@@ -27,6 +27,9 @@ trap 'rm -f "$stage"' EXIT
 
 # Only the resulting ELF is returned on stdout. Build in a private directory
 # on the VM disk rather than consuming RAM for the unpacked compiler.
+# Perf pass (docs/perf.md): size-first codegen; override with
+# FERRITIN_BLOOD_BUILD_FLAGS. The flags travel as an argument, not the env.
+flags="${FERRITIN_BLOOD_BUILD_FLAGS:---opt z --lto full}"
 inputs | limactl shell --workdir=/ ferritin bash -ec '
   source /etc/os-release
   [[ "$ID" == fedora && "$VERSION_ID" == 45 && $(uname -m) == aarch64 ]]
@@ -35,9 +38,9 @@ inputs | limactl shell --workdir=/ ferritin bash -ec '
   trap "rm -rf -- \"$work\"" EXIT
   tar --no-same-owner -xf - -C "$work"
   cd "$work/nasd"
-  BLOOD_CPU=generic "$work/blood" build --release -o "$work/ferritin-nasd" >&2
+  BLOOD_CPU=generic "$work/blood" build --release $1 -o "$work/ferritin-nasd" >&2
   cat "$work/ferritin-nasd"
-' > "$stage"
+' bash "$flags" > "$stage"
 file "$stage" | grep -E 'ELF.*aarch64'
 chmod 755 "$stage"
 mv -f "$stage" bin/ferritin-nasd

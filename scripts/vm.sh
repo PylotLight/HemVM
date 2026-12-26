@@ -9,6 +9,6 @@ if [[ $# == 1 && $1 == shell ]]; then
 fi
 if [[ ! -x bin/ferritin || cli/main.blood -nt bin/ferritin || cli/inventory.blood -nt bin/ferritin || cli/package.blood -nt bin/ferritin ]]; then
   mkdir -p bin
-  (cd cli && blood build --release -o ../bin/ferritin) >&2
+  (cd cli && blood build --release ${FERRITIN_BLOOD_BUILD_FLAGS:---opt z --lto full} -o ../bin/ferritin) >&2
 fi
 exec bin/ferritin "$@"
