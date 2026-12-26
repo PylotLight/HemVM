@@ -2,26 +2,25 @@
 # Fixed transport helpers called by the Blood lifecycle controller.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima"
+export LIMA_HOME="$HOME/.ferritin-lima-v2"
 case "${1:-}" in
   check)
     limactl validate vm/lima.yaml
-    image=$(awk '/- location:/ {print $3}' vm/lima.yaml | tr -d '"')
-    image="$HOME/${image#\~/}"
-    digest=$(awk -F: '/digest:/ {print $3}' vm/lima.yaml)
-    printf '%s  %s\n' "$digest" "$image" | shasum -a 256 -c -
+    grep -Eq '^    digest: sha256:[0-9a-f]{64}$' vm/lima.yaml
+    command -v docker
+    bash scripts/build-in-guest.sh --check
     ;;
-  artifact)
-    file bin/ferritin-nasd | grep -E 'ELF.*aarch64' || { echo "Build the arm64 daemon first" >&2; exit 1; }
-    for source in nasd/*.blood nasd/*.c; do
-      if [[ $source -nt bin/ferritin-nasd ]]; then
-        echo "Rebuild the stale daemon with ./scripts/build.sh" >&2
-        exit 1
-      fi
-    done
+  ready)
+    cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
+    limactl shell --workdir=/ ferritin bash -ec '
+      source /etc/os-release
+      [[ $ID == fedora && $VERSION_ID == 45 && $(uname -m) == aarch64 ]]
+      docker info --format "{{.ServerVersion}}"
+    '
     ;;
   deploy)
     cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
+    PLATFORM=linux/arm64 bash scripts/run.sh --check
     COPYFILE_DISABLE=1 tar -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
       limactl shell --workdir=/ ferritin sudo -n sh -ec '
         set -eu
@@ -33,6 +32,8 @@ case "${1:-}" in
         install -D -m 755 "$stage/bin/ferritin-nasd" /opt/ferritin/bin/ferritin-nasd
         install -D -m 644 "$stage/web/index.html" /opt/ferritin/web/index.html
         install -m 644 "$stage/vm/ferritin.service" /etc/systemd/system/
+        restorecon -RF /opt/ferritin /etc/systemd/system/ferritin.service
+        systemd-analyze verify /etc/systemd/system/ferritin.service
         systemctl daemon-reload
         systemctl enable ferritin.service
         systemctl restart ferritin.service
