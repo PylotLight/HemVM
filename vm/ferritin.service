@@ -5,6 +5,15 @@
 # CAP_MKNOD lets losetup recover a missing /dev/loopN node inside the
 # service's own /dev (DevicePolicy=closed gives it a fresh tmpfs there).
 #
+# CAP_SYS_PTRACE + CAP_SYS_CHROOT: /proc/<pid>/ns/* carries a ptrace
+# access check, and setns into a mount namespace checks CAP_SYS_ADMIN and
+# CAP_SYS_CHROOT (mntns_install) — the ferritin user has neither without
+# these. The disk writer mounts through `nsenter --mount=/proc/1/ns/mnt`:
+# the service's own namespace is private (ProtectSystem + ReadWritePaths),
+# and a mount made inside it stays invisible to NFS/SMB clients and never
+# propagates out. The host namespace is the only one clients see; the
+# service namespace is a slave of it, so the mount propagates back in too.
+#
 # ReadWritePaths is one /etc mount, not per-file binds: the per-file
 # ReadWritePaths dance failed intermittently at the namespace step on
 # btrfs ("Failed to set up mount namespacing: /etc/shadow: Permission
@@ -23,8 +32,8 @@ Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD
-AmbientCapabilities=CAP_SYS_ADMIN CAP_MKNOD
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD CAP_SYS_PTRACE CAP_SYS_CHROOT
+AmbientCapabilities=CAP_SYS_ADMIN CAP_MKNOD CAP_SYS_PTRACE CAP_SYS_CHROOT
 DevicePolicy=closed
 # block-loop is the device-group form: all current and future loop
 # devices. A /dev/loop-* path glob only resolves against nodes that
