@@ -24,6 +24,17 @@ chown ferritin:ferritin /etc \
   /etc/subuid /etc/subgid
 chown ferritin:ferritin /home
 rm -f /etc/passwd.[0-9]* /etc/group.[0-9]* /etc/shadow.[0-9]* /etc/gshadow.[0-9]*
+# The daemon's useradd locks /etc/.pwd.lock (shadow-utils keeps one lock
+# file beside the account files); hand it over like the account files.
+chown ferritin:ferritin /etc/.pwd.lock 2>/dev/null || true
+# losetup needs the loop control node and free loop devices. Fedora's udev
+# ships /dev/loopN; a bare lima /dev can lack them, and the control node is
+# root:disk — so join the disk group and materialise the nodes once.
+id -nG ferritin | grep -qw disk || usermod -aG disk ferritin
+for i in 0 1 2 3 4 5 6 7; do
+  [ -e "/dev/loop$i" ] || mknod "/dev/loop$i" b 7 "$i"
+  chgrp disk "/dev/loop$i"; chmod 0660 "/dev/loop$i"
+done
 # The image's first user can carry an oversized subid range that pushes
 # every later allocation past SUB_UID_MAX ("Too many users"); clamp it to
 # the login.defs default count.
