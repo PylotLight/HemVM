@@ -34,6 +34,43 @@ for path in / /Users /tmp /private/tmp "$HOME" "$scratch/home" "$scratch/a,b" "$
   reject 1 --writable "$path" -- true
 done
 echo "Workspace opt-in and path guards passed"
+run_mock() {
+  local scenario=$1 expected=$2 actions=$3 rc=0
+  local root="$scratch/$1"
+  mkdir "$root"
+  /bin/bash tests/workspace-mock.sh "$scenario" "$root" "$project" "$scratch/link" \
+    >"$root/log" 2>&1 || rc=$?
+  if [[ $rc != "$expected" || $(cat "$root/actions") != "$actions" ]]; then
+    echo "unexpected $scenario status $rc or actions" >&2
+    cat "$root/log" "$root/actions" >&2
+    exit 1
+  fi
+  case "$scenario" in
+    partial|delete_error|leftover|replace_home|replace_guest)
+      [[ -e $root/session/dev && -e $root/session/marker ]]
+      grep -Fq "LIMA_HOME=$root/session" "$root/log" ;;
+    *) [[ ! -e $root/session ]] ;;
+  esac
+}
+normal='create start shell ping command stop delete '
+run_mock success 0 "$normal"
+run_mock command_error 42 "$normal"
+run_mock terminated 143 "$normal"
+run_mock stop_error 0 "$normal"
+run_mock delete_error 1 "$normal"
+run_mock leftover 1 "$normal"
+run_mock partial 1 'create '
+run_mock start_error 23 'create start stop delete '
+run_mock wrong_source 1 'create stop delete '
+run_mock drift 1 'create start stop delete '
+run_mock wrong_state 1 'create start stop delete '
+run_mock extra 1 'create start shell stop delete '
+run_mock readonly 1 'create start shell stop delete '
+run_mock ping_error 1 'create start shell ping stop delete '
+run_mock late_drift 1 'create start shell ping stop delete '
+run_mock replace_home 1 'create start shell ping command '
+run_mock replace_guest 1 'create start shell ping command '
+echo "Mock workspace mount, drift and lifecycle checks passed"
 [[ ${1-} == --live ]] || exit 0
 
 before=$(docker context show)

@@ -28,19 +28,39 @@ command -v docker >/dev/null && command -v limactl >/dev/null || fail "install D
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 unset BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
 LIMA_HOME=$(mktemp -d /private/tmp/fw.XXXXXXXX)
+readonly LIMA_HOME
 export LIMA_HOME LIMA_INSTANCE=dev
 export BUILDX_CONFIG="$LIMA_HOME/_buildx"
+identity() { stat -f '%d:%i' "$1"; }
+home_id=$(identity "$LIMA_HOME")
+guest_id=
+check_home() {
+  [[ -d $LIMA_HOME && ! -L $LIMA_HOME && -O $LIMA_HOME &&
+     $(identity "$LIMA_HOME") == "$home_id" ]] ||
+    fail "private directory changed, inspect LIMA_HOME=$LIMA_HOME"
+}
+check_guest() {
+  check_home
+  [[ -d $LIMA_HOME/dev && ! -L $LIMA_HOME/dev && -O $LIMA_HOME/dev &&
+     $(identity "$LIMA_HOME/dev") == "$guest_id" ]] ||
+    fail "guest directory changed, inspect LIMA_HOME=$LIMA_HOME"
+}
 cleanup() {
   local rc=$?
   trap - EXIT
-  if [[ -d $LIMA_HOME/dev ]]; then
-    limactl stop dev || echo "workspace: attempting forced cleanup" >&2
-    if ! limactl delete --force dev; then
-      echo "workspace: inspect remaining guest in LIMA_HOME=$LIMA_HOME" >&2
-      exit 1
-    fi
+  trap '' INT TERM HUP
+  check_home
+  if [[ -n $guest_id ]]; then
+    check_guest
+    limactl stop dev </dev/null || echo "workspace: attempting forced cleanup" >&2
+    check_guest
+    limactl delete --force dev </dev/null ||
+      fail "inspect remaining guest in LIMA_HOME=$LIMA_HOME"
   fi
-  rm -rf -- "$LIMA_HOME"
+  check_home
+  [[ ! -e $LIMA_HOME/dev && ! -L $LIMA_HOME/dev ]] ||
+    fail "inspect incomplete cleanup in LIMA_HOME=$LIMA_HOME"
+  rm -rf -- "$LIMA_HOME" || fail "inspect leftover LIMA_HOME=$LIMA_HOME"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -51,7 +71,7 @@ trap 'exit 129' HUP
 echo "Disposable guest dev in LIMA_HOME=$LIMA_HOME, writable project: $project" >&2
 # Lima resolves the pinned URL through its local download cache. Keep this
 # independent of the appliance template and its services and port mappings.
-limactl start --tty=false --name=dev --mount-only="$project:w" - <<'YAML'
+limactl create --tty=false --name=dev --mount-only="$project:w" - <<'YAML'
 minimumLimaVersion: 2.3.2
 vmType: vz
 arch: aarch64
@@ -96,11 +116,35 @@ portForwards:
     ignore: true
 YAML
 
-mounts=$(limactl shell --workdir=/ dev -- findmnt -rn -t virtiofs -o TARGET </dev/null)
-[[ $mounts == "${project// /\\x20}" ]] || fail "unexpected guest shares: $mounts"
+check_home
+guest_id=$(identity "$LIMA_HOME/dev")
+check_guest
+config="$LIMA_HOME/dev/lima.yaml"
+fingerprint() {
+  [[ -f $config && ! -L $config ]] && shasum -a 256 "$config"
+}
+created=$(fingerprint) || fail "missing workspace configuration"
+check_config() {
+  local actual
+  check_guest
+  actual=$(limactl list --format '{{.Status}} {{.Config.MountType}}{{range .Config.Mounts}} {{.Location}}:{{.MountPoint}}:{{.Writable}}{{end}}' dev </dev/null)
+  [[ $actual == "$1 virtiofs $project:$project:true" ]] ||
+    fail "unexpected workspace state or mounts: $actual"
+  [[ . -ef $project && ! -L $project && $(fingerprint) == "$created" ]] ||
+    fail "workspace project or configuration changed"
+}
+check_config Stopped
+limactl start --tty=false dev </dev/null
+check_config Running
+mounts=$(limactl shell --workdir=/ dev -- findmnt -rn -t virtiofs,9p,fuse.sshfs -o TARGET,VFS-OPTIONS,FSTYPE </dev/null)
+target=${project// /\\x20}
+[[ $mounts != *$'\n'* && ( $mounts == "$target rw virtiofs" ||
+   $mounts == "$target rw,"*' virtiofs' ) ]] ||
+  fail "unexpected guest shares: $mounts"
 socket="$LIMA_HOME/dev/sock/docker.sock"
 [[ $(curl -q --noproxy '*' -fsS --unix-socket "$socket" --max-time 3 \
   --retry 10 --retry-delay 1 --retry-all-errors http://localhost/_ping) == OK ]] ||
   fail "workspace Docker engine unavailable"
 export DOCKER_HOST="unix://$socket"
+check_config Running
 ("$@")
