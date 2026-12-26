@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Run the host scripts and their guest shell bodies with synthetic command
+# output. BASH_ENV supplies functions even to the nested bash invocations.
+if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
+  limactl() (
+    set -euo pipefail
+    if [[ $1 == list ]]; then echo Running; exit; fi
+    [[ $1 == shell && $2 == --workdir=/ && $3 == ferritin ]]
+    shift 3
+    case "$1" in
+      env)
+        export "$2" "$3"
+        code=$6 ;;
+      nice)
+        shift 6
+        code=$(cat) ;;
+      python3) exit 0 ;;
+      sudo)
+        if [[ $3 == unshare ]]; then
+          # Stop before the separate mount namespace and Unix RPC probe.
+          code=$(sed '/^mount -t tmpfs/,$d')
+          if [[ $scenario != missing-rpc ]]; then
+            code+=$'\necho FERRITIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=1'
+          fi
+        else
+          export "$4"
+          code=$7
+        fi ;;
+      *) exit 99 ;;
+    esac
+    code=${code//source \/etc\/os-release/ID=fedora VERSION_ID=45 PRETTY_NAME=Fedora}
+    code=${code//\/run\/ferritin-agent.lock/$HOME\/agent.lock}
+    code=${code//\/usr\/local\/bin\/lima-guestagent/$HOME\/agent}
+    bash -c "$code" mock "$@"
+  )
+  uname() { echo aarch64; }
+  flock() { : > "$HOME/locked"; }
+  file() { echo 'EFI handoff entry point x86-64 statically linked'; }
+  mkfs.fat() { :; }
+  mcopy() { :; }
+  mmd() { :; }
+  truncate() { :; }
+  mkfs.ext4() { :; }
+  dd() { :; }
+  ssh-keygen() { :; }
+  nice() { shift 2; "$@"; }
+  qemu-system-aarch64() { echo QEMU; }
+  tar() {
+    if [[ $1 == -xf ]]; then [[ -f $HOME/locked ]] || return 1; fi
+    command tar "$@"
+  }
+  sha256sum() {
+    case $1 in
+      -c) shasum -a 256 -c - ;;
+      /proc/42/exe)
+        if [[ $scenario == stuck || ( $scenario == stale && ! -e $HOME/restarted ) ]]; then
+          echo stale
+        else
+          echo "$mock_digest"
+        fi ;;
+      "$HOME"/agent.*)
+        if [[ $scenario == bad-archive ]]; then echo bad; else echo "$mock_digest"; fi ;;
+      *) echo "$mock_digest" ;;
+    esac
+  }
+  systemctl() {
+    case $1 in
+      show) echo 42 ;;
+      restart) : > "$HOME/restarted" ;;
+      is-active) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  ss() {
+    [[ $1 == -H ]] || return 0
+    local owner=42 cid=2
+    [[ $scenario != wrong-owner ]] || owner=420
+    [[ $scenario != wrong-peer ]] || cid=20
+    echo 'v_str LISTEN 0 4096 3:2222 *:* users:(("agent",pid=42,fd=3))'
+    echo "v_str ESTAB 0 0 3:2222 $cid:5000 users:((agent,pid=$owner,fd=4))"
+  }
+  timeout() {
+    case "$*" in
+      *qemu-system-x86_64*)
+        [[ -f $HOME/locked ]] || return 1
+        echo "Ferritin OS $xpin x86_64 UEFI64 pid1=init"
+        echo 'vda serial=ferritin-efi sectors=32768 ro=1'
+        echo 'vdb serial=ferritin-data-a sectors=65536 ro=0'
+        if [[ $* != *ferritin-data-b* ]]; then
+          [[ $scenario != early ]] || return 0
+          return 124
+        fi
+        if [[ $scenario != bad-iso || $* != *ferritin-x86_64.img* ]]; then
+          echo 'vdc serial=ferritin-data-b sectors=98304 ro=0'
+        fi
+        echo FERRITIN_X86_64_UEFI_OK ;;
+      *qemu-system-aarch64*)
+        echo "Linux version $apin (mock)"
+        echo '[ 0.1] Run /sbin/init as init process'
+        if [[ $* == *ferritin_qualify* ]]; then
+          echo 'UEFI firmware'
+          echo 'FERRITIN_HOSTKEY ssh-ed25519 AAAA'
+          echo FERRITIN_EFI_SSH_OK
+          [[ $scenario != missing-blood ]] || { echo FERRITIN_BOOT_OK; return; }
+        fi
+        echo FERRITIN_BLOOD_OK
+        [[ $scenario != partial ]] || { echo FERRITIN_BOOT_OK_EXTRA; return; }
+        printf 'FERRITIN_BOOT_OK\r\n' ;;
+      *ssh*) printf 'probe\nferritin\nLinux %s aarch64 GNU/Linux\n' "$apin" ;;
+      *) return 99 ;;
+    esac
+  }
+  return
+fi
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+HOME=$(mktemp -d)
+export HOME
+trap 'rm -rf -- "$HOME"' EXIT
+export BASH_ENV="$PWD/tests/lima-offline.sh" IMAGES="$HOME/images" FERRITIN_CI_STRICT=1
+export FERRITIN_GUESTAGENT="$HOME/archive.gz"
+export mock_digest=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
+kernel_pin() { sed -n 's/^BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="\([0-9.]*\)"$/\1/p' "$1"; }
+export apin=$(kernel_pin os/configs/ferritin_virt_defconfig)
+export xpin=$(kernel_pin os/x86_64/configs/ferritin_x86_64_defconfig)
+out=$HOME/ferritin-x86_64/out/images
+mkdir -p "$HOME/.ferritin-lima-v2/ferritin" "$IMAGES" "$out"
+ln -s "$PWD/vm/lima.yaml" "$HOME/.ferritin-lima-v2/ferritin/lima.yaml"
+for name in Image rootfs.ext2 QEMU_EFI.fd QEMU_VARS.fd; do echo mock > "$IMAGES/$name"; done
+echo mock > "$out/bzImage"
+echo mock > "$out/ferritin-x86_64.img"
+echo mock > "$HOME/agent"
+chmod +x "$HOME/agent"
+gzip -c "$HOME/agent" > "$FERRITIN_GUESTAGENT"
+run_case() {
+  local rc=0
+  rm -f "$HOME/locked"
+  scenario=$1 bash "$2" > "$HOME/result" 2>&1 || rc=$?
+  if [[ $rc != "$3" ]]; then
+    cat "$HOME/result" >&2
+    echo "$2 $1 returned $rc, expected $3" >&2
+    exit 1
+  fi
+  echo "PASS $2 $1"
+}
+run_case good tests/ferritin-in-ferritin.sh 0
+run_case missing-blood tests/ferritin-in-ferritin.sh 1
+run_case partial tests/ferritin-in-ferritin.sh 1
+run_case good tests/x86_64.sh 0
+run_case early tests/x86_64.sh 1
+run_case bad-iso tests/x86_64.sh 1
+run_case good tests/guestagent-vz.sh 0
+grep -q '^FERRITIN_GUESTAGENT_VSOCK_CONNECTED ' "$HOME/result"
+run_case wrong-owner tests/guestagent-vz.sh 1
+run_case wrong-peer tests/guestagent-vz.sh 1
+run_case missing-rpc tests/guestagent-vz.sh 1
+run_case stale tests/guestagent-vz.sh 1
+run_case bad-archive scripts/guestagent.sh 1
+run_case good scripts/guestagent.sh 0
+[[ ! -e $HOME/restarted ]]
+run_case stale scripts/guestagent.sh 0
+[[ -e $HOME/restarted ]]
+run_case stuck scripts/guestagent.sh 1
