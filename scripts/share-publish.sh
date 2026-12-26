@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Guest-local share publication state — scripted and idempotent
 # (docs/shares.md). scripts/share-packages.sh installs the optional
-# packages; this adds the state the live verification left by hand: the
-# ferritin and smb service drop-ins (publication variables,
-# ReadWritePaths, the registry handover), the smb.conf include, the
-# publication directories and the exportfs registry ownership.
+# packages. Deploy the socket helper and daemon before running this script.
 #
 # A fresh instance reaches full publication — NFS + Samba reachable,
 # shareteam ACL inheritance — with no manual steps:
@@ -33,6 +30,10 @@ set -euo pipefail
 # justifies restarting the services.
 changed=0
 units_changed=0
+[[ -x /opt/ferritin/bin/helper ]]
+systemctl is-active --quiet ferritin-helper.socket
+exec 9>/run/ferritin-publish.lock
+flock -x 9
 
 # --- shareteam: the ACL group the drop-in grants ----------------------
 if getent group shareteam >/dev/null 2>&1; then
@@ -53,7 +54,7 @@ if id admin >/dev/null 2>&1 && ! id -nG admin | tr ' ' '\n' | grep -qx shareteam
   echo "admin joined shareteam"
 fi
 
-# --- service drop-ins (the verified live-guest state, byte for byte) ---
+# --- service drop-in --------------------------------------------------
 write_unit_fragment() { # write_unit_fragment <path> — new content on stdin
   local path=$1 tmp
   tmp=$(mktemp "$path.XXXXXX")
@@ -68,49 +69,45 @@ write_unit_fragment() { # write_unit_fragment <path> — new content on stdin
   units_changed=1
   echo "wrote $path"
 }
-mkdir -p /etc/systemd/system/ferritin.service.d /etc/systemd/system/smb.service.d
+mkdir -p /etc/systemd/system/ferritin.service.d
 write_unit_fragment /etc/systemd/system/ferritin.service.d/share-publish.conf <<'DROPIN_FERRITIN'
+[Unit]
+Wants=smb.service nfs-server.service
+After=smb.service nfs-server.service
 [Service]
-# Opt-in publication + group ACLs (docs/shares.md). ProtectSystem=strict
-# makes everything outside ReadWritePaths read-only, and the reload
-# helpers write host-side state: exportfs locks /var/lib/nfs/etab, and
-# smbcontrol creates its registry socket and lock file under /var/lib.
-# List semantics append to the ReadWritePaths the unit already has.
 Environment=FERRITIN_NFS_DIR=/etc/exports.d
 Environment=FERRITIN_SAMBA_DIR=/etc/samba/ferritin
 Environment=FERRITIN_ACL_GROUP=shareteam
-ReadWritePaths=/var/lib/nfs /var/lib/samba
-# mkfs.ext4 leaves disks unlabeled; enforcing smbd/nfsd cannot traverse
-# unlabeled_t (docs/shares.md).
+ReadWritePaths=/etc/exports.d /etc/samba/ferritin
 Environment=FERRITIN_SELINUX_CONTEXT=samba_share_t
 DROPIN_FERRITIN
-write_unit_fragment /etc/systemd/system/smb.service.d/ferritin.conf <<'DROPIN_SMB'
-[Service]
-# The unprivileged ferritin service reloads published shares through
-# smbcontrol, and the DGRAM registry directories must be owned by
-# sec_initial_uid(): root for smbd, the ferritin user for its clients.
-# names.tdb is opened O_RDWR by the client as well. Hand them over
-# after every start, and back before the next one. The "-" ignores the
-# first start, when they do not exist yet.
-ExecStartPre=-/usr/bin/chown root:root /var/lib/samba/lock/msg.lock /var/lib/samba/private/msg.sock /var/lib/samba/lock/names.tdb
-ExecStartPost=/usr/bin/chown ferritin:ferritin /var/lib/samba/lock/msg.lock /var/lib/samba/private/msg.sock /var/lib/samba/lock/names.tdb
-DROPIN_SMB
 
-# --- publication directories + registry ownership ----------------------
-# The daemon writes the generated fragments into the two publication
-# directories as ferritin; install -d creates them when absent and
-# converges modes/owners when present. exportfs (ferritin) locks
-# /var/lib/nfs/etab, so the directory is the ferritin user's. The smb
-# drop-in hands the three registry files over around every smb start,
-# but they only exist once smbd has run — seed the ownership here too
-# so a fresh guest needs no manual chown.
-for dir in /etc/exports.d /etc/samba/ferritin /var/lib/nfs; do
-  install -d -m 0755 -o ferritin -g ferritin "$dir"
+# Retire the old registry handovers. Only the socket helper reloads
+# servers, so the daemon no longer needs any private Samba or NFS state.
+for unit in smb nfs-server; do
+  legacy=/etc/systemd/system/$unit.service.d/ferritin.conf
+  if [[ -f $legacy ]]; then
+    rm -f "$legacy"
+    changed=1
+    units_changed=1
+  fi
 done
 for path in /var/lib/samba/lock/msg.lock /var/lib/samba/private/msg.sock \
-  /var/lib/samba/lock/names.tdb; do
-  if [[ -e $path ]]; then
-    chown ferritin:ferritin "$path"
+  /var/lib/samba/lock/names.tdb /var/lib/nfs /var/lib/nfs/etab /var/lib/nfs/.etab.lock; do
+  if [[ -e $path && $(stat -c %U "$path") == ferritin ]]; then
+    chown -h root:root "$path"
+    changed=1
+  fi
+done
+if [[ $(stat -c '%U:%G:%a' /var/lib/samba/private) != root:root:700 ]]; then
+  install -d -o root -g root -m 0700 /var/lib/samba/private
+  changed=1
+fi
+for dir in /etc/exports.d /etc/samba/ferritin; do
+  if [[ ! -d $dir || $(stat -c '%U:%G:%a' "$dir") != ferritin:ferritin:755 ]]; then
+    install -d -m 0755 -o ferritin -g ferritin "$dir"
+    changed=1
+    units_changed=1
   fi
 done
 
@@ -121,26 +118,47 @@ if grep -qxF "$include_line" /etc/samba/smb.conf; then
 else
   printf '%s\n' "$include_line" >>/etc/samba/smb.conf
   changed=1
+  units_changed=1
   echo "added the smb.conf include"
 fi
 
-# --- labels, units, services ------------------------------------------
-# The unit fragments take systemd_unit_file_t, the include stays
-# samba_etc_t, and the new directories get the file_contexts defaults
-# the verified guest runs with (exports_t, samba_etc_t, var_lib_nfs_t).
-restorecon -RF /etc/systemd/system/ferritin.service.d \
-  /etc/systemd/system/smb.service.d /etc/samba/smb.conf \
-  /etc/exports.d /etc/samba/ferritin /var/lib/nfs
-
+restorecon -RF /etc/systemd/system/ferritin.service.d /etc/samba/smb.conf \
+  /etc/exports.d /etc/samba/ferritin
 systemctl daemon-reload
-systemd-analyze verify ferritin.service smb.service
-if ((units_changed)); then
-  # try-restart is a no-op while a service is not running yet; the
-  # fresh-instance path enables them right after the fragments land.
-  systemctl try-restart smb.service ferritin.service
+systemd-analyze verify ferritin.service smb.service nfs-server.service
+for unit in nfs-server.service smb.service; do
+  if ! systemctl is-enabled --quiet "$unit"; then
+    systemctl enable "$unit"
+    changed=1
+  fi
+  if ! systemctl is-active --quiet "$unit"; then
+    systemctl start "$unit"
+    changed=1
+    units_changed=1
+  fi
+done
+
+publication_ready() {
+  local state
+  state=$(curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8199/api/onboarding) || return 1
+  [[ $state == *'"publication":"ready"'* ]] || return 1
+  runuser -u ferritin -- cmp -s /var/lib/ferritin/exports/ferritin.exports /etc/exports.d/ferritin.exports &&
+    runuser -u ferritin -- cmp -s /var/lib/ferritin/exports/ferritin.conf /etc/samba/ferritin/ferritin.conf
+}
+# Startup regenerates both managed copies and reloads both servers.
+# Retry even when a previous attempt installed the drop-in before failing.
+if ((units_changed)) || ! systemctl is-active --quiet ferritin.service || ! publication_ready; then
+  systemctl restart ferritin.service
+  changed=1
+  for attempt in {1..60}; do
+    if publication_ready 2>/dev/null; then break; fi
+    sleep 1
+  done
 fi
-systemctl enable --now nfs-server smb
-systemctl is-active ferritin.service nfs-server smb.service
+for unit in ferritin.service nfs-server.service smb.service; do
+  systemctl is-active "$unit"
+done
+publication_ready || { echo "share publication failed verification" >&2; exit 1; }
 
 if ((changed)); then
   echo "share publication configured"

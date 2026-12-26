@@ -35,8 +35,7 @@ case "${1:-}" in
     ;;
   onboard)
     # First boot inside the guest: user, data disk, share — idempotent,
-    # real loop devices, real mount table. exportfs may be absent; the
-    # share job degrades to a note instead of failing.
+    # real loop devices and mounts. Network publication is opt-in.
     url=http://127.0.0.1:18199
     get() { curl -q --noproxy '*' -fsS --max-time 5 "$url$1"; }
     post() { curl -q --noproxy '*' -fsS --max-time 30 -H 'content-type: application/json' -d "$2" "$url$1"; }

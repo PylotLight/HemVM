@@ -1,9 +1,14 @@
 [Unit]
 # Phase 2: the daemon is a writer — users, loop-file disks, shares. The
-# ferritin system user owns the account files it must update; CAP_SYS_ADMIN
+# ferritin system user requests account changes over a local socket. CAP_SYS_ADMIN
 # (ambient) plus the loop device allowlist are what losetup/mount need, and
 # CAP_MKNOD lets losetup recover a missing /dev/loopN node inside the
 # service's own /dev (DevicePolicy=closed gives it a fresh tmpfs there).
+#
+# CAP_CHOWN: mkfs.ext4 leaves a fresh filesystem's root directory and
+# lost+found root-owned; the disk writer hands both to the ferritin
+# user before labelling them, because the security xattr is otherwise
+# settable only by the owner or a privileged process.
 #
 # CAP_SYS_PTRACE + CAP_SYS_CHROOT: /proc/<pid>/ns/* carries a ptrace
 # access check, and setns into a mount namespace checks CAP_SYS_ADMIN and
@@ -14,13 +19,9 @@
 # propagates out. The host namespace is the only one clients see; the
 # service namespace is a slave of it, so the mount propagates back in too.
 #
-# ReadWritePaths is one /etc mount, not per-file binds: the per-file
-# ReadWritePaths dance failed intermittently at the namespace step on
-# btrfs ("Failed to set up mount namespacing: /etc/shadow: Permission
-# denied"). /etc is intentionally writable for the management plane —
-# ProtectSystem=strict still guards /usr and /boot.
 Description=Ferritin management daemon (users, loop-file disks, shares)
-After=local-fs.target
+Requires=ferritin-helper.socket
+After=local-fs.target ferritin-helper.socket
 
 [Service]
 User=ferritin
@@ -32,16 +33,15 @@ Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD CAP_SYS_PTRACE CAP_SYS_CHROOT
-AmbientCapabilities=CAP_SYS_ADMIN CAP_MKNOD CAP_SYS_PTRACE CAP_SYS_CHROOT
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD CAP_CHOWN CAP_SYS_PTRACE CAP_SYS_CHROOT
+AmbientCapabilities=CAP_SYS_ADMIN CAP_MKNOD CAP_CHOWN CAP_SYS_PTRACE CAP_SYS_CHROOT
 DevicePolicy=closed
 # block-loop is the device-group form: all current and future loop
 # devices. A /dev/loop-* path glob only resolves against nodes that
 # exist at daemon-reload, and loop nodes are created on demand.
 DeviceAllow=/dev/loop-control
 DeviceAllow=block-loop
-ReadWritePaths=/etc /home
-Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=/opt/ferritin/helpers:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=FERRITIN_STATE=/var/lib/ferritin
 
 [Install]
