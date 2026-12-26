@@ -1,0 +1,19 @@
+[Unit]
+Description=Ferritin read-only management prototype
+After=local-fs.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/ferritin
+ExecStart=/opt/ferritin/bin/ferritin-nasd
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+DevicePolicy=closed
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+[Install]
+WantedBy=multi-user.target
