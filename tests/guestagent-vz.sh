@@ -23,25 +23,28 @@ if ! limactl shell --workdir=/ ferritin python3 -c 'import h2' 2>/dev/null; then
   echo "  limactl shell ferritin sudo dnf -y install python3-h2" >&2
   exit 1
 fi
-limactl shell --workdir=/ ferritin sudo -n bash -s <<'OUTER'
+limactl shell --workdir=/ ferritin sudo -n unshare --mount --propagation private bash -s <<'OUTER'
 set -euo pipefail
 # Same digest as os/external.mk, tests/guestagent.ts and scripts/guestagent.sh.
 pin=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
 got=$(sha256sum /usr/local/bin/lima-guestagent | cut -d " " -f1)
 [[ $got == "$pin" ]] || { echo "guest agent $got != $pin — run scripts/guestagent.sh" >&2; exit 1; }
 echo "guest agent pinned: $got"
-cid=$(ss -H -l --vsock | sed -nE 's/^.*([0-9]+):2222.*$/\1/p' | head -1)
+cid=$(ss -H -l --vsock | sed -nE 's/^.*[[:space:]]([0-9]+):2222[[:space:]].*$/\1/p' | head -1)
 [[ -n $cid ]] || { echo "no vsock listener on port 2222" >&2; exit 1; }
-ss -H -a --vsock | grep -Eq "ESTAB.*${cid}:2222[[:space:]]+2:[0-9]+" \
+ss -H -a --vsock | grep -Eq "ESTAB.*[[:space:]]${cid}:2222[[:space:]]+2:[0-9]+" \
   || { echo "no live host (CID 2) vsock connection to ${cid}:2222" >&2; exit 1; }
 echo "host vsock channel live: ${cid}:2222 <- 2:*"
 # Second instance of the same pinned binary, on its unix-socket listener,
 # so a guest-local client can reach the gRPC server. Isolated runtime dir;
 # removed with the instance.
+# The pinned agent uses a fixed socket basename outside --runtime-dir.
+# Give each probe its own /run, destroyed on namespace exit.
+mount -t tmpfs -o mode=0700,nosuid,nodev tmpfs /run
 tmp=$(mktemp -d /run/frt-agent.XXXXXX)
 /usr/local/bin/lima-guestagent daemon --runtime-dir="$tmp" >/dev/null 2>&1 &
 agent=$!
-cleanup() { kill "$agent" 2>/dev/null || true; rm -rf "$tmp"; rm -f /run/lima-guestagent.sock; }
+cleanup() { kill "$agent" 2>/dev/null || true; wait "$agent" || true; }
 trap cleanup EXIT
 for _ in $(seq 1 50); do [ -S /run/lima-guestagent.sock ] && break; sleep 0.1; done
 [ -S /run/lima-guestagent.sock ] || { echo "second agent never opened its socket" >&2; exit 1; }
