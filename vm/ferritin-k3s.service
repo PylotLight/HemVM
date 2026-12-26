@@ -1,0 +1,19 @@
+[Unit]
+Description=Ferritin single-node Kubernetes
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=notify
+Delegate=yes
+KillMode=process
+LimitNOFILE=1048576
+TasksMax=infinity
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=300
+ExecStart=/usr/local/bin/k3s server --docker --node-name=ferritin --disable=traefik --write-kubeconfig-mode=0600 --prefer-bundled-bin
+
+[Install]
+WantedBy=multi-user.target

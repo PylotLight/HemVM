@@ -62,6 +62,9 @@ fn manage(op: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, std.s
             return false
         }
         if op == "benchmark" { return step("bash", ["scripts/docker.sh", "benchmark"])? }
+        if op == "cluster-up" { return step("bash", ["scripts/k3s.sh", "up"])? }
+        if op == "cluster-status" { return step("bash", ["scripts/k3s.sh", "status"])? }
+        if op == "cluster-connect" { return step("bash", ["scripts/k3s.sh", "connect"])? }
         if op != "smoke" { return false }
         return step("bash", ["scripts/guest.sh", "smoke"])? && step("bash", ["scripts/docker.sh", "smoke"])?
     }
@@ -77,9 +80,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "audit" { return audit_stdin() }
-        let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark"]
+        let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark",
+                               "cluster-up", "cluster-status", "cluster-connect"]
         if args.len() != 1 || !verbs.contains(args[0]) {
-            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|smoke|benchmark|stop")
+            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|smoke|benchmark|cluster-up|cluster-status|cluster-connect|stop")
             return 2u8
         }
         let home = std.sys.Env.var("HOME").unwrap_or("")
