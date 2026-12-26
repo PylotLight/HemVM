@@ -143,6 +143,19 @@ the console back (`kmsconvt@tty1`); `de.sh shot NAME` writes
 - [de-labwc-headless.png](assets/de-labwc-headless.png) — guest-side
   `grim` of the headless labwc + foot session.
 
+## Display window fit
+
+lima 2.3.2 recreates the VZ display window at **1920x1240** on every guest
+start — there is no display-size config key — which overflows a 1728x1117
+point screen (a 3456x2234 Retina panel at 2x): the window is clipped on both
+sides and, being larger than the screen, effectively cannot be dragged back.
+The VZ window is **aspect-locked to the guest scanout**, so resizing it lets
+the width auto-compute; on a 1728x1117 screen a requested 1728x1092 lands at
+1684x1092 and fits entirely on screen. `scripts/display-fit.sh` re-applies
+that fit via System Events (the window ignores hand drags); run it after
+`limactl start`. Idempotent. This is a mac-side convenience, not a guest
+change — the scanout itself is untouched.
+
 ## Left / next
 
 - Hand input: a virtio-input path (or a VNC attach) if the desktop must
