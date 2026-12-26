@@ -13,6 +13,22 @@ fi
 guest() { limactl shell --workdir=/ ferritin "$@" >/dev/null; }
 get() { curl -q --noproxy '*' -fs --max-time 5 "http://127.0.0.1:18199/api/$1"; }
 result=0
+if names=$(limactl list --format '{{.Name}}'); then
+  if [[ $names != ferritin ]]; then
+    echo "Unexpected instance inventory in the dedicated Lima home"
+    result=1
+  fi
+else
+  echo "Instance inventory unavailable"
+  result=1
+fi
+# Network processes can outlive their last instance. Never signal a PID
+# from a stale file or inspect another application's Lima home.
+for pidfile in "$LIMA_HOME"/_networks/*/*.pid; do
+  [[ -f $pidfile ]] || continue
+  echo "Additional Lima network state present; inspect before cleanup"
+  break
+done
 if ! command -v jq >/dev/null; then
   echo "Doctor requires jq on the host"
   exit 1

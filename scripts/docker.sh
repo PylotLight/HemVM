@@ -29,6 +29,12 @@ if [[ $1 == connect ]]; then
   fi
 fi
 verify_context
+# A matching URI alone cannot identify a stale or misdirected forward.
+# Compare both ends before allowing builds or disposable containers.
+guest_id=$(LIMA_HOME="$HOME/.ferritin-lima-v2" limactl shell --workdir=/ ferritin docker --host unix:///var/run/docker.sock info --format '{{.ID}}')
+host_id=$(engine info --format '{{.ID}}')
+[[ -n "$guest_id" && $guest_id == "$host_id" ]] ||
+  fail "Forwarded Docker engine does not match the Ferritin guest"
 
 case "$1" in
   connect)

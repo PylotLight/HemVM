@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LIMA_HOME="$HOME/.ferritin-lima-v2"
+if [[ ${1:-} != check ]]; then
+  cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
+fi
 case "${1:-}" in
   check)
     limactl validate vm/lima.yaml
@@ -11,7 +14,6 @@ case "${1:-}" in
     bash scripts/build-in-guest.sh --check
     ;;
   ready)
-    cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
     limactl shell --workdir=/ ferritin bash -ec '
       source /etc/os-release
       [[ $ID == fedora && $VERSION_ID == 45 && $(uname -m) == aarch64 ]]
@@ -19,14 +21,13 @@ case "${1:-}" in
     '
     ;;
   deploy)
-    cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
     PLATFORM=linux/arm64 bash scripts/run.sh --check
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
       limactl shell --workdir=/ ferritin sudo -n sh -ec "$(cat vm/install.sh)"
     ;;
   smoke)
     url=http://127.0.0.1:18199
-    curl -q --noproxy '*' -fsS --max-time 3 --retry 5 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -F '"name":"ferritin"'
+    curl -q --noproxy '*' -fsS --max-time 3 --retry 45 --retry-delay 1 --retry-max-time 60 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -F '"name":"ferritin"'
     inventory=$(curl -q --noproxy '*' -fsS --max-time 5 "$url/api/inventory")
     printf '%s\n' "$inventory" | grep -F '"type":"disk"'
     printf '%s\n' "$inventory" | bin/ferritin audit

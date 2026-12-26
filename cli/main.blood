@@ -33,18 +33,26 @@ priv fn action(exists: bool, matches: bool, status: str) -> Action {
 fn manage(op: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     if op == "doctor" { return step("bash", ["cli/doctor.sh"])? }
-    if op == "status" { return step("limactl", ["list", "ferritin"])? }
-    if op == "stop" { return step("limactl", ["stop", "ferritin"])? }
     if op == "check" || op == "start" {
         if !step("bash", ["scripts/guest.sh", "check"])? { return false }
     }
     let config = std.path.join(home, "ferritin/lima.yaml")
     let exists = std.sys.Fs.exists(config)?
-    let same = !exists || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text("vm/lima.yaml")?
-    if !same {
-        std.sys.Stdio.eprintln("Instance configuration differs from vm/lima.yaml. Refusing to provision.")
+    if !exists && std.sys.Fs.exists(std.path.join(home, "ferritin"))? {
+        std.sys.Stdio.eprintln("Incomplete Ferritin instance: missing lima.yaml. Inspect the instance directory.")
         return false
     }
+    if !exists && (op == "status" || op == "stop" || op == "delete") {
+        std.sys.Stdio.eprintln("Ferritin instance absent")
+        return true
+    }
+    let same = !exists || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text("vm/lima.yaml")?
+    if !same {
+        std.sys.Stdio.eprintln("Instance configuration differs from vm/lima.yaml. Inspect drift before continuing.")
+        if op == "status" { return step("limactl", ["list", "ferritin"])? }
+        return false
+    }
+    if op == "status" { return step("limactl", ["list", "ferritin"])? }
     let status = ""
     if exists {
         let result = run("limactl", ["list", "--format", "{{.Status}}", "ferritin"])?
@@ -57,6 +65,16 @@ fn manage(op: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, std.s
         return false
     }
     if op == "check" { return true }
+    if op == "stop" || op == "delete" {
+        if op == "delete" && next != .Boot {
+            std.sys.Stdio.eprintln("Stop Ferritin before deleting its virtual disk")
+            return false
+        }
+        if !step("bash", ["scripts/k3s.sh", "disconnect"])? { return false }
+        if op == "delete" { return step("limactl", ["delete", "-y", "ferritin"])? }
+        if next == .Boot { return true }
+        return step("limactl", ["stop", "ferritin"])?
+    }
     if op != "start" {
         if next != .Deploy {
             std.sys.Stdio.eprintln("Start the Ferritin guest first")
@@ -84,8 +102,9 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "audit" { return audit_stdin() }
         let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark",
                                "cluster-up", "cluster-status", "cluster-connect", "onboard", "doctor"]
-        if args.len() != 1 || !verbs.contains(args[0]) {
-            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop")
+        let confirmed = args.len() == 2 && args[0] == "delete" && args[1] == "ferritin"
+        if !confirmed && (args.len() != 1 || !verbs.contains(args[0])) {
+            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete ferritin")
             return 2u8
         }
         let home = std.sys.Env.var("HOME").unwrap_or("")

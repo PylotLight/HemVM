@@ -17,22 +17,29 @@ guest_ip() {
 }
 connect() {
   local ip
+  created=0
   ip=$(guest_ip)
+  stage=$(mktemp "$vm/.kubeconfig.XXXXXXXX")
+  # Only unwind a master opened by this invocation. Existing clients
+  # may rely on a previously established connection.
+  trap 'rm -f "$stage"; if ((created)); then tunnel -O exit || true; fi' EXIT
   # ServiceLB uses netfilter, so Lima's socket discovery cannot see its ports.
   if ! connected; then
     tunnel -o ControlMaster=yes -o ControlPersist=no -o ExitOnForwardFailure=yes \
       -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -fNT \
       -L 127.0.0.1:16443:127.0.0.1:6443 \
       -L "127.0.0.1:18081:$ip:8081" -L "127.0.0.1:18082:$ip:8082"
+    created=1
   fi
-  stage=$(mktemp "$vm/.kubeconfig.XXXXXXXX")
-  trap 'rm -f "$stage"' EXIT
   guest sudo -n cat /etc/rancher/k3s/k3s.yaml |
     sed -e 's|https://127\.0\.0\.1:6443$|https://127.0.0.1:16443|' \
         -e 's/: default$/: ferritin/' > "$stage"
-  grep -qx '    server: https://127.0.0.1:16443' "$stage"
+  # Fail closed if a changed kubeconfig could direct kubectl elsewhere.
+  [[ $(grep -Ec '^[[:space:]]*server:' "$stage") == 1 ]]
+  grep -qx '    server: https://127\.0\.0\.1:16443' "$stage"
   kubectl --kubeconfig "$stage" --context ferritin wait --for=condition=Ready node/ferritin --timeout=120s
   mv -f "$stage" "$KUBECONFIG"
+  trap - EXIT
   echo "KUBECONFIG=$KUBECONFIG"
 }
 cmp vm/lima.yaml "$vm/lima.yaml"

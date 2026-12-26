@@ -16,6 +16,7 @@ docker() {
     "context create ferritin --docker host=$expected") ;;
     'context inspect ferritin --format {{.Endpoints.docker.Host}}')
       if [[ $mode == collision ]]; then echo unix:///other; else echo "$expected"; fi ;;
+    '--context ferritin info --format {{.ID}}') echo ferritin-id ;;
     '--context ferritin version --format '*|'--context ferritin info --format '*) ;;
     '--context ferritin build --quiet -')
       definition=$(cat)
@@ -27,6 +28,12 @@ docker() {
     "--context ferritin container rm --force $cid"|"--context ferritin image rm sha256:$digest") ;;
     *) exit 31 ;;
   esac
+}
+
+limactl() {
+  [[ $LIMA_HOME == /mock-home/.ferritin-lima-v2 &&
+     $* == 'shell --workdir=/ ferritin docker --host unix:///var/run/docker.sock info --format {{.ID}}' ]] || exit 35
+  if [[ $mode == wrongengine ]]; then echo wrong-id; else echo ferritin-id; fi
 }
 
 curl() {
@@ -65,6 +72,8 @@ exercise collision connect 1
 [[ $trace != *"--context ferritin"* && $trace != *"context create"* ]]
 exercise collision smoke 1
 [[ $trace != *"--context ferritin"* ]]
+exercise wrongengine smoke 1
+[[ $trace != *"--context ferritin build"* ]]
 exercise ready smoke 0
 [[ $trace == *"container rm --force $cid"*"image rm sha256:$digest"* ]]
 exercise stale smoke 1
