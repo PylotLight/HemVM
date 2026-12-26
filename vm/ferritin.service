@@ -1,19 +1,37 @@
 [Unit]
-Description=Ferritin read-only management prototype
+# Phase 2: the daemon is a writer — users, loop-file disks, shares. The
+# ferritin system user owns the account files it must update; CAP_SYS_ADMIN
+# (ambient) plus the loop device allowlist are what losetup/mount need.
+#
+# ReadWritePaths is one /etc mount, not per-file binds: the per-file
+# ReadWritePaths dance failed intermittently at the namespace step on
+# btrfs ("Failed to set up mount namespacing: /etc/shadow: Permission
+# denied"). /etc is intentionally writable for the management plane —
+# ProtectSystem=strict still guards /usr and /boot.
+Description=Ferritin management daemon (users, loop-file disks, shares)
 After=local-fs.target
 
 [Service]
-DynamicUser=yes
+User=ferritin
+Group=ferritin
+StateDirectory=ferritin
 WorkingDirectory=/opt/ferritin
 ExecStart=/opt/ferritin/bin/ferritin-nasd
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=yes
-CapabilityBoundingSet=
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
 DevicePolicy=closed
+# block-loop is the device-group form: all current and future loop
+# devices. A /dev/loop-* path glob only resolves against nodes that
+# exist at daemon-reload, and loop nodes are created on demand.
+DeviceAllow=/dev/loop-control
+DeviceAllow=block-loop
+ReadWritePaths=/etc /home
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=FERRITIN_STATE=/var/lib/ferritin
 
 [Install]
 WantedBy=multi-user.target
