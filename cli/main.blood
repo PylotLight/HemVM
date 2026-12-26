@@ -32,6 +32,7 @@ priv fn action(exists: bool, matches: bool, status: str) -> Action {
 
 fn manage(op: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
+    if op == "doctor" { return step("bash", ["cli/doctor.sh"])? }
     if op == "status" { return step("limactl", ["list", "ferritin"])? }
     if op == "stop" { return step("limactl", ["stop", "ferritin"])? }
     if op == "check" || op == "start" {
@@ -82,9 +83,9 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "audit" { return audit_stdin() }
         let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark",
-                               "cluster-up", "cluster-status", "cluster-connect", "onboard"]
+                               "cluster-up", "cluster-status", "cluster-connect", "onboard", "doctor"]
         if args.len() != 1 || !verbs.contains(args[0]) {
-            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|stop")
+            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop")
             return 2u8
         }
         let home = std.sys.Env.var("HOME").unwrap_or("")
