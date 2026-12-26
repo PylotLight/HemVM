@@ -1,0 +1,87 @@
+# Full-stack request path — nginx showcase
+
+The point of this doc: one `curl` from the Mac, proven end to end through
+every layer of the fleet, so any layer breakage shows up as a visible
+failure instead of a guess.
+
+```
+Mac (ferritin-host layer)
+  curl http://127.0.0.1:18081
+    │  SSH mux tunnel — scripts/k3s.sh connect
+    │  -L 18081:GUEST_IP:8081   (tunnel also carries 16443->6443, 18082->8082)
+    ▼
+ferritin VM (ferritin-vm layer — lima 2.3.2 + VZ today)
+  guest networking, eth0 = 192.168.5.15 at write time
+    ▼
+guest OS (the OS layer — Fedora 45 reference today, ferritin-os in production)
+  k3s node "ferritin" (v1.37.4+k3s1)
+    ▼
+k3s ServiceLB (svclb-nginx pod, kube-system)
+  binds hostPort 8081 on the node via NETFILTER
+    │  -> nodePort 32630 -> ClusterIP 10.43.131.170:8081
+    ▼
+nginx pod (default/nginx, nginx:alpine, 10.42.0.33:80)
+```
+
+## Evidence (2026-12-27, live guest)
+
+| Check | Result |
+| --- | --- |
+| `deployment/nginx` rollout | `successfully rolled out` (1/1 Ready) |
+| `svclb-nginx-102be521-5pl8t` | Running (kube-system) |
+| guest-side `curl http://192.168.5.15:8081` | **200** |
+| Mac-side `curl http://127.0.0.1:18081` | **200**, `<title>Welcome to nginx!</title>` |
+| Service | LoadBalancer, EXTERNAL-IP 192.168.5.15, `8081:32630/TCP` |
+
+## Reproduce
+
+```sh
+# 1. tunnel + kubeconfig (idempotent; fails closed on drift)
+bash scripts/k3s.sh connect
+
+# 2. deploy
+limactl copy deploy/nginx.yaml ferritin:/tmp/nginx.yaml
+limactl shell ferritin -- sudo k3s kubectl apply -f /tmp/nginx.yaml
+
+# 3. reach it
+curl http://127.0.0.1:18081        # Welcome to nginx!
+```
+
+Tear down with `limactl shell ferritin -- sudo k3s kubectl delete -f
+/tmp/nginx.yaml`. For other ServiceLB TCP ports while the showcase lives:
+`bash scripts/k3s.sh forward GUEST_PORT HOST_PORT` (lasts until Ctrl-C).
+
+## Things to be aware of
+
+1. **ServiceLB uses netfilter, so Lima's socket discovery cannot see its
+   hostPorts.** That is why `scripts/k3s.sh` opens explicit `-L` tunnels to
+   the guest IP (8081/8082) instead of relying on lima's automatic port
+   detection. If you add a LoadBalancer service on a new port, you must add
+   a matching tunnel (`k3s.sh forward`) — the pod will be Ready and the
+   guest-side curl will work, and the Mac will still see nothing.
+2. **The guest IP is discovered at connect time, never hardcoded.** It can
+   change across guest restarts; `k3s.sh` re-reads it (`guest_ip()`). Same
+   for the SSH port — go through limactl/`k3s.sh`, never a pinned number.
+3. **svclb hostPort contention.** Two LoadBalancer services wanting the same
+   port collide on the node's hostPorts; the CI k3s stage prunes stray
+   `ferritin-test-*` namespaces for exactly this reason. Before the demo
+   deployments were pruned, `curl 127.0.0.1:18081/18082` returned 000 —
+   expected, not drift. Now 18081 carries nginx.
+4. **Sizing.** The guest has 2 CPU / 2 GiB; nginx:alpine idles around
+   ~10 MiB. The c6 rule still holds: idle sets under ~300 MiB fit alongside
+   k3s. Raise `replicas` above 1 to watch svclb balance across pods.
+5. **No registry needed single-node.** cri-dockerd shares the Docker image
+   store; `nginx:alpine` pulled straight from Docker Hub. An embedded
+   registry (registry:2/zot) only becomes interesting at multi-node.
+6. **The tunnel lives with `k3s.sh connect`.** It is a master connection
+   with fixed forwards; `k3s.sh disconnect` unwinds it, and `connect`
+   refuses to double-open (only the invocation that created the master
+   unwinds it on failure).
+7. **Layer naming** (docs/stack-map.md): Mac side = ferritin-host
+   (k3s.sh + limactl); VM engine = ferritin-vm (lima consumed today, native
+   VZ manager the north star); guest = the OS layer (Fedora 45 reference
+   today, ferritin-os the production target); management plane = Blood /
+   ferritin-nasd. The showcase exercises the first four; nasd governs
+   disks/shares/users underneath.
+8. **Display note** (P1): the lima display window is aspect-locked to the
+   guest scanout — run `scripts/display-fit.sh` after each guest start.
