@@ -51,7 +51,11 @@ separate things matter here:
 The aesthetic is therefore a *design language*: borderless pill controls,
 one translucent material, hairline borders, 16 pt radii, whisper translucency
 instead of opaque cards, teal accent on a near-neutral dark palette. It is
-portable to any renderer — including CSS.
+portable to any renderer — including CSS. Surffish's own web side already
+proves the port: `poc/fishkit/resources/newtab.html` is its only CSS and
+uses the same tokens (`--accent: #7ee8da` over a dark backdrop) with
+`backdrop-filter: blur(…) saturate(…)` cards — the recipe the portal
+follows.
 
 ### Blood 0.0.23 — UI and graphics capabilities
 
@@ -155,7 +159,28 @@ file is the same design system in a different renderer.
 
 ## Evidence
 
-- Guest portal screenshot (post-deploy): `docs/assets/portal-glass.png`.
-- `bash scripts/test-host.sh` — C handler suite (users/disks/shares/onboarding).
-- `bash tests/portal.sh` — the portal file's contract (screens, tokens, routes).
-- `scripts/ci.sh` — the portal stage runs `tests/portal.sh`.
+Captured 2026-12-27 from the live guest portal at `127.0.0.1:18199`
+(daemon redeployed with the new portal; guest onboarded: user `admin`,
+loop-file disk `data0` mounted ext4, share `data` exported,
+`/api/onboarding` complete):
+
+- `docs/assets/portal-overview.png` — Overview: onboarding-complete banner
+  with step chips, system facts, health + clock pills.
+- `docs/assets/portal-inventory.png` — Inventory: the lsblk device table.
+- `docs/assets/portal-disks.png` — Disks: managed `data0` row with mount
+  chip + remove action; candidates with one primary reason per row
+  (`not_whole_disk`, `mounted_or_active`, `has_dependents`).
+- `docs/assets/portal-shares.png` — Shares: `data` on `data0` with its path.
+- `docs/assets/portal-users.png` — Users: managed `admin` (uid 1000,
+  `/home/admin`, `/bin/bash`, on-system chip).
+- `docs/assets/portal-jobs.png` — Jobs: verb row and job history.
+
+Contract and suite:
+
+- `bash tests/portal.sh` — 31 static checks (screens, API routes, tokens,
+  components, a11y/reduce-transparency); wired as the `portal` stage of
+  `scripts/ci.sh`.
+- `bash scripts/test-host.sh` — C handler suite (users/disks/shares/
+  onboarding) green against the same daemon build.
+- `bash scripts/guest.sh onboard` — the guest passes end-to-end over the
+  redeployed daemon.
