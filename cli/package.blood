@@ -1,0 +1,8 @@
+Package {
+    name: "ferritin.cli"
+    entry: "ferritin.cli.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    batches: [
+        Batch { name: "ferritin.cli", marks: [.Leaf], include: ["main.blood", "inventory.blood"] }
+    ]
+}

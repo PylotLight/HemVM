@@ -1,0 +1,77 @@
+namespace ferritin.cli
+
+@derive(std.Json)
+struct Device {
+    name: str, size: u64, r#type: str, mountpoint: str,
+    tran: str, model: str, parent: str, read_only: bool,
+}
+
+@derive(std.Json)
+struct Inventory { devices: Vec<Device> }
+
+@derive(std.Json)
+struct Finding { name: str, blocked: bool, reason: str }
+
+// One primary reason per row. Even a seemingly empty disk lacks stable
+// identity, signature checks and an authoritative view of host use.
+priv fn reason(d: Device, rows: Vec<Device>) -> str {
+    if d.name.is_empty() || d.size == 0 { return "incomplete" }
+    let seen = false
+    let child = false
+    for row in rows {
+        if row.name == d.name {
+            if seen { return "ambiguous_name" }
+            seen = true
+        }
+        if row.parent == d.name { child = true }
+    }
+    if d.mountpoint == "/" { return "system_root" }
+    if !d.mountpoint.is_empty() { return "mounted_or_active" }
+    if d.read_only { return "read_only" }
+    if d.r#type != "disk" || !d.parent.is_empty() { return "not_whole_disk" }
+    if child { return "has_dependents" }
+    "unverified_ownership"
+}
+
+priv fn audit(text: str) -> str fails { std.json.Bad } {
+    let inventory = std.json.decode<Inventory>(text)?
+    let findings: Vec<Finding> = []
+    for disk in inventory.devices {
+        findings.push(Finding {
+            name: disk.name.clone(), blocked: true,
+            reason: reason(disk, inventory.devices),
+        })
+    }
+    std.json.encode(findings)
+}
+
+fn audit_stdin() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(4194304)?
+        let result = audit(input.to_str()?)?
+        std.sys.Stdio.write_out(std.bytes.of_str("$result\n"))?
+        0u8
+    } catch {
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid inventory JSON"); 1u8 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("Invalid inventory encoding"); 1u8 },
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Inventory I/O error"); 1u8 },
+    }
+}
+
+test "inventory never authorizes writes" {
+    let json = r#"{"devices":[{"name":"vda","size":4096,"type":"disk","mountpoint":"","tran":"","model":"","parent":"","read_only":false}]}"#
+    let report = audit(json)?
+    assert report.contains("unverified_ownership")
+    assert report.contains(r#""blocked":true"#)
+    assert audit(json.replace("false", "true"))?.contains("read_only")
+    assert audit(json.replace("disk", "part"))?.contains("not_whole_disk")
+}
+
+test "system ancestors and duplicate identities remain blocked" {
+    let disk = r#"{"name":"vda","size":4096,"type":"disk","mountpoint":"","tran":"","model":"","parent":"","read_only":false}"#
+    let root = r#"{"name":"vda1","size":2048,"type":"part","mountpoint":"/","tran":"","model":"","parent":"vda","read_only":false}"#
+    let report = audit("{\"devices\":[$disk,$root]}")?
+    assert report.contains("system_root")
+    assert report.contains("has_dependents")
+    assert audit("{\"devices\":[$disk,$disk]}")?.contains("ambiguous_name")
+}
