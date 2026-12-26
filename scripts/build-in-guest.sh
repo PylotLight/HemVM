@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LIMA_HOME="$HOME/.ferritin-lima-v2"
-export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.21}"
+export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.23}"
 [[ ${PLATFORM:-linux/arm64} == linux/arm64 ]] || { echo "The Lima guest is ARM64" >&2; exit 2; }
 PLATFORM=linux/arm64 bash scripts/build.sh --check
 
