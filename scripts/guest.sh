@@ -33,5 +33,26 @@ case "${1:-}" in
     curl -q --noproxy '*' -fsS --max-time 5 -H 'Content-Type: application/json' -d '{"verb":"lsblk"}' "$url/api/jobs" | grep -F '"state":"done"'
     curl -q --noproxy '*' -fsS --max-time 5 "$url/" | grep -i '<title>.*ferritin'
     ;;
+  onboard)
+    # First boot inside the guest: user, data disk, share — idempotent,
+    # real loop devices, real mount table. exportfs may be absent; the
+    # share job degrades to a note instead of failing.
+    url=http://127.0.0.1:18199
+    get() { curl -q --noproxy '*' -fsS --max-time 5 "$url$1"; }
+    post() { curl -q --noproxy '*' -fsS --max-time 30 -H 'content-type: application/json' -d "$2" "$url$1"; }
+    get /api/health | grep -F '"name":"ferritin"'
+    if ! get /api/users | grep -qF '"name":"admin"'; then
+      post /api/users '{"name":"admin"}' | grep -F '"state":"done"'
+    fi
+    if ! get /api/disks | grep -qF '"name":"data0"'; then
+      post /api/disks '{"name":"data0","size_mb":256}' | grep -F '"state":"done"'
+    fi
+    get /api/disks | grep -F '"name":"data0"' | grep -F '"mounted":true'
+    if ! get /api/shares | grep -qF '"name":"data"'; then
+      post /api/shares '{"name":"data","disk":"data0"}' | grep -F '"state":"done"'
+    fi
+    get /api/onboarding | grep -F '"complete":true'
+    echo "Guest onboarding passed: user admin, data disk data0, share data"
+    ;;
   *) exit 2 ;;
 esac
