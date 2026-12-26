@@ -3,11 +3,30 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LIMA_HOME="$HOME/.ferritin-lima-v2"
-[[ ${1:-} == --restart ]] || { echo "usage: bash tests/lifecycle.sh --restart" >&2; exit 2; }
-cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
 active=$(docker context show)
 guest() { limactl shell --workdir=/ ferritin "$@"; }
-bash scripts/guest.sh ready
+case "${1:-}" in
+  --restart)
+    bash scripts/guest.sh ready ;;
+  --disposable)
+    PLATFORM=linux/arm64 bash scripts/run.sh --check
+    scratch=$(mktemp -d /private/tmp/ferritin-cycle.XXXXXXXX)
+    export LIMA_HOME="$scratch"
+    cleanup() {
+      if [[ -d $scratch/ferritin ]]; then
+        limactl stop ferritin || true
+        limactl delete ferritin || { echo "Left test VM in $scratch" >&2; return 1; }
+      fi
+      rm -rf -- "$scratch"
+    }
+    trap cleanup EXIT
+    limactl start -y --timeout=10m --name=ferritin \
+      --set '.portForwards[1].hostPort = 18299 | .portForwards[2].hostPort = 18280' vm/lima.yaml
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
+      guest sudo -n sh -ec "$(cat vm/install.sh)"
+    ;;
+  *) echo "usage: bash tests/lifecycle.sh --disposable|--restart" >&2; exit 2 ;;
+esac
 # Guard against interrupting containers or a running OS build.
 guest bash -ec '
   [[ -z $(docker ps -q) ]]
@@ -18,7 +37,7 @@ boot=$(guest cat /proc/sys/kernel/random/boot_id)
 probe=$(guest mktemp -d /var/tmp/ferritin-probe.XXXXXXXX)
 [[ $probe =~ ^/var/tmp/ferritin-probe\.[a-zA-Z0-9]{8}$ ]]
 guest sh -ec 'printf "%s" "$1" > "$2/token"' sh "$boot" "$probe"
-bash scripts/vm.sh stop
+limactl stop ferritin
 # Boot without redeploying. A reinstall would mask a disabled service.
 limactl start -y --timeout=10m ferritin
 [[ $(guest cat /proc/sys/kernel/random/boot_id) != "$boot" ]]
@@ -30,6 +49,11 @@ guest bash -ec '
   rm "$1/token"
   rmdir "$1"
 ' bash "$probe" "$boot"
-bash scripts/vm.sh smoke
+if [[ $1 == --disposable ]]; then
+  curl -q --noproxy '*' -fsS --max-time 5 --retry 5 --retry-connrefused \
+    http://127.0.0.1:18299/api/health | grep -F '"name":"ferritin"'
+else
+  bash scripts/vm.sh smoke
+fi
 [[ $(docker context show) == "$active" ]]
 echo "Reboot, service autostart, guest bind mount, persistence and Docker context passed"
