@@ -18,7 +18,8 @@ guest OS (the OS layer — Fedora 45 reference today, ferritin-os in production)
     ▼
 k3s ServiceLB (svclb-nginx pod, kube-system)
   binds hostPort 8081 on the node via NETFILTER
-    │  -> nodePort 32630 -> ClusterIP 10.43.131.170:8081
+    │  -> pure LoadBalancer path (allocateLoadBalancerNodePorts:
+    │     false — k3s allocates no nodePort) -> service port 8081
     ▼
 nginx pod (default/nginx, nginx:alpine, 10.42.0.33:80)
 ```
@@ -28,10 +29,15 @@ nginx pod (default/nginx, nginx:alpine, 10.42.0.33:80)
 | Check | Result |
 | --- | --- |
 | `deployment/nginx` rollout | `successfully rolled out` (1/1 Ready) |
-| `svclb-nginx-102be521-5pl8t` | Running (kube-system) |
+| `svclb-nginx` pod | Running (kube-system) |
 | guest-side `curl http://192.168.5.15:8081` | **200** |
 | Mac-side `curl http://127.0.0.1:18081` | **200**, `<title>Welcome to nginx!</title>` |
-| Service | LoadBalancer, EXTERNAL-IP 192.168.5.15, `8081:32630/TCP` |
+| Service | LoadBalancer, EXTERNAL-IP 192.168.5.15, `8081/TCP` — **no nodePort** |
+
+The service was recreated with `allocateLoadBalancerNodePorts: false` and
+re-verified end to end (guest 200 + Mac 200, fresh svclb pod): the
+LoadBalancer path does not need a nodePort — svclb binds the service port
+directly as a hostPort.
 
 ## Reproduce
 
@@ -85,3 +91,7 @@ Tear down with `limactl shell ferritin -- sudo k3s kubectl delete -f
    disks/shares/users underneath.
 8. **Display note** (P1): the lima display window is aspect-locked to the
    guest scanout — run `scripts/display-fit.sh` after each guest start.
+9. **Pure LoadBalancer path.** `allocateLoadBalancerNodePorts: false`
+   stops k3s auto-allocating a nodePort alongside the LB (the default
+   shows as `8081:30xxx/TCP`). svclb verified to route fine without it.
+   Delete the key if a nodePort is ever wanted back.

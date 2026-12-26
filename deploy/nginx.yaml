@@ -48,6 +48,11 @@ metadata:
   name: nginx
 spec:
   type: LoadBalancer
+  # Pure LoadBalancer path: svclb binds the service port as a node
+  # hostPort and load-balances to the pods. k3s would otherwise also
+  # auto-allocate a nodePort (shown as "8081:30xxx/TCP") — opted out so
+  # the only ingress path is the LoadBalancer one.
+  allocateLoadBalancerNodePorts: false
   selector:
     app: nginx
   ports:
