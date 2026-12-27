@@ -1,0 +1,32 @@
+const mac = thorn.platform === "darwin-arm64"
+// On macOS Thorn's runtime provides Apple's toolchain; Linux uses the pinned bootstrap.
+const cmake = thorn.import("cmake")
+const ninja = thorn.import("ninja")
+const coreutils = thorn.import("coreutils")
+
+const version = thorn.version
+
+export default thorn.build({
+  name: "quick-lint-js",
+  version,
+  source: {
+    url: `https://codeload.github.com/quick-lint/quick-lint-js/tar.gz/refs/tags/${version}`,
+  },
+  requires: mac ? [] : [thorn.import("libc"), thorn.import("cxxruntime")],
+  tools: mac ? [cmake, ninja, coreutils] : [thorn.import("gcc"), cmake, ninja, coreutils],
+  script: mac ? `
+    CC=cc CXX=c++ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DBUILD_TESTING=OFF -DQUICK_LINT_JS_ENABLE_BENCHMARKS=OFF -DQUICK_LINT_JS_ENABLE_VSCODE=OFF
+    cmake --build build --target quick-lint-js
+    install -Dm755 build/quick-lint-js "$out/bin/quick-lint-js"
+    mkdir -p "$out/share/licenses/quick-lint-js"
+    cp COPYING "$out/share/licenses/quick-lint-js/"
+  ` : `
+    CC=gcc CXX=g++ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DBUILD_TESTING=OFF -DQUICK_LINT_JS_ENABLE_BENCHMARKS=OFF -DQUICK_LINT_JS_ENABLE_VSCODE=OFF
+    cmake --build build --target quick-lint-js
+    install -Dm755 build/quick-lint-js "$out/bin/quick-lint-js"
+    mkdir -p "$out/share/licenses/quick-lint-js"
+    cp COPYING "$out/share/licenses/quick-lint-js/"
+  `,
+})

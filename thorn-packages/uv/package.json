@@ -1,0 +1,7 @@
+{
+  "description": "Python package and project manager",
+  "homepage": "https://docs.astral.sh/uv/",
+  "build": "source",
+  "platforms": ["linux-amd64","darwin-arm64"],
+  "license": "MIT OR Apache-2.0"
+}

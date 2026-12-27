@@ -1,0 +1,7 @@
+{
+  "description": "Interactive JavaScript shell for MongoDB",
+  "homepage": "https://www.mongodb.com/docs/mongodb-shell/",
+  "build": "source",
+  "platforms": ["linux-amd64","darwin-arm64"],
+  "license": "Apache-2.0"
+}

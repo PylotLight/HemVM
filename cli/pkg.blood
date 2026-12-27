@@ -1,0 +1,268 @@
+namespace hemvm.cli
+
+// `hemvm pkg` — Thorn's package store driven through the library API
+// instead of the Thorn CLI (M2 in docs/package-management.md). The verbs
+// mirror thorn's own surface; the exit codes mirror Thorn too: usage 2,
+// build failure 3, cancelled 130, anything else 1.
+//
+// Store, profile and registry settings resolve like the Thorn CLI's
+// (THORN_HOME & friends) with the HemVM env family winning: HEMVM_* over
+// HEMLIN_* (both present and disagreeing is a usage error, never a
+// guess — the scripts/lib-env.sh rule, in the binary), then THORN_*,
+// then the documented defaults. The default home is Thorn's own
+// (~/.local/share/thorn), so a store built by the Thorn CLI is this
+// verb's store and vice versa.
+
+const PKG_USAGE: str = "usage: hemvm pkg <verb> [packages] [options]\n\nThorn package store verbs:\n  list                 List installed packages\n  install NAME...      Install packages (name or name@version)\n  uninstall NAME...    Remove packages from the profile\n  rollback             Swap back to the previous profile\n  search TERM          Search the registry\n  info NAME            Show one package (name or name@version)\n  versions NAME        List the releases a package has\n\nOptions:\n  --home DIR           Store directory (default $$HOME/.local/share/thorn)\n  --bin DIR            Profile bin directory (default $$HOME/.local/bin)\n  --registry DIR       Local registry checkout (mirror / air-gap)\n  --offline            Fetch nothing: registry + cache only\n  --quiet, -q          Warnings only\n  --help, -h           Show this help\n\nEnvironment: HEMVM_THORN_HOME / HEMLIN_THORN_HOME (then THORN_HOME),\nHEMVM_THORN_BIN, HEMVM_THORN_REGISTRY / HEMLIN_THORN_REGISTRY (then\nTHORN_REGISTRY), HEMVM_THORN_OFFLINE, HEMVM_THORN_CORES.\nExit codes mirror thorn: 2 usage, 3 build failure, 130 cancelled, 1 other.\n"
+
+// HEMVM_* wins over the HEMLIN_* alias; both present and different is a
+// usage error. Neither present is "" (the caller falls back).
+priv fn pkg_env_choice(primary: str, alias: str) -> str needs { std.sys.Env } fails { thorn.Problem } {
+    match std.sys.Env.var(primary) {
+        .Some(value) => {
+            match std.sys.Env.var(alias) {
+                .Some(other) => {
+                    if other != value { fail thorn.fault(.Usage, "$primary and $alias disagree", "") }
+                    value
+                },
+                .None => value,
+            }
+        },
+        .None => {
+            match std.sys.Env.var(alias) {
+                .Some(value) => value,
+                .None => "",
+            }
+        },
+    }
+}
+
+struct PkgSettings { home: str, bin: str, registry: str, offline: bool, cores: u64 }
+
+priv fn pkg_settings(home: str, bin: str, registry: str, offline: bool) -> PkgSettings
+    needs { std.sys.Env } fails { thorn.Problem } {
+    let user = std.sys.Env.var("HOME").unwrap_or("")
+    if user == "" { fail thorn.fault(.Usage, "HOME is not set", "") }
+    let home_dir = if home != "" { home } else {
+        let chosen = pkg_env_choice("HEMVM_THORN_HOME", "HEMLIN_THORN_HOME")?
+        if chosen != "" { chosen } else {
+            let thorn_home = std.sys.Env.var("THORN_HOME").unwrap_or("")
+            if thorn_home != "" { thorn_home } else { std.path.join(user, ".local/share/thorn") }
+        }
+    }
+    let bin_dir = if bin != "" { bin } else {
+        let chosen = pkg_env_choice("HEMVM_THORN_BIN", "HEMLIN_THORN_BIN")?
+        if chosen != "" { chosen } else { std.path.join(user, ".local/bin") }
+    }
+    let registry_dir = if registry != "" { registry } else {
+        let chosen = pkg_env_choice("HEMVM_THORN_REGISTRY", "HEMLIN_THORN_REGISTRY")?
+        if chosen != "" { chosen } else { std.sys.Env.var("THORN_REGISTRY").unwrap_or("") }
+    }
+    let offline = offline || pkg_env_choice("HEMVM_THORN_OFFLINE", "HEMLIN_THORN_OFFLINE")? == "1" ||
+        std.sys.Env.var("THORN_OFFLINE").unwrap_or("") == "1"
+    let cores_env = pkg_env_choice("HEMVM_THORN_CORES", "HEMLIN_THORN_CORES")?
+    let cores_text = if cores_env != "" { cores_env } else { std.sys.Env.var("THORN_CORES").unwrap_or("4") }
+    let cores = std.text.parse_u64(cores_text) ?? 0
+    if cores == 0 || cores > 16 { fail thorn.fault(.Usage, "HEMVM_THORN_CORES must be between 1 and 16", "") }
+    PkgSettings { home: home_dir, bin: bin_dir, registry: registry_dir, offline: offline, cores: cores }
+}
+
+// The Thorn CLI's own exit-code mapping (cli/main.blood's status()).
+priv fn pkg_status(kind: thorn.Fault) -> u8 {
+    match kind {
+        .Usage => 2u8,
+        .BuildFailed => 3u8,
+        .Cancelled => 130u8,
+        _ => 1u8,
+    }
+}
+
+priv fn pkg_wants_quiet(args: Vec<str>) -> bool {
+    for arg in args { if arg == "--quiet" || arg == "-q" { return true } }
+    false
+}
+
+// Progress on stdout, one line per phase (the Thorn CLI's renderer goes
+// through its Console FFI; hemvm pkg keeps to std.sys.Stdio).
+priv layer PkgRenderer: thorn.Events needs { std.sys.Stdio } {
+    fn emit(update: thorn.Progress) {
+        let name = if update.version == "" { update.subject.clone() } else { "${update.subject}@${update.version}" }
+        let line = match update.phase {
+            .Warning => "thorn: ${update.message}",
+            .Miss => "cache miss: $name — ${update.message}",
+            .Waiting => "waiting for another Thorn process to release the store lock",
+            .Resolve => "resolve  $name",
+            .Check => "check    $name  ${update.position}/${update.total}",
+            .Fetch => "fetch    $name",
+            .Download => "download $name",
+            .Build => "build    $name",
+            .Unpack => "unpack   $name",
+            .Compose => "compose  $name",
+            .Pack => "pack     $name",
+            .Restore => "restore  $name",
+            .Restored => "restored $name",
+            .Reuse => "reuse    $name",
+        }
+        let _ = try std.sys.Stdio.write_out("$line\n")
+    }
+}
+
+priv layer PkgQuietRenderer: thorn.Events needs { std.sys.Stdio } {
+    fn emit(update: thorn.Progress) {
+        if update.phase is .Warning {
+            let _ = try std.sys.Stdio.write_out("thorn: ${update.message}\n")
+        }
+    }
+}
+
+priv fn pkg_show_list(installed: Vec<thorn.Installed>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if installed.len() == 0 {
+        std.sys.Stdio.write_out("No packages installed.\n")?
+        return
+    }
+    for item in installed {
+        if item.version == "" { std.sys.Stdio.write_out("${item.name}\n")? }
+        else { std.sys.Stdio.write_out("${item.name}@${item.version}\n")? }
+    }
+}
+
+priv fn pkg_show_changes(changes: Vec<thorn.Change>, bin: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let installed = false
+    for change in changes {
+        let spec = change.current
+        let previous = change.previous
+        if spec != "" {
+            installed = true
+            if previous == "" { std.sys.Stdio.write_out("+ installed $spec\n")? }
+            else if previous == spec { std.sys.Stdio.write_out("· current $spec\n")? }
+            else { std.sys.Stdio.write_out("↔ switched $previous → $spec\n")? }
+        } else { std.sys.Stdio.write_out("− removed ${change.name}\n")? }
+    }
+    if installed { std.sys.Stdio.write_out("hemvm: add $bin to PATH\n")? }
+}
+
+priv fn pkg_show_search(matches: Vec<thorn.Listing>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let width = 4u64
+    for item in matches { if item.name.len() > width { width = item.name.len() } }
+    for item in matches {
+        if item.description == "" { std.sys.Stdio.write_out("${item.name}\n")? }
+        else { std.sys.Stdio.write_out("${column(item.name, width)}${item.description}\n")? }
+    }
+}
+
+priv fn pkg_show_info(address: str, info: thorn.PackageInfo) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let title = if info.version == "" { address.clone() } else { "${info.name}@${info.version}" }
+    std.sys.Stdio.write_out("$title\n")?
+    if info.description != "" { std.sys.Stdio.write_out("${info.description}\n")? }
+    if info.homepage != "" { std.sys.Stdio.write_out("${info.homepage}\n")? }
+    if info.build != "" { std.sys.Stdio.write_out("build     ${info.build}\n")? }
+    if info.platforms.len() != 0 { std.sys.Stdio.write_out("platforms ${std.text.join(info.platforms, ", ")}\n")? }
+    std.sys.Stdio.write_out("install   hemvm pkg install $address\n")?
+}
+
+priv fn pkg_show_versions(name: str, idx: thorn.Versions) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for line in idx.releases { std.sys.Stdio.write_out("$line\n")? }
+    for alias in idx.aliases { std.sys.Stdio.write_out("${alias.name} → ${alias.version}\n")? }
+}
+
+priv fn pkg_run(verb: str, packages: Vec<str>, settings: PkgSettings)
+    needs { thorn.Machine } fails { thorn.Problem, std.sys.IoError } {
+    let engine = thorn.open(thorn.Options {
+        home: settings.home.clone(), bin: settings.bin.clone(), registry: settings.registry.clone(),
+        offline: settings.offline, cores: settings.cores, cancel_on_signal: true,
+    })?
+    if verb == "list" {
+        if packages.len() != 0 { fail thorn.fault(.Usage, "usage: hemvm pkg list", "") }
+        let installed = engine.list()?
+        pkg_show_list(installed)?
+    } else if verb == "install" {
+        if packages.len() == 0 { fail thorn.fault(.Usage, "expected a package name", "try hemvm pkg install jq") }
+        let changes = engine.install(packages)?
+        pkg_show_changes(changes, settings.bin)?
+    } else if verb == "uninstall" {
+        if packages.len() == 0 { fail thorn.fault(.Usage, "expected a package name", "try hemvm pkg uninstall jq") }
+        let changes = engine.uninstall(packages)?
+        pkg_show_changes(changes, settings.bin)?
+    } else if verb == "rollback" {
+        if packages.len() != 0 { fail thorn.fault(.Usage, "usage: hemvm pkg rollback", "") }
+        let changes = engine.rollback()?
+        if changes.len() == 0 { std.sys.Stdio.write_out("nothing to roll back\n")? }
+        else { pkg_show_changes(changes, settings.bin)? }
+    } else if verb == "search" {
+        if packages.len() == 0 { fail thorn.fault(.Usage, "expected a search term", "try hemvm pkg search json") }
+        let matches = engine.search(std.text.join(packages, " "))?
+        pkg_show_search(matches)?
+    } else if verb == "info" {
+        if packages.len() != 1 { fail thorn.fault(.Usage, "usage: hemvm pkg info name[@version]", "") }
+        let info = engine.info(packages[0])?
+        pkg_show_info(packages[0], info)?
+    } else if verb == "versions" {
+        if packages.len() != 1 { fail thorn.fault(.Usage, "usage: hemvm pkg versions name", "") }
+        let found = engine.versions(packages[0])?
+        pkg_show_versions(packages[0], found)?
+    } else {
+        fail thorn.fault(.Usage, "unknown verb: $verb", "try hemvm pkg --help")
+    }
+}
+
+priv fn pkg_dispatch(args: Vec<str>) -> u8 needs { thorn.Machine } {
+    let home_flag: Option<str> = .None
+    let bin_flag: Option<str> = .None
+    let registry_flag: Option<str> = .None
+    let offline = false
+    let help = false
+    let malformed = false
+    let positional: Vec<str> = Vec.new()
+    let i = 1u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--home" || a == "--bin" || a == "--registry" {
+            i += 1
+            if i >= args.len() { malformed = true; break }
+            if a == "--home" { home_flag = .Some(args[i].clone()) }
+            else if a == "--bin" { bin_flag = .Some(args[i].clone()) }
+            else { registry_flag = .Some(args[i].clone()) }
+        } else if a.starts_with("--home=") { home_flag = .Some(a.strip_prefix("--home=") ?? "") }
+        else if a.starts_with("--bin=") { bin_flag = .Some(a.strip_prefix("--bin=") ?? "") }
+        else if a.starts_with("--registry=") { registry_flag = .Some(a.strip_prefix("--registry=") ?? "") }
+        else if a == "--offline" { offline = true }
+        else if a == "--quiet" || a == "-q" { () }
+        else if a == "--help" || a == "-h" { help = true }
+        else if a.starts_with("-") { malformed = true; break }
+        else { positional.push(a.clone()) }
+        i += 1
+    }
+    if malformed {
+        std.sys.Stdio.eprintln(PKG_USAGE)
+        return 2u8
+    }
+    if help || positional.len() == 0 {
+        try {
+            std.sys.Stdio.write_out(PKG_USAGE)?
+            return 0u8
+        } catch { std.sys.IoError { .. } => return 1u8 }
+    }
+    let verb = positional[0].clone()
+    let packages: Vec<str> = Vec.new()
+    for j in 1..positional.len() { packages.push(positional[j].clone()) }
+    try {
+        let settings = pkg_settings(home_flag.unwrap_or(""), bin_flag.unwrap_or(""),
+            registry_flag.unwrap_or(""), offline)?
+        pkg_run(verb, packages, settings)?
+        0u8
+    } catch {
+        thorn.Problem { message, kind, hint, .. } => {
+            if hint == "" { std.sys.Stdio.eprintln("hemvm pkg: $message") }
+            else { std.sys.Stdio.eprintln("hemvm pkg: $message\n  hint: $hint") }
+            pkg_status(kind)
+        },
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+test "pkg exit codes mirror thorn" {
+    assert pkg_status(.Usage) == 2u8
+    assert pkg_status(.BuildFailed) == 3u8
+    assert pkg_status(.Cancelled) == 130u8
+    assert pkg_status(.Io) == 1u8
+}

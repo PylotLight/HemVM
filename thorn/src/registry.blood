@@ -1,0 +1,160 @@
+namespace thorn;
+
+priv fn revision_time(path: str) -> u64 needs { Machine } fails { Problem } {
+    if !exists(path)? { return 0 }
+    std.text.parse_u64(read(path)?.trim()) ?? 0
+}
+
+/// Commit time for a stored revision written before snapshots recorded their time.
+priv fn stored_revision_time(cfg: Config, revision: str) -> u64 needs { Machine } fails { Problem } {
+    if !commit_id(revision) { return 0 }
+    let paths: Vec<str> = []
+    let repo = try { registry_source(cfg)? } catch { _ => "" }
+    if repo != "" {
+        if repo.starts_with("file://") { paths.push(file_url_path(repo)) }
+        else { paths.push("${cfg.home}/git/${sha(repo)}.git") }
+    }
+    if dir("${cfg.home}/git")? {
+        for name in names("${cfg.home}/git")? {
+            if name.ends_with(".git") { paths.push("${cfg.home}/git/$name") }
+        }
+    }
+    for path in paths {
+        if !exists(path)? { continue }
+        if Sys.commit_time(c(path)?, c(revision)?) is .Some { value } {
+            let time = std.text.parse_u64(value.trim()) ?? 0
+            if time > 0 { return time }
+        }
+    }
+    0
+}
+
+/// Only registry update follows HEAD. Readers consume one verified local snapshot.
+/// An embedded snapshot newer than the stored one replaces it for reads.
+priv fn registry_path(cfg: Config) -> str needs { Machine } fails { Problem } {
+    if cfg.options.registry != "" { return cfg.options.registry.clone() }
+    let home = cfg.home
+    let root = cfg.root
+    let base = "$home/registry"
+    let embedded = "$root/registry"
+    if !exists(base)? { return embedded }
+    let tree = "$base/tree"
+    let embedded_rev = if exists("$embedded/.revision")? { read("$embedded/.revision")?.trim() } else { "" }
+    let embedded_time = revision_time("$embedded/.revision-time")?
+    let stored_rev = if exists("$tree/.revision")? { read("$tree/.revision")?.trim() } else { "" }
+    if commit_id(embedded_rev) && embedded_rev != stored_rev && embedded_time > 0 {
+        let recorded = revision_time("$tree/.revision-time")?
+        let stored_time = if recorded > 0 { recorded } else { stored_revision_time(cfg, stored_rev)? }
+        if stored_time == 0 || embedded_time > stored_time { return embedded }
+    }
+    let hash = read("$base/sha256")?
+    if !valid_hash(hash) || digest(tree)? != hash {
+        fail fault(.Integrity, "registry snapshot differs from its digest", "run thorn registry update")
+    }
+    tree
+}
+
+priv fn registry_revision(cfg: Config) -> Option<str> needs { Machine } fails { Problem } {
+    let reg = cfg.registry
+    if reg == "${cfg.root}/registry" && exists("$reg/.revision")? { return .Some { value: read("$reg/.revision")?.trim() } }
+    if reg == "${cfg.home}/registry/tree" { return .Some { value: read("$reg/.revision")? } }
+    if exists("$reg/.git")? { return Sys.head(c(reg)?) }
+    .None
+}
+
+priv fn registry_source(cfg: Config) -> str needs { Machine } fails { Problem } {
+    let url = mirror(cfg, cfg.options.registry_url)
+    if is_absolute(url) { return "file://${normalize_path(url)}" }
+    if !url.starts_with("file:///") && !url.starts_with("https://") {
+        fail problem("expected an HTTPS URL or absolute Git checkout path for the registry URL")
+    }
+    url
+}
+
+/// Replay a pinned recipe from a checkout or previously downloaded Git objects.
+priv fn registry_export(cfg: Config, revision: str, name: str, tree: str) needs { Machine } fails { Problem } {
+    if !commit_id(revision) { fail problem("invalid registry revision") }
+    let local = exists("${cfg.registry}/.git")?
+    let repo = if local { cfg.registry.clone() } else { registry_source(cfg)? }
+    let db = if local { "" } else { "${cfg.home}/git/${sha(repo)}.git" }
+    let _ = Sys.git(c(repo)?, c(revision)?, c(db)?, c(tree)?, c(name)?, c("${cfg.root}/ca.pem")?, if cfg.options.offline { 1 } else { 0 }) ?? fail problem(Sys.error() ?? "missing registry revision $revision")
+}
+
+/// Mirror build.sh's runtime allowlist. Never follow a link out of the Git export.
+priv fn registry_file(src: str, dst: str) needs { Machine } fails { Problem } {
+    if absolute(src)? != src || kind(src)? != std.sys.FileKind.File { fail problem("invalid registry file: $src") }
+    copy(src, dst)?
+}
+
+priv fn registry_snapshot(src: str, tree: str) needs { Machine } fails { Problem } {
+    mkdir("$tree/.index")?
+    if !dir("$src/.index")? || absolute("$src/.index")? != "$src/.index" {
+        fail problem("missing generated registry index")
+    }
+    for name in names(src)? {
+        let pkg = "$src/$name"
+        if !word(name) || !dir(pkg)? { continue }
+        if absolute(pkg)? != pkg { fail problem("invalid registry directory: $name") }
+        for file in names(pkg)? {
+            if file == "resolve.js" {
+                if !exists("$src/.index/$name.json")? { fail problem("missing generated index for $name") }
+                continue
+            }
+            if file != "package.json" && !file.ends_with(".js") { continue }
+            mkdir("$tree/$name")?
+            let dst = "$tree/$name/$file"
+            registry_file("$pkg/$file", dst)?
+            if file.ends_with(".json") {
+                let data = json(dst)?
+                if !(data is .Object { .. }) { fail problem("invalid $file for $name") }
+                if file == "package.json" { let _ = platforms_field(data, dst)? }
+            }
+        }
+    }
+    let count: u64 = 0
+    for file in names("$src/.index")? {
+        if !file.ends_with(".json") { continue }
+        let name = file[0..file.len-5].clone()
+        if !word(name) || !dir("$tree/$name")? { fail problem("missing package for index $file") }
+        let dst = "$tree/.index/$file"
+        registry_file("$src/.index/$file", dst)?
+        let idx = index_data(dst)?
+        if idx.releases.len() == 0 { fail problem("empty index for $name") }
+        for row in idx.releases {
+            let entry = row.recipe
+            if entry == "" || (entry.starts_with("github.com/") && entry.contains("@")) { continue }
+            if !entry.starts_with("./") || !valid_version(entry[2..entry.len]) || !entry.ends_with(".js") || !exists("$tree/$name/$entry")? {
+                fail problem("invalid recipe for $name@${row.version}")
+            }
+        }
+        count += 1
+    }
+    if count == 0 { fail problem("empty registry index") }
+}
+
+priv fn registry_update(cfg: Config) -> str needs { Machine } fails { Problem } {
+    if cfg.options.registry != "" { fail fault(.Usage, "the registry is a local checkout", "update it directly") }
+    let home = cfg.home
+    let root = cfg.root
+    let tmp = cfg.tmp
+    let repo = registry_source(cfg)?
+    let db = "$home/git/${sha(repo)}.git"
+    let src = "$tmp/checkout"
+    let offline = cfg.options.offline
+    notify(.Fetch, repo)
+    let got = Sys.git(c(repo)?, c"HEAD", c(db)?, c(src)?, c"", c("$root/ca.pem")?, if offline { 1 } else { 0 }) ?? fail problem(Sys.error() ?? "registry fetch failed")
+    let revision = got[0..40].clone()
+    let stage = "$tmp/registry"
+    let tree = "$stage/tree"
+    registry_snapshot(src, tree)?
+    write("$tree/.revision", revision)?
+    let local = if repo.starts_with("file://") { file_url_path(repo) } else { db.clone() }
+    if Sys.commit_time(c(local)?, c(revision)?) is .Some { value } {
+        write("$tree/.revision-time", value.trim())?
+    }
+    seal(tree)?
+    write("$stage/sha256", digest(tree)?)?
+    let base = "$home/registry"
+    replace_dir(stage, base)?
+    revision
+}

@@ -34,7 +34,10 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
     code=${code//\/usr\/local\/bin\/lima-guestagent/$HOME\/agent}
     bash -c "$code" mock "$@"
   )
-  uname() { echo aarch64; }
+  # The M2 SDK stamp probes `uname -sm` (thorn-sdk.sh); pass it through so
+  # the fixture's architecture fiction does not force a spurious SDK rebuild
+  # under the fixture's HOME-less blood dispatcher.
+  uname() { if [[ ${1:-} == -sm ]]; then command uname -sm; else echo aarch64; fi; }
   flock() { : > "$HOME/locked"; }
   file() { echo 'EFI handoff entry point x86-64 statically linked'; }
   mkfs.fat() { :; }

@@ -2,3 +2,7 @@ bin/
 *.o
 .blood/
 __pycache__/
+thorn/.cache/
+thorn/sdk/
+thorn/sdk.lock
+thorn/bin/

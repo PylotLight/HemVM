@@ -1,0 +1,29 @@
+const go = thorn.import("go")
+const version = thorn.version
+const source = {
+  url: `https://codeload.github.com/johnkerl/miller/tar.gz/refs/tags/v${version}`,
+}
+
+// Fetch Go modules with network access; the build step uses them offline.
+const deps = thorn.build({
+  name: "miller-deps",
+  version,
+  source,
+  tools: [go],
+  network: true,
+  env: { CGO_ENABLED: "0", GOTOOLCHAIN: "local", GOWORK: "off" },
+  script: `GOMODCACHE="$out" GOFLAGS=-modcacherw go mod download`,
+})
+
+export default thorn.build({
+  name: "miller",
+  version,
+  source,
+  tools: [go],
+  env: { CGO_ENABLED: "0", GOWORK: "off", DEPS: deps.path() },
+  script: `
+    mkdir -p "$out/bin" "$out/share/licenses/miller"
+    GOMODCACHE="$DEPS" GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -o "$out/bin/mlr" ./cmd/mlr
+    cp LICENSE.txt "$out/share/licenses/miller/"
+  `,
+})

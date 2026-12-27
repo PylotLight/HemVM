@@ -1,0 +1,393 @@
+namespace thorn;
+
+priv fn mount(name: str, source: str, at: str) -> casket.Root {
+    let root = casket.read(name, source)
+    root.at = at.clone()
+    root
+}
+priv fn variable(name: str, value: str) -> casket.Variable { casket.Variable { name: name.clone(), value: casket.literal(value) } }
+priv fn slot_var(name: str, root: str) -> casket.Variable { casket.Variable { name: name.clone(), value: casket.Value { root: root.clone() } } }
+priv fn declares(a: Action, name: str) -> bool {
+    for e in a.env { if e.name == name { return true } }
+    false
+}
+priv fn declares_ci(a: Action, name: str) -> bool {
+    for e in a.env { if std.text.eq_ignore_ascii_case(e.name, name) { return true } }
+    false
+}
+
+// Darwin script steps build with Apple's standalone Command Line Tools (CLT).
+priv fn clt() -> str { "/Library/Developer/CommandLineTools" }
+
+/// Identifies the CLT and SDK a step builds with, for its build key. Empty on
+/// Linux and for steps without a script, so their keys stay the same.
+priv fn toolchain(a: Action) -> str needs { Machine } fails { Problem } {
+    if !(std.os.target() is .MacOs) || a.script == "" { return "" }
+    let root = clt()
+    let hint = "install the Command Line Tools: xcode-select --install"
+    if !exists("$root/usr/bin/clang")? || !exists("$root/SDKs/MacOSX.sdk")? {
+        fail fault(.Other, "${a.name} needs Apple's Command Line Tools in $root", hint)
+    }
+    // The package's bill of materials lists every file with its checksum, so it
+    // changes with the compiler but not when the same version is reinstalled.
+    let receipt = ""
+    for base in ["/Library/Apple/System/Library/Receipts", "/var/db/receipts"] {
+        if receipt == "" && exists("$base/com.apple.pkg.CLTools_Executables.bom")? { receipt = "$base/com.apple.pkg.CLTools_Executables.bom" }
+    }
+    if receipt == "" { fail fault(.Other, "cannot identify the Command Line Tools: no installer receipt", hint) }
+    // MacOSX.sdk links to the default versioned SDK.
+    let sdk = absolute("$root/SDKs/MacOSX.sdk")?
+    let version = "$sdk/System/Library/CoreServices/SystemVersion.plist"
+    if !exists(version)? { fail fault(.Other, "cannot identify the macOS SDK in $sdk", hint) }
+    "clt:${file_hash(receipt)?} sdk:${leaf(sdk)}:${file_hash(version)?}"
+}
+
+// On Linux libraries often install into the multiarch lib directory. Mirror
+// those and lib64 into $deps/lib so the same -L$deps/lib works on both platforms.
+priv fn deps_alias(rel: str) -> str {
+    if !std.os.linux() { return "" }
+    let multi = "lib/x86_64-linux-gnu"
+    if rel == multi { return "lib" }
+    if rel.starts_with("${multi}/") { return "lib/${rel[multi.len + 1..rel.len]}" }
+    if rel == "lib64" { return "lib" }
+    if rel.starts_with("lib64/") { return "lib/${rel[6..rel.len]}" }
+    ""
+}
+
+priv fn deps_dir(path: str) needs { Machine } fails { Problem } {
+    match kind(path)? {
+        std.sys.FileKind.Dir => (),
+        std.sys.FileKind.Other => mkdir(path)?,
+        _ => fail problem("deps conflict: $path"),
+    }
+}
+
+priv fn deps_link(target: str, dest: str) needs { Machine } fails { Problem } {
+    if std.os.target_os() == 2u8 {
+        if kind(dest)? == std.sys.FileKind.Other {
+            mkdir(parent(dest))?
+            copy(target, dest)?
+            return
+        }
+        match kind(dest)? {
+            std.sys.FileKind.File => {
+                if file_hash(dest)? != file_hash(target)? { fail problem("deps conflict: ${dest}") }
+            },
+            _ => fail problem("deps conflict: ${dest}"),
+        }
+        return
+    }
+    match kind(dest)? {
+        std.sys.FileKind.Other => link_to(target, dest)?,
+        std.sys.FileKind.Symlink => {
+            let current = std.sys.Fs.read_link(dest) ?? fail fault(.Io, "cannot read link: $dest", "")
+            if current != target { fail problem("deps conflict: ${dest}") }
+        },
+        _ => fail problem("deps conflict: ${dest}"),
+    }
+}
+
+priv fn merge_deps_tree(root: str, host: str, visible: str, rel: str) needs { Machine } fails { Problem } {
+    let base = if rel == "" { host.clone() } else { "${host}/$rel" }
+    for name in names(base)? {
+        let child = if rel == "" { name.clone() } else { "${rel}/$name" }
+        let source = "$host/$child"
+        let targets: Vec<str> = [child.clone()]
+        let alias = deps_alias(child)
+        if alias != "" && alias != child { targets.push(alias) }
+        let source_kind = kind(source)?
+        let is_dir = source_kind == std.sys.FileKind.Dir
+        if !is_dir && source_kind != std.sys.FileKind.File && source_kind != std.sys.FileKind.Symlink {
+            fail problem("unsupported dependency entry: $source")
+        }
+        for index in 0..targets.len() {
+            let target = targets[index]
+            let path = "$root/$target"
+            // Multiarch aliases only fill gaps; a package's own lib64 and
+            // multiarch copies of the same loader must not conflict.
+            if index != 0 && kind(path)? != std.sys.FileKind.Other { continue }
+            if is_dir {
+                deps_dir(path)?
+            } else {
+                mkdir(parent(path))?
+                deps_link("$visible/$child", path)?
+            }
+        }
+        if is_dir { merge_deps_tree(root, host, visible, child)? }
+    }
+}
+
+// Assemble the read-only $deps prefix as a symlink tree over the required
+// package outputs. Links target the path each package has inside the sandbox.
+priv fn merge_deps(work: str, refs: Vec<str>, deps: Vec<u64>) -> str needs { Machine } fails { Problem } {
+    let root = "$work/deps"
+    mkdir(root)?
+    for index in deps {
+        if index == 0 || index > refs.len() { fail problem("invalid dependency input") }
+        let ref = refs[index-1]
+        merge_deps_tree(root, ref.clone(), builder_path(ref), "")?
+    }
+    root
+}
+
+priv fn input_ref(arg: Arg, refs: Vec<str>) -> str fails { Problem } {
+    if arg.input == 0 || arg.input > refs.len() || (arg.text != "" && !relative(arg.text)) { fail problem("invalid input reference: ${arg.text}") }
+    refs[arg.input - 1].clone()
+}
+
+priv fn resolve_arg(arg: Arg, roots: Vec<str>) -> casket.Value fails { Problem } {
+    if arg.input == 0 { return casket.literal(arg.text) }
+    casket.Value { root: input_ref(arg, roots)?, suffix: arg.text.clone() }
+}
+
+priv fn job(cfg: Config, a: Action, work: str, refs: Vec<str>, dest: str, src: str) -> casket.Action needs { Machine } fails { Problem } {
+    if std.os.target_os() == 2u8 {
+        windows_job(cfg, a, work, refs, dest, src)?
+    } else {
+        posix_job(cfg, a, work, refs, dest, src)?
+    }
+}
+
+priv fn merge_tools(work: str, refs: Vec<str>, tools: Vec<Tool>) -> str needs { Machine } fails { Problem } {
+    let root = "${work}/tools"
+    mkdir(root)?
+    for tool in tools {
+        if tool.input == 0 || tool.input > refs.len() { fail problem("missing tool input") }
+        if tool.sysroot { fail problem("no sysroots on windows-amd64") }
+        let ref = refs[tool.input - 1]
+        merge_deps_tree(root, ref.clone(), ref, "")?
+    }
+    root
+}
+
+priv fn windows_job(cfg: Config, a: Action, work: str, refs: Vec<str>, dest: str, src: str) -> casket.Action needs { Machine } fails { Problem } {
+    if a.script != "" {
+        fail problem("${a.name}: script steps are not supported on windows-amd64; use run with native .exe tools")
+    }
+    if a.network != "" {
+        fail problem("${a.name}: network steps are not supported on windows-amd64")
+    }
+    let roots: Vec<casket.Root> = [
+        casket.read("sources", src),
+        casket.Root { name: "work", kind: "copy", source: "sources" },
+        casket.Root { name: "home", kind: "empty" },
+        casket.Root { name: "tmp", kind: "empty" },
+    ]
+    let env: Vec<casket.Variable> = [
+        slot_var("HOME", "home"), slot_var("TMPDIR", "tmp"),
+        variable("LC_ALL", "C"), variable("TZ", "UTC"), variable("SOURCE_DATE_EPOCH", "946684800"),
+    ]
+    if !declares_ci(a, "USERPROFILE") { env.push(slot_var("USERPROFILE", "home")) }
+    if !declares_ci(a, "LOCALAPPDATA") { env.push(slot_var("LOCALAPPDATA", "home")) }
+    if !declares_ci(a, "APPDATA") { env.push(slot_var("APPDATA", "home")) }
+    if !declares_ci(a, "TEMP") { env.push(slot_var("TEMP", "tmp")) }
+    if !declares_ci(a, "TMP") { env.push(slot_var("TMP", "tmp")) }
+    if !declares_ci(a, "SystemRoot") {
+        let system_root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+        env.push(variable("SystemRoot", system_root))
+    }
+    let inputs: Vec<str> = []
+    for i in 0..refs.len() {
+        let j: u64 = 0
+        while refs[j] != refs[i] { j += 1 }
+        inputs.push("input${j}")
+        if j == i { roots.push(casket.read("input${i}", refs[i])) }
+    }
+    if a.deps.len() != 0 {
+        let deps = merge_deps(work, refs.clone(), a.deps.clone())?
+        roots.push(casket.read("deps", deps))
+        env.push(slot_var("deps", "deps"))
+    }
+    if a.tools.len() != 0 {
+        let tools = merge_tools(work, refs.clone(), a.tools.clone())?
+        roots.push(casket.read("tools", tools))
+        env.push(casket.Variable { name: "PATH", value: casket.Value { root: "tools", suffix: "bin" } })
+    }
+    for slot in a.outputs {
+        roots.push(casket.Root { name: "output_${slot}", kind: "output" })
+        env.push(slot_var(slot, "output_${slot}"))
+    }
+    for e in a.env {
+        env.push(casket.Variable { name: e.name.clone(), value: resolve_arg(e.value, inputs)? })
+    }
+    let cores = cfg.options.cores
+    if !declares_ci(a, "THORN_CORES") { env.push(variable("THORN_CORES", "${cores}")) }
+    if !declares_ci(a, "MAKEFLAGS") { env.push(variable("MAKEFLAGS", "-j${cores}")) }
+    if !declares_ci(a, "CARGO_BUILD_JOBS") { env.push(variable("CARGO_BUILD_JOBS", "${cores}")) }
+    if !declares_ci(a, "GOMAXPROCS") { env.push(variable("GOMAXPROCS", "${cores}")) }
+    if !declares_ci(a, "CMAKE_BUILD_PARALLEL_LEVEL") { env.push(variable("CMAKE_BUILD_PARALLEL_LEVEL", "${cores}")) }
+    let args: Vec<casket.Value> = []
+    for arg in a.argv { args.push(resolve_arg(arg, inputs)?) }
+    casket.Action { roots, argv: args, cwd: casket.Value { root: "work" }, env, network: "off" }
+}
+
+priv fn posix_job(cfg: Config, a: Action, work: str, refs: Vec<str>, dest: str, src: str) -> casket.Action needs { Machine } fails { Problem } {
+    let roots: Vec<casket.Root> = [
+        mount("sources", src, "/src"), casket.Root { name: "work", kind: "copy", source: "sources", at: "/build" },
+        casket.Root { name: "home", kind: "empty", at: "/home/build" }, casket.Root { name: "tmp", kind: "empty", at: "/tmp" },
+    ]
+    let env: Vec<casket.Variable> = [
+        slot_var("HOME", "home"), slot_var("TMPDIR", "tmp"), variable("LC_ALL", "C"),
+        variable("TZ", "UTC"), variable("SOURCE_DATE_EPOCH", "946684800"),
+    ]
+    let paths: Vec<str> = []
+    // Two input edges can select the same path; mount it only once.
+    let inputs: Vec<str> = []
+    for i in 0..refs.len() {
+        let j: u64 = 0
+        while refs[j] != refs[i] { j += 1 }
+        inputs.push("input$j")
+        if j == i { roots.push(mount("input$i", refs[i], builder_path(refs[i]))) }
+    }
+    if a.deps.len() != 0 {
+        let deps = merge_deps(work, refs.clone(), a.deps.clone())?
+        roots.push(mount("deps", deps, if std.os.linux() { "/deps" } else { "" }))
+        env.push(slot_var("deps", "deps"))
+    }
+    let sysroot = "$work/prefix"
+    let layers: Vec<str> = []
+    for tool in a.tools {
+        if tool.input > refs.len() { fail problem("missing tool input") }
+        let prefix = refs[tool.input-1]
+        if tool.sysroot {
+            if !std.os.linux() { fail problem("no sysroots on Darwin") }
+            // Separate imports can resolve to the same store output.
+            if layers.contains(prefix) { continue }
+            layers.push(prefix.clone())
+            ok(Sys.merge(c(prefix)?, c(sysroot)?))?
+        } else { paths.push("${builder_path(prefix)}/bin") }
+    }
+    let layered = layers.len() != 0
+    if layered {
+        roots.push(mount("usr", sysroot, "/usr"))
+        for sub in ["lib", "lib64"] {
+            if dir("$sysroot/$sub")? { roots.push(mount(sub, "$sysroot/$sub", "/$sub")) }
+        }
+        paths.push("/usr/bin")
+    }
+    if a.script != "" {
+        roots.push(mount("shell", "${cfg.root}/bin", "/bin"))
+        if std.os.linux() {
+            if !layered { roots.push(mount("utils", "${cfg.root}/bin", "/usr/bin")) }
+            paths.push("/bin")
+        } else {
+            let bin = "${cfg.root}/bin"
+            let bin_real = absolute(bin)?
+            for name in names(bin)? {
+                let target = absolute("$bin/$name")?
+                if target == bin_real || target.starts_with("$bin_real/") { continue }
+                roots.push(mount("system_$name", target, ""))
+            }
+            // Recipe tools win over the CLT, and both over the runtime's OS tools.
+            roots.push(casket.read("clt", clt()))
+            paths.push("${clt()}/usr/bin")
+            paths.push(bin)
+            env.push(slot_var("DEVELOPER_DIR", "clt"))
+            env.push(casket.Variable { name: "SDKROOT", value: casket.Value { root: "clt", suffix: "SDKs/MacOSX.sdk" } })
+        }
+    }
+    if paths.len() != 0 { env.push(variable("PATH", std.text.join(paths, ":"))) }
+    // A fetch step shares the host network. Give it the bundled CA certificates
+    // and, on Linux, the host's resolver configuration.
+    if a.network != "" {
+        roots.push(mount("certificates", "${cfg.root}/ca.pem", "/etc/ssl/certs/ca-certificates.crt"))
+        env.push(slot_var("SSL_CERT_FILE", "certificates"))
+        if std.os.linux() {
+            for name in ["resolv.conf", "hosts"] {
+                if exists("/etc/$name")? { roots.push(mount(name, "/etc/$name", "/etc/$name")) }
+            }
+        }
+    }
+    for slot in a.outputs {
+        roots.push(casket.Root { name: "output_$slot", kind: "output", at: "$dest/$slot" })
+        env.push(slot_var(slot, "output_$slot"))
+    }
+    for e in a.env { env.push(casket.Variable { name: e.name.clone(), value: resolve_arg(e.value, inputs)? }) }
+    // Runtime hints, not part of the action or its build key. A recipe that
+    // declares one keeps its own value.
+    let cores = cfg.options.cores
+    if !declares(a, "THORN_CORES") { env.push(variable("THORN_CORES", "${cores}")) }
+    if !declares(a, "MAKEFLAGS") { env.push(variable("MAKEFLAGS", "-j${cores}")) }
+    if !declares(a, "CARGO_BUILD_JOBS") { env.push(variable("CARGO_BUILD_JOBS", "${cores}")) }
+    if !declares(a, "GOMAXPROCS") { env.push(variable("GOMAXPROCS", "${cores}")) }
+    if !declares(a, "CMAKE_BUILD_PARALLEL_LEVEL") { env.push(variable("CMAKE_BUILD_PARALLEL_LEVEL", "${cores}")) }
+    let args: Vec<casket.Value> = []
+    if a.script != "" {
+        args = [casket.Value { root: "shell", suffix: "bash" }, casket.literal("--noprofile"), casket.literal("--norc"), casket.literal("-eo"), casket.literal("pipefail"), casket.literal("-c"), casket.literal(a.script)]
+    } else {
+        for arg in a.argv { args.push(resolve_arg(arg, inputs)?) }
+    }
+    if !std.os.linux() {
+        for i in 0..roots.len() { roots[i].at = "" }
+        // Apple clang fails when it can't stat its stdout or stderr, the build log.
+        roots.push(casket.read("log", "$work/build.log"))
+        // A process's own descriptors, as in Bash process substitution. Casket
+        // also grants metadata of /dev, which clang stats before reading /dev/null.
+        roots.push(casket.read("descriptors", "/dev/fd"))
+    }
+    casket.Action { roots, argv: args, cwd: casket.Value { root: "work" }, env, network: if a.network != "" { "host" } else { "off" } }
+}
+
+// Forward the Casket child invocation before running application code.
+// This branch runs only in the newly spawned helper process.
+pub fn helper() -> Option<u8> needs { Runtime } {
+    if (std.sys.Env.arg(0) ?? "") != "--casket-helper" { return .None }
+    let base = std.sys.Env.arg(1) ?? ""
+    if std.os.target_os() != 2u8 {
+        let path = std.ffi.CStr.from_str(base) ?? { return .Some { value: 125u8 } }
+        if Sys.capture(path) != 0 { return .Some { value: 125u8 } }
+    }
+    .Some { value: casket.helper(base) ?? 125u8 }
+}
+
+priv fn end_capture() needs { Sys } {
+    if std.os.target_os() == 2u8 { Sys.capture_end() }
+}
+
+priv fn restore_signals(cfg: Config, mut prior: std.sys.SigSet) needs { Machine } {
+    if std.os.target_os() == 2u8 {
+    } else {
+        if cfg.options.cancel_on_signal {
+            let ignored: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+            let _ = std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut prior, mut ignored)
+        }
+    }
+}
+
+priv fn sandbox(cfg: Config, action: casket.Action, base: str) needs { Machine } fails { Problem } {
+    let exe = if cfg.options.helper != "" { cfg.options.helper.clone() }
+        else { Sys.self_path() ?? fail problem("missing sandbox helper path") }
+    let prior: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+    let cancel = casket.Cancel.Never
+    if std.os.target_os() == 2u8 {
+        if cfg.options.cancel_on_signal { cancel = casket.Cancel.PendingSignals }
+    } else {
+        if cfg.options.cancel_on_signal {
+            let guard: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+            guard.words[0] = std.sys.BATCH_GUARD_BITS
+            if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut guard, mut prior) != 0 { fail problem("signal mask") }
+            cancel = casket.Cancel.PendingSignals
+        }
+    }
+    defer { restore_signals(cfg, mut prior) }
+    // The helper appends to the log created here; see job(). On Windows the
+    // helper starts inside the LPAC and inherits the caller's standard handles.
+    if !std.os.linux() { write("$base/build.log", "")? }
+    if std.os.target_os() == 2u8 { ok(Sys.capture_begin(c("$base/build.log")?))? }
+    defer { end_capture() }
+    let outcome = try { casket.run(exe, action, "$base/result", cancel)? } catch {
+        casket.Problem { message, .. } => fail problem(message),
+        std.sys.IoError { kind, path } => fail problem("sandbox: $path: $kind"),
+        std.Malformed { .. } => fail problem("malformed sandbox argument"),
+    }
+    let failure = match outcome {
+        casket.Outcome.Exited { code } => if code == 0u8 { return } else { "build exited $code" },
+        casket.Outcome.Signaled { signal } => "build signal $signal",
+        casket.Outcome.Cancelled => "build cancelled",
+        casket.Outcome.Unsettled { workspace } => "sandbox cleanup incomplete: $workspace",
+    }
+    let tail = Sys.tail(c("$base/build.log")?) ?? ""
+    let exit_code: Option<u8> = if outcome is .Exited { code } { .Some { value: code } } else { .None }
+    let kind: Fault = if outcome is .Cancelled { .Cancelled } else { .BuildFailed }
+    fail Problem { message: failure, kind, diagnostic: tail.trim(), exit_code }
+}

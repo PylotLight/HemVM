@@ -1,0 +1,88 @@
+namespace thorn;
+
+priv fn step_event(phase: Phase, step: Step, key: str, position: u64, total: u64) needs { Events } {
+    Events.emit(Progress { phase, subject: step.action.name.clone(), version: step.version.clone(), key: key.clone(), position, total })
+}
+priv fn notify(phase: Phase, subject: str) needs { Events } {
+    Events.emit(Progress { phase, subject: subject.clone() })
+}
+priv fn notice(phase: Phase, subject: str, message: str) needs { Events } {
+    Events.emit(Progress { phase, subject: subject.clone(), message: message.clone() })
+}
+
+@derive(Copy)
+
+priv enum Pins { Read, Write, Update }
+priv struct Config {
+    options: Options
+    root: str
+    home: str
+    tmp: str
+    platform: str
+    registry: str
+    only: str = ""
+    pins: Pins = .Read
+    locked: bool = false
+    transient: bool = false
+    launch: bool = false
+    full: bool = false
+    cache_origin: str = "https://anoma.ly/thorn/cache/v1"
+    // Independent keys for the trusted local publisher and the Cloudflare builder.
+    cache_keys: Vec<str> = [
+        "177c94aac5a8e545b247dca1fc6461f50e12805d93b8a330782b882e43c38a3b",
+        "ded0c1eaefc40fb6fdaac1b5b32124407054e0a264437a5447c6ca4702430599",
+    ]
+}
+
+// Steps of one run wait for each other silently.
+priv fn step_lock(path: str) -> i32 needs { Machine } fails { Problem } {
+    let fd = Sys.lock(c(path)?, 0)
+    ok(fd)?
+    fd
+}
+
+priv fn store_lock(path: str, shared: bool) -> i32 needs { Machine } fails { Problem } {
+    let mode: i32 = if shared { 1 } else { 0 }
+    let fd = Sys.lock(c(path)?, mode | 2)
+    if fd == -2 {
+        notify(.Waiting, path)
+        fd = Sys.lock(c(path)?, mode)
+    }
+    ok(fd)?
+    fd
+}
+
+// Hold the store lock for an operation, not the lifetime of an Engine.
+// Even a failed operation releases it and discards its temporary tree.
+// Readers of the registry, profile or store share the lock; writers take it alone.
+priv struct Session { fd: i32, cfg: Config }
+priv fn begin(engine: Engine) -> Session needs { Machine } fails { Problem } { open_session(engine, false)? }
+priv fn begin_read(engine: Engine) -> Session needs { Machine } fails { Problem } { open_session(engine, true)? }
+
+priv fn open_session(engine: Engine, shared: bool) -> Session needs { Machine } fails { Problem } {
+    let opts = engine.options
+    let home = opts.home
+    let fd = store_lock("$home/lock", shared)?
+    let ready = false
+    let tmp = ""
+    defer {
+        if !ready {
+            if tmp != "" { clean(tmp) }
+            casket.close_fd(fd)
+        }
+    }
+    if !shared { sweep(home)? }
+    tmp = temp(home)?
+    let root = runtime(home, tmp)?
+    let cfg = Config {
+        home: home.clone(), options: opts.clone(), tmp: tmp.clone(), root,
+        registry: "", platform: host_platform()?,
+    }
+    ready = true
+    Session { fd, cfg }
+}
+
+priv fn finish(run: Session) needs { Machine } {
+    clean(run.cfg.tmp)
+    casket.close_fd(run.fd)
+}

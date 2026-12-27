@@ -1,0 +1,59 @@
+namespace thorn;
+
+@derive(std.Json)
+pub struct Listing {
+    name: str
+    description: str
+    homepage: str
+    build: str
+    @std.Json(omit_empty: true) platforms: Vec<str> = []
+}
+
+priv fn listing(reg: str, name: str) -> Listing needs { Machine } fails { Problem } {
+    let path = "$reg/$name/package.json"
+    let data = if exists(path)? { json(path)? } else { object() }
+    Listing {
+        name: name.clone(), description: prop(data,"description"), homepage: prop(data,"homepage"),
+        build: prop(data,"build"), platforms: platforms_field(data, path)?
+    }
+}
+
+// A development registry may also contain tooling and unpublished resolvers.
+priv fn has_recipe(path: str) -> bool needs { Machine } fails { Problem } {
+    if !dir(path)? { return false }
+    for file in names(path)? {
+        if file.ends_with(".js") && file != "resolve.js" { return true }
+    }
+    has_delegate(path)?
+}
+
+priv fn search_registry(reg: str, term: str) -> Vec<Listing> needs { Machine } fails { Problem } {
+    let query = std.text.lower(term.trim())
+    let matches: Vec<Listing> = []
+    for name in names(reg)? {
+        if !word(name) || !has_recipe("$reg/$name")? { continue }
+        let item = listing(reg,name)?
+        if query != "" && !std.text.lower(name).contains(query) && !std.text.lower(item.description).contains(query) { continue }
+        matches.push(item)
+    }
+    matches
+}
+
+priv fn package_info(reg: str, address: str) -> PackageInfo needs { Machine } fails { Problem } {
+    if !named(address) { fail problem("invalid package name: $address") }
+    let parts = address.split("@")
+    let name = parts[0]
+    let selector = if parts.len() == 1 { "latest" } else { parts[1].clone() }
+    if !has_recipe("$reg/$name")? { fail fault(.NotFound, "unknown package: $name", "try thorn search") }
+    // Stop at local routing, before catalog() snapshots recipes or fetches a delegation.
+    let pin = route(reg,name,selector)?
+    let recipe = prop(pin,"recipe")
+    if recipe != "" && (!valid_version(recipe) || !recipe.ends_with(".js") || recipe == "resolve.js" || !exists("$reg/$name/$recipe")?) {
+        fail fault(.NotFound, "no recipe for $address", "try thorn versions $name")
+    }
+    let item = listing(reg,name)?
+    PackageInfo {
+        name: item.name, description: item.description, homepage: item.homepage, build: item.build,
+        platforms: item.platforms, version: prop(pin, "version"), recipe, repository: prop(pin, "repository"),
+    }
+}

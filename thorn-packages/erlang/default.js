@@ -1,0 +1,29 @@
+// Linux-only: uses the Debian x86-64 sysroot tool packages and /usr/lib/x86_64-linux-gnu runtime libraries.
+const gcc = thorn.import("gcc")
+const make = thorn.import("make")
+const coreutils = thorn.import("coreutils")
+const perl = thorn.import("perl")
+const openssl = thorn.import("openssl")
+const zlib = thorn.import("zlib")
+const compression = thorn.import("compression")
+const readline = thorn.import("readline")
+const ncurses = thorn.import("ncurses")
+
+const version = thorn.version
+
+export default thorn.build({
+  name: "erlang",
+  version,
+  source: {
+    url: `https://github.com/erlang/otp/releases/download/OTP-${version}/otp_src_${version}.tar.gz`,
+  },
+  requires: [thorn.import("libc"), openssl, zlib, ncurses],
+  tools: [gcc, make, coreutils, perl, openssl, zlib, compression, readline],
+  script: `
+    ./configure --prefix="$out" --with-ssl --without-javac --without-wx --without-debugger --without-observer --without-et --without-megaco --without-odbc --without-jinterface --without-diameter --without-snmp --without-common_test
+    make
+    make install
+    mkdir -p "$out/share/licenses/erlang"
+    cp LICENSE.txt "$out/share/licenses/erlang/"
+  `,
+})

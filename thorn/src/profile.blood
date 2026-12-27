@@ -1,0 +1,150 @@
+namespace thorn;
+
+@derive(Copy)
+
+priv enum ProfileEdit { Install, Sync, Uninstall, Rollback }
+
+// On Windows, profile/bin entries are plain UTF-8 pointer files and user bin
+// entries are standalone shims so installs work without Developer Mode or admin.
+priv fn read_profile_cmd(path: str) -> Option<str> needs { std.sys.Fs } fails { Problem } {
+    if std.os.target_os() == 2u8 {
+        if kind(path)? != std.sys.FileKind.File { return .None }
+        return .Some { value: read(path)?.trim() }
+    }
+    try { .Some { value: normalize_link(std.sys.Fs.read_link(path)?) } } catch { _ => .None }
+}
+
+priv fn write_profile_cmd(target: str, path: str) needs { Machine } fails { Problem } {
+    if std.os.target_os() == 2u8 { write(path, target)? }
+    else { link_to(target, path)? }
+}
+
+priv fn install_user_cmd(target: str, path: str) needs { Machine } fails { Problem } {
+    if std.os.target_os() == 2u8 { ok(Sys.shim(c(target)?, c(path)?))? }
+    else { link_to(target, path)? }
+}
+
+priv fn owned(bin: str, base: str, cmd: str) -> bool needs { Machine } fails { Problem } {
+    let path = "$bin/$cmd"
+    let want = "$base/bin/$cmd"
+    if std.os.target_os() == 2u8 {
+        let rc = Sys.shim_owned(c(path)?, c(want)?)
+        if rc < 0 { fail fault(.Io, Sys.error() ?? "cannot read link: $path", "") }
+        return rc != 0
+    }
+    let target = try { std.sys.Fs.read_link(path)? } catch {
+        std.sys.IoError { kind, .. } => match kind {
+            std.sys.IoKind.NotFound | std.sys.IoKind.NotDir | std.sys.IoKind.Invalid => return false,
+            _ => fail fault(.Io, "cannot read link: $path", ""),
+        },
+    }
+    normalize_link(target) == want
+}
+
+/// Build the replacement profile privately. Only links pointing into our profile are ours.
+/// The exchange commits all packages at once, including across version switches.
+priv fn profile(cfg: Config, edit: ProfileEdit, packages: Vec<str>, outputs: Vec<str>) -> Vec<Change> needs { Machine } fails { Problem } {
+    let base = "${cfg.home}/profile"
+    let stage = "${cfg.tmp}/profile"
+    let bin = cfg.options.bin
+    if bin == "" { fail problem("profile changes require a bin directory") }
+    let installing = edit is .Install || edit is .Sync
+    if (!(edit is .Rollback) && packages.len() == 0) || (installing && packages.len() != outputs.len()) { fail problem("expected a package") }
+    mkdir(bin)?
+    mkdir("$base/packages")?
+    mkdir("$base/bin")?
+    mkdir("$base/outputs")?
+    if edit is .Rollback { previous_profile(base, stage)? }
+    else if edit is .Sync {
+        for part in ["packages", "outputs", "bin"] { mkdir("$stage/$part")? }
+    } else { snapshot(base, stage)? }
+    let seen: Vec<str> = []
+    for spec in packages {
+        if !named(spec) { fail problem("expected a package name: $spec") }
+        let fields = spec.split("@"); let name = fields[0].clone()
+        if edit is .Uninstall && spec != name { fail problem("expected a package name: $spec") }
+        if seen.contains(name) { fail problem("choose one version of $name") }
+        seen.push(name.clone())
+        if exists("$stage/packages/$name")? {
+            for cmd in names("$stage/bin")? {
+                let target = read_profile_cmd("$stage/bin/$cmd")? ?? fail fault(.Io, "cannot read link: $stage/bin/$cmd", "")
+                if target.starts_with("../outputs/$name/bin/") { remove("$stage/bin/$cmd")? }
+            }
+            remove("$stage/packages/$name")?
+            remove("$stage/outputs/$name")?
+        } else if edit is .Uninstall { fail fault(.NotInstalled, "$name is not installed", "see installed packages with thorn list") }
+    }
+    if installing {
+        for i in 0..outputs.len() {
+            let out = outputs[i]
+            let name = seen[i]
+            let label = packages[i]
+            write("$stage/packages/$name", "$label\n")?
+            link_to(out, "$stage/outputs/$name")?
+            let found = false
+            if dir("$out/bin")? {
+                for cmd in names("$out/bin")? {
+                    if cmd.starts_with(".") || Sys.executable(c("$out/bin/$cmd")?) == 0 { continue }
+                    if exists("$stage/bin/$cmd")? { fail problem("another package provides $cmd") }
+                    write_profile_cmd("../outputs/$name/bin/$cmd", "$stage/bin/$cmd")?
+                    found = true
+                }
+            }
+            if !found { fail problem("no executable commands in $name") }
+        }
+    }
+    save_previous(base, stage)?
+    // Read the change list before switching so a read error cannot report failure after commit.
+    let changes: Vec<Change> = []
+    if edit is .Rollback {
+        let before = installed_in(base)?
+        let after = installed_in(stage)?
+        for old in before {
+            let current = ""
+            for item in after { if item.name == old.name { current = spec(item) } }
+            if current != spec(old) { changes.push(Change { name: old.name.clone(), previous: spec(old), current }) }
+        }
+        for item in after {
+            let found = false
+            for old in before { if old.name == item.name { found = true } }
+            if !found { changes.push(Change { name: item.name.clone(), previous: "", current: spec(item) }) }
+        }
+    } else {
+        for name in seen {
+            let old = "$base/packages/$name"
+            let previous = if exists(old)? { read(old)?.trim() } else { "" }
+            let current = if installing { read("$stage/packages/$name")?.trim() } else { "" }
+            changes.push(Change { name: name.clone(), previous, current })
+        }
+    }
+    let added: Vec<str> = []
+    let committed = false
+    defer {
+        if !committed {
+            for cmd in added.clone() {
+                try {
+                    if owned(bin, base, cmd)? { clean("$bin/$cmd") }
+                } catch { Problem { message, .. } => notice(.Warning, "$bin/$cmd", message) }
+            }
+        }
+    }
+    for cmd in names("$stage/bin")? {
+        if !owned(bin, base, cmd)? {
+            install_user_cmd("$base/bin/$cmd", "$bin/$cmd")?
+            added.push(cmd.clone())
+        }
+    }
+    replace_dir(stage, base)?
+    committed = true
+    // Also catch links left by a process killed before its exchange.
+    // The profile is already switched, so cleanup failures only warn.
+    let entries: Vec<str> = try { names(bin)? } catch {
+        Problem { message, .. } => { notice(.Warning, bin, message); [] },
+    }
+    for cmd in entries {
+        try {
+            if owned(bin, base, cmd)? && !exists("$base/bin/$cmd")? { clean("$bin/$cmd") }
+        } catch { Problem { message, .. } => notice(.Warning, "$bin/$cmd", message) }
+    }
+    changes
+}

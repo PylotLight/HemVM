@@ -4,12 +4,21 @@ Package {
     // The boot-qualification package is the OS repo's (docs/repo-split.md):
     // one source for the image contract, consumed here as a path dependency.
     // The toolchain pin lives in workspace.blood (root-only for members).
-    caps: [.Env, .Fs, .Process, .Stdio, .Clock]
+    //
+    // The thorn dependency is the vendored SDK's staged src member
+    // (workspace member thorn/sdk/src — scripts/thorn-sdk.sh generates
+    // it; M2 in docs/package-management.md). Its caps mirror the thorn
+    // package's own declaration; the package-level caps grow by the same
+    // three (additive — nothing else in the CLI uses them yet).
+    caps: [.Env, .Fs, .Process, .Stdio, .Clock, .Random, .Net, .Tty]
     deps: [Dep { name: "hemlin.boot", source: .Path { path: "../boot" },
-                  caps: [.Env, .Fs, .Process, .Stdio, .Clock] }]
+                  caps: [.Env, .Fs, .Process, .Stdio, .Clock] },
+           Dep { name: "thorn", allow_ffi: true,
+                 caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Net, .Process, .Tty] }]
+    ffi: .Some { value: Ffi {} }
     batches: [
         Batch { name: "hemvm.cli", marks: [.Leaf], include: [
-            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/probe.blood", "cli/host.blood", "cli/load.blood", "cli/logs.blood"
+            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/probe.blood", "cli/host.blood", "cli/load.blood", "cli/logs.blood", "cli/pkg.blood"
         ] }
     ]
 }

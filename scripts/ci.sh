@@ -166,8 +166,11 @@ fi
 # the host build goes to bin/hemlin-nasd-native like test-native.sh.
 if want blood-cli; then
   if blood_ok && [[ -d cli ]]; then
+    # M2: the CLI links Thorn's library API — the binary is built by
+    # thorn/sdk/build-app (scripts/build-cli.sh), not by a bare
+    # `blood build` (which cannot link the native objects).
     run blood-cli bash -c "cd cli && blood test hemvm.cli && blood lint &&
-      blood build --release ${blood_flags} -o ../bin/hemvm"
+      bash ../scripts/build-cli.sh"
   else
     skip blood-cli "no blood or toolchain 0.0.25, or no lifecycle CLI here"
   fi

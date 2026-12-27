@@ -1,0 +1,271 @@
+namespace thorn;
+
+// Bump when the builder namespace or canonical output format changes.
+priv fn policy() -> str { if std.os.linux() { "thorn:linux-v5" } else if std.os.target_os() == 2u8 { "thorn:windows-v5" } else { "thorn:darwin-v5" } }
+
+@derive(std.Json)
+priv struct Dependency { id: str, slot: str }
+@derive(std.Json)
+priv struct Identity { policy: str, action: Action, inputs: Vec<Dependency>, source: str, shell: str, @std.Json(omit_empty: true) toolchain: str = "" }
+@derive(std.Json)
+priv struct Record { id: str, blob: str, digest: str, identity: Identity, runtime: Vec<str> = [] }
+@derive(std.Json)
+priv struct Cache { version: u64, records: Vec<Record>, roots: Vec<str> = [] }
+
+priv fn validate_identity(id: str, identity: Identity) fails { Problem } {
+    let a = identity.action
+    check(false, a)?
+    if identity.policy != policy() || id != "${sha(std.json.encode(identity))}-${a.name}" {
+        fail problem("invalid build identity: $id")
+    }
+    for dep in identity.inputs {
+        if dep.id.len < 66 || !valid_hash(dep.id[0..64]) || dep.id.byte(64) != '-' || !word(dep.id[65..dep.id.len]) || !word(dep.slot) {
+            fail problem("invalid dependency for $id")
+        }
+    }
+}
+
+priv fn load_identity(path: str) -> Identity needs { Machine } fails { Problem } {
+    let body = read("$path/identity.json")?
+    let identity = try { std.json.decode<Identity>(body)? } catch { _ => fail problem("invalid identity: $path") }
+    validate_identity(leaf(path), identity)?
+    identity
+}
+
+priv fn verify(path: str) -> str needs { Machine } fails { Problem } {
+    let identity = load_identity(path)?
+    if !dir(path)? || !dir("$path/files")? { fail problem("invalid record: $path") }
+    for slot in identity.action.outputs {
+        if !dir("$path/files/$slot")? { fail problem("missing output $slot in $path") }
+    }
+    let got = digest(canonical(path)?)?
+    if got != read("$path/digest")?.trim() { fail problem("cache verification failed: $path") }
+    if dir("$path/portable")? || exists("$path/runtime")? {
+        let stamp = runtime_stamp(parent(path), got, digest("$path/files")?)
+        if !dir("$path/portable")? || stamp != read("$path/runtime")? { fail problem("runtime cache verification failed: $path") }
+    }
+    got
+}
+
+// Read the runtime dependency manifest when this record format has one.
+priv fn read_references(record: str) -> Option<Vec<str>> needs { Machine } fails { Problem } {
+    if !exists("$record/references")? { return .None }
+    let body = read("$record/references")?
+    let refs = try { std.json.decode<Vec<str>>(body)? } catch { _ => fail problem("invalid references: $record") }
+    .Some { value: refs }
+}
+
+/// Runtime input records this record's output references, excluding itself.
+priv fn record_references(record: str, outputs: Vec<str>, own: str) -> Vec<str> needs { Machine } fails { Problem } {
+    if !std.os.linux() { return [] }
+    if read_references(record)? is .Some { value } { return value }
+    tree_references(record, outputs, own)?
+}
+
+priv fn add_record(mut cache: Cache, dir: str, path: str) needs { Machine } fails { Problem } {
+    let id = leaf(path)
+    for r in cache.records {
+        if r.id == id { return }
+    }
+    let sum = verify(path)?
+    let identity = load_identity(path)?
+    if !std.os.linux() {
+        for slot in identity.action.outputs {
+            let store_dir = "${parent(path)}/"
+            let leak = host_reference(canonical(path)?, slot, store_dir)?
+            if leak == "" && std.os.target_os() == 2u8 { leak = host_reference(canonical(path)?, slot, store_dir.replace("/", "\\"))? }
+            if leak != "" { fail problem("cannot pack $id: $leak embeds this machine's store path") }
+        }
+    }
+    for d in identity.inputs { add_record(mut cache, dir, "${parent(path)}/${d.id}")? }
+    let runtime: Vec<str> = []
+    if std.os.linux() {
+        runtime = tree_references(path, identity.action.outputs.clone(), id.clone())?
+    } else {
+        for d in identity.inputs { runtime.push(d.id.clone()) }
+    }
+    let stage = "$dir/.pack-${casket.Native.random()}"
+    defer { if exists(stage) ?? false { clean(stage) } }
+    notify(.Pack, id[65..id.len])
+    let blob = Sys.pack(c(canonical(path)?)?, c(stage)?) ?? fail problem(Sys.error() ?? "pack failed")
+    publish(stage, "$dir/$blob.tar.zst")?
+    cache.records.push(Record { id, blob, digest: sum, identity, runtime })
+}
+
+priv fn pack_records(dir: str, outputs: Vec<str>) -> CacheResult needs { Machine } fails { Problem } {
+    mkdir(dir)?
+    let cache = Cache { version: 3, records: [], roots: [] }
+    for path in outputs {
+        let record = parent(parent(path))
+        let id = leaf(record)
+        if !cache.roots.contains(id) { cache.roots.push(id.clone()) }
+        add_record(mut cache, dir, record)?
+    }
+    let body = std.json.encode(cache)
+    let sum = sha(body)
+    write("$dir/$sum.json", body)?
+    CacheResult { digest: sum, total: cache.records.len(), added: cache.records.len() }
+}
+
+priv fn cache_file(cfg: Config, dir: str, hash: str, ext: str) -> str needs { Machine } fails { Problem } {
+    if !valid_hash(hash) { fail problem("expected a SHA-256 digest") }
+    let path = "$dir/$hash.$ext"
+    if dir.starts_with("https://") {
+        if cfg.options.offline { fail fault(.Offline, "offline: missing $path", "unset THORN_OFFLINE to allow downloads") }
+        ok(Sys.download(c(path)?, c("${cfg.tmp}/download")?, c("${cfg.root}/ca.pem")?, 4294967296, 3600, 1, 3))?
+        path = "${cfg.tmp}/download"
+    }
+    if file_hash(path)? != hash { fail fault(.Integrity, "cache digest mismatch: $path", "") }
+    path
+}
+
+priv fn restore_records(cfg: Config, dir: str, hash: str) -> CacheResult needs { Machine } fails { Problem } {
+    let body = read(cache_file(cfg, dir, hash, "json")?)?
+    let cache = try { std.json.decode<Cache>(body)? } catch { _ => fail problem("invalid cache index") }
+    if cache.version != 3 || cache.records.len() == 0 { fail problem("incompatible cache index") }
+    let count: u64 = 0
+    for i in 0..cache.records.len() {
+        let item = cache.records[i]
+        let id = item.id
+        validate_identity(id, item.identity)?
+        if !valid_hash(item.digest) || !valid_hash(item.blob) { fail problem("invalid record: $id") }
+        // Pack emits dependencies first. Bind each edge to the exact tree
+        // and output it consumed, even when part of the closure exists.
+        for dep in item.identity.inputs {
+            let found = false
+            for j in 0..i {
+                let prior = cache.records[j]
+                if prior.id == dep.id && prior.identity.action.outputs.contains(dep.slot) { found = true }
+            }
+            if !found { fail problem("missing or mismatched dependency: ${dep.id}") }
+        }
+        for dep in item.runtime {
+            let found = false
+            for input in item.identity.inputs { if input.id == dep { found = true } }
+            if !found { fail problem("invalid runtime dependency: $dep") }
+        }
+    }
+    for root in cache.roots {
+        let found = false
+        for item in cache.records { if item.id == root { found = true } }
+        if !found { fail problem("missing root record: $root") }
+    }
+    // New indexes record roots and each record's runtime references. Restore
+    // that closure only, skipping build-only inputs. Older indexes keep all.
+    let selected: Vec<str> = []
+    if cache.roots.len() == 0 {
+        for item in cache.records { selected.push(item.id.clone()) }
+    } else {
+        for item in cache.records {
+            if cache.roots.contains(item.id) && !selected.contains(item.id) { selected.push(item.id.clone()) }
+        }
+        let changed = true
+        while changed {
+            changed = false
+            for item in cache.records {
+                if !selected.contains(item.id) { continue }
+                for dep in item.runtime {
+                    if selected.contains(dep) { continue }
+                    let found = false
+                    for other in cache.records { if other.id == dep { found = true } }
+                    if !found { fail problem("missing or mismatched dependency: $dep") }
+                    selected.push(dep.clone())
+                    changed = true
+                }
+            }
+        }
+    }
+    for i in 0..cache.records.len() {
+        let item = cache.records[i]
+        let id = item.id
+        if !selected.contains(id) { continue }
+        let path = "${cfg.home}/store/$id"
+        if exists(path)? {
+            let sum = try { verify(path)? } catch {
+                Problem { message, .. } => {
+                    notice(.Warning, id[65..id.len], "replacing: $message")
+                    discard(cfg, path)?
+                    ""
+                },
+            }
+            if sum != "" && sum != item.digest { fail problem("conflicting cache record: $id") }
+            if sum != "" { continue }
+        }
+        notify(.Restore, id[65..id.len])
+        let blob = cache_file(cfg, dir, item.blob, "tar.zst")?
+        let record = "${cfg.tmp}/new"
+        import_record(record, path, blob, item.identity, item.digest)?
+        publish(record, path)?
+        count += 1
+        notify(.Restored, id)
+    }
+    CacheResult { digest: hash.clone(), total: selected.len(), added: count }
+}
+
+// Look up each key at most once per session; "" is a miss. A remote entry
+// that fails verification is reported. The verified record stays unpublished
+// until the caller publishes it.
+priv fn fetch_global(cfg: Config, dest: str, key: str, identity: Identity) -> str needs { Machine } fails { Problem } {
+    let work = "${cfg.tmp}/global-$key"
+    let record = "$work/record"
+    if exists("$work/miss")? { return "" }
+    if !exists(record)? {
+        mkdir(work)?
+        let found = try {
+            ok(Sys.download(c("${cfg.cache_origin}/$key.meta")?, c("$work/cache.meta")?, c("${cfg.root}/ca.pem")?, 256, 5, 0, 1))?
+            true
+        } catch {
+            Problem { message, .. } => {
+                notice(.Miss, identity.action.name, message)
+                false
+            },
+        }
+        let valid = found && try {
+            fetch_signed(cfg, work, key, dest, identity)?
+            true
+        } catch {
+            Problem { message, .. } => {
+                notice(.Warning, identity.action.name, "rejected cached ${identity.action.name}: $message")
+                false
+            },
+        }
+        if !valid {
+            write_scratch("$work/miss", "")?
+            return ""
+        }
+    }
+    read("$record/digest")?.trim()
+}
+
+priv fn global_restore(cfg: Config, dest: str, key: str, identity: Identity) -> str needs { Machine } fails { Problem } {
+    let sum = fetch_global(cfg, dest, key, identity)?
+    if sum == "" { return "" }
+    publish("${cfg.tmp}/global-$key/record", dest)?
+    sum
+}
+
+// Metadata is exactly blob SHA-256 || canonical tree SHA-256 || Ed25519 signature,
+// all lowercase hex. The build key commits to the complete local identity.
+priv fn fetch_signed(cfg: Config, work: str, key: str, dest: str, identity: Identity) needs { Machine } fails { Problem } {
+    let body = read("$work/cache.meta")?
+    if body.len != 256 || !valid_hash(body[0..64]) || !valid_hash(body[64..128]) ||
+        !valid_hash(body[128..192]) || !valid_hash(body[192..256]) { fail problem("invalid cache metadata") }
+    let signature = std.text.from_hex(body[128..256]) ?? fail problem("invalid cache signature")
+    let message = "anomaly.thorn.cache.v1\n$key\n${body[0..128]}\n"
+    let trusted = false
+    for pin in cfg.cache_keys {
+        if signed_by(pin, message, signature.view_of()) { trusted = true }
+    }
+    if !trusted { fail problem("invalid cache signature") }
+    let blob = "$work/cache.tar.zst"
+    ok(Sys.download(c("${cfg.cache_origin}/$key.tar.zst")?, c(blob)?, c("${cfg.root}/ca.pem")?, 100000000, 0, 0, 3))?
+    if file_hash(blob)? != body[0..64] { fail problem("invalid cache blob") }
+    import_record("$work/record", dest, blob, identity, body[64..128])?
+}
+
+priv fn import_record(record: str, dest: str, blob: str, identity: Identity, expected: str) needs { Machine } fails { Problem } {
+    unpack(blob, "$record/files", .Plain)?
+    let sum = materialize(record, parent(dest), identity.action.outputs, leaf(dest))?
+    if sum != expected { fail problem("cache verification failed: ${leaf(dest)}") }
+    write("$record/identity.json", std.json.encode(identity))?
+}

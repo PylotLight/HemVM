@@ -1,0 +1,36 @@
+// darwin-arm64 is blocked until a darwin-arm64 Rust toolchain is available: the
+// macOS build sandbox has no C compiler or linker, so the source build runs on
+// linux-amd64 only for now.
+const mac = thorn.platform === "darwin-arm64"
+const rust = thorn.import("rust")
+const version = thorn.version
+const source = { url: `https://codeload.github.com/XAMPPRocky/tokei/tar.gz/refs/tags/v${version}` }
+
+// Fetch dependencies: the only step with network access.
+const deps = thorn.build({
+  name: "tokei-deps",
+  version,
+  source,
+  tools: [rust],
+  network: true,
+  script: `cargo vendor --locked "$out/vendor" > /dev/null`,
+})
+
+export default thorn.build({
+  name: "tokei",
+  version,
+  source,
+  requires: mac ? [] : [thorn.import("libc"), thorn.import("cxxruntime")],
+  tools: mac ? [rust] : [rust, thorn.import("gcc"), thorn.import("coreutils")],
+  env: { DEPS: deps.path() },
+  script: `
+    mkdir -p .cargo
+    printf '\n[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "%s"\n' "$DEPS/vendor" >> .cargo/config.toml
+    cargo build --release --locked --offline --bin tokei
+    mkdir -p "$out/bin" "$out/share/licenses/tokei"
+    cp target/release/tokei "$out/bin/tokei"
+    chmod 755 "$out/bin/tokei"
+    cp LICENCE-APACHE "$out/share/licenses/tokei/"
+    cp LICENCE-MIT "$out/share/licenses/tokei/"
+  `,
+})

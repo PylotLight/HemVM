@@ -1,0 +1,7 @@
+{
+  "description": "Interactive process viewer",
+  "homepage": "https://htop.dev/",
+  "build": "source",
+  "platforms": ["linux-amd64","darwin-arm64"],
+  "license": "GPL-2.0-or-later"
+}

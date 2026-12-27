@@ -1,0 +1,59 @@
+namespace thorn;
+
+// The host loader and C runtime stay on the host: pointing DT_RPATH at the
+// libc sysroot package would mix its glibc with the host's dynamic loader.
+priv fn c_runtime(ref: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    exists("$ref/lib/x86_64-linux-gnu/libc.so.6")? || exists("$ref/lib/libc.so.6")? ||
+    exists("$ref/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")? || exists("$ref/lib/ld-linux-x86-64.so.2")? ||
+    exists("$ref/lib64/ld-linux-x86-64.so.2")?
+}
+
+priv fn collect_library_dirs(a: Action, refs: Vec<str>, canonical: bool) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let dirs: Vec<str> = []
+    if !std.os.linux() { return dirs }
+    for index in a.libraries {
+        if index == 0 || index > refs.len() { fail problem("invalid library input") }
+        let ref = refs[index - 1].clone()
+        if c_runtime(ref)? { continue }
+        let base = if canonical { builder_path(ref) } else { ref.clone() }
+        for sub in ["lib/x86_64-linux-gnu", "lib", "lib64"] {
+            if !dir("$ref/$sub")? { continue }
+            let path = "$base/$sub"
+            if !dirs.contains(path) { dirs.push(path) }
+        }
+    }
+    dirs
+}
+
+// Wire each ELF executable and shared library in the step's outputs with only
+// the DT_RPATH entries its DT_NEEDED libraries require: relative $ORIGIN paths
+// for sibling libraries in the same output slot, and canonical store lib
+// directories for declared requires inputs (plus transitive requires of
+// unpacked libraries that lack their own RPATH). Foreign host RPATH/RUNPATH
+// entries are stripped, DT_RUNPATH becomes DT_RPATH, and ELFs that already
+// satisfy these rules are left byte-for-byte untouched.
+priv fn wire_libraries(a: Action, refs: Vec<str>, result: str) needs { Machine } fails { Problem } {
+    if !std.os.linux() { return }
+    let search = std.text.join(collect_library_dirs(a, refs, false)?, ":")
+    let canon = std.text.join(collect_library_dirs(a, refs, true)?, ":")
+    let keep = "${store_prefix()}/"
+    for slot in a.outputs {
+        let path = "$result/$slot"
+        if !dir(path)? { continue }
+        let rc = Sys.rpath(c(path)?, c(search)?, c(canon)?, c(keep)?)
+        if rc < 0 { fail problem(Sys.error() ?? "cannot rewrite ELF RPATH: $path") }
+    }
+}
+
+// Refuse outputs that link host userland libraries or non-system system libs.
+priv fn audit_libraries(a: Action, refs: Vec<str>, result: str) needs { Machine } fails { Problem } {
+    if !std.os.linux() && !std.os.macos() { return }
+    let search = std.text.join(collect_library_dirs(a, refs, false)?, ":")
+    let host = std.text.join(a.hostLibs, ":")
+    for slot in a.outputs {
+        let path = "$result/$slot"
+        if !dir(path)? { continue }
+        let rc = Sys.audit_libs(c(path)?, c(result)?, c(search)?, c(host)?)
+        if rc < 0 { fail problem(Sys.error() ?? "cannot audit library dependencies: $path") }
+    }
+}

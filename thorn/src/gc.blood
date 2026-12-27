@@ -1,0 +1,141 @@
+namespace thorn;
+
+priv fn gc_dir(path: str) needs { Machine } fails { Problem } {
+    if !dir(path)? || absolute(path)? != path { fail problem("invalid gc directory: $path") }
+}
+
+// A generation owns one absolute store output link per package. Inspect the
+// directory entries, not just exists(), so dangling links cannot hide roots.
+priv fn gc_roots(base: str, store: str, mut live: Vec<str>) -> bool needs { Machine } fails { Problem } {
+    gc_dir(base)?
+    let parts = names(base)?
+    for part in parts {
+        if part != "outputs" && part != "packages" && part != "bin" && part != "previous" {
+            fail problem("unknown profile entry: $base/$part")
+        }
+    }
+    for part in ["outputs", "packages", "bin"] { gc_dir("$base/$part")? }
+    let packages = names("$base/packages")?
+    if packages.len() != names("$base/outputs")?.len() { fail problem("incomplete profile: $base") }
+    for name in packages {
+        let link = "$base/outputs/$name"
+        let target = normalize_link(std.sys.Fs.read_link(link) ?? fail problem("invalid profile link: $link"))
+        let id = leaf(parent(parent(target)))
+        let slot = leaf(target)
+        if !word(name) || kind("$base/packages/$name")? != std.sys.FileKind.File || !word(slot) || target != "$store/$id/files/$slot" {
+            fail problem("invalid profile output: $target")
+        }
+        gc_dir(target)?
+        if !live.contains(id) { live.push(id.clone()) }
+    }
+    for cmd in names("$base/bin")? {
+        let link = "$base/bin/$cmd"
+        let target = read_profile_cmd(link)? ?? fail problem("invalid command link: $link")
+        let parts = target.split("/")
+        if parts.len() != 5 || !packages.contains(parts[2]) || target != "../outputs/${parts[2]}/bin/$cmd" {
+            fail problem("invalid command link: $link")
+        }
+    }
+    parts.contains("previous")
+}
+
+priv fn legacy_record(path: str) -> bool needs { Machine } fails { Problem } {
+    !exists("$path/identity.json")? && kind("$path/plan.json")? == std.sys.FileKind.File &&
+        kind("$path/inputs.json")? == std.sys.FileKind.File && dir("$path/files")?
+}
+
+// Liveness needs only a record's edges and fetched sources. Decode just those,
+// so records from an older policy keep their closures after an upgrade.
+@derive(std.Json)
+priv struct Edges { action: Fetched, inputs: Vec<Dependency> }
+@derive(std.Json)
+priv struct Fetched { archives: Vec<Archive> = [], source: Source }
+
+priv fn edges(path: str) -> Edges needs { Machine } fails { Problem } {
+    let body = read("$path/identity.json")?
+    try { std.json.decode<Edges>(body)? } catch { _ => fail problem("invalid identity: $path") }
+}
+
+priv fn record_id(id: str) -> bool { id.len >= 66 && valid_hash(id[0..64]) && id.byte(64) == '-' && word(id[65..id.len]) }
+
+/// Unreferenced store records, then other reclaimable entries relative to home:
+/// runtimes of other Thorn versions and source blobs no live record names.
+priv fn collect(cfg: Config, apply: bool) -> Vec<str> needs { Machine } fails { Problem } {
+    let home = cfg.home
+    let store = "$home/store"
+    gc_dir(store)?
+    let live: Vec<str> = []
+    let base = "$home/profile"
+    if names(home)?.contains("profile") {
+        let previous = gc_roots(base, store, mut live)?
+        if previous {
+            let nested = gc_roots("$base/previous", store, mut live)?
+            if nested { fail problem("unexpected nested profile history") }
+        }
+    }
+
+    // New records list the runtime inputs they reference, so gc keeps only that
+    // closure and can drop their build-only tools. Older records keep every
+    // input unless they were verified standalone.
+    let sources: Vec<str> = []
+    let i: u64 = 0
+    while i < live.len() {
+        let path = "$store/${live[i]}"
+        i += 1
+        if legacy_record(path)? { continue }
+        gc_dir(path)?
+        let record = edges(path)?
+        for ar in record.action.archives { sources.push(ar.sha256.clone()) }
+        if record.action.source.sha256 != "" { sources.push(record.action.source.sha256.clone()) }
+        let standalone = exists("$path/standalone")? && read("$path/standalone")? == read("$path/digest")?.trim()
+        let referenced = read_references(path)?
+        if referenced is .None && standalone { continue }
+        let deps: Vec<Dependency> = []
+        if referenced is .Some { value } {
+            for id in value {
+                let found = false
+                for dep in record.inputs {
+                    if dep.id == id { deps.push(dep.clone()); found = true }
+                }
+                if !found { fail problem("invalid dependency for ${leaf(path)}") }
+            }
+        } else {
+            for dep in record.inputs { deps.push(dep.clone()) }
+        }
+        for dep in deps {
+            if !record_id(dep.id) { fail problem("invalid dependency for ${leaf(path)}") }
+            let input = "$store/${dep.id}"
+            gc_dir(input)?
+            gc_dir("$input/files/${dep.slot}")?
+            if kind("$input/digest")? != std.sys.FileKind.File || !valid_hash(read("$input/digest")?.trim()) {
+                fail problem("dependency mismatch: ${dep.id}")
+            }
+            if !live.contains(dep.id) { live.push(dep.id.clone()) }
+        }
+    }
+    // Anything else under a record name is unreachable, including records
+    // that are corrupt, half removed or from an older policy.
+    let unused: Vec<str> = []
+    for id in names(store)? {
+        if live.contains(id) || !record_id(id) { continue }
+        // A legacy record has no v3 identity or verifiable dependency graph.
+        // Keep these until migration, rather than guessing what is safe to delete.
+        if legacy_record("$store/$id")? { continue }
+        unused.push(id.clone())
+    }
+    if dir("$home/runtime")? {
+        let current = Sys.assets() ?? ""
+        for name in names("$home/runtime")? {
+            if name != current { unused.push("runtime/$name") }
+        }
+    }
+    // Pins are tiny and record where a blob came from; keep them.
+    for name in if dir("$home/sources")? { names("$home/sources")? } else { [] } {
+        let blob = valid_hash(name) || (name.len == 128 && valid_hash(name[0..64]) && valid_hash(name[64..128]))
+        if blob && !sources.contains(name) { unused.push("sources/$name") }
+    }
+    if apply {
+        for entry in unused { discard(cfg, if entry.contains("/") { "$home/$entry" } else { "$store/$entry" })? }
+    }
+    unused
+}

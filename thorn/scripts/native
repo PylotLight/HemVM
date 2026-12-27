@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Build pinned static libraries; on Darwin use Apple SDK and pinned Homebrew dependencies.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .cache
+host=$(uname -s)
+sha=(sha256sum)
+[[ $host == Darwin ]] && sha=(shasum -a 256)
+# Every input of these libraries is in this script and the lock. Any change rebuilds them from scratch.
+# Vendored (M2): the stamp records the build host too — the mac and the
+# linux guest builder share this tree but need each other's native libs
+# exactly never (the mac's usr/lib vs the linux usr/lib/x86_64-linux-gnu).
+stamp=$( (uname -sm; cat scripts/native scripts/native.lock) | "${sha[@]}" | cut -d' ' -f1)
+cd .cache
+[[ $(cat native/ready 2>/dev/null) == "$stamp" ]] && exit
+rm -rf native libarchive-3.8.2 curl-8.17.0 libgit2-1.9.2
+tar=bsdtar
+generator=Ninja
+prefix=$PWD/native/usr
+lib=$prefix/lib/x86_64-linux-gnu
+openssl=$prefix
+crypto=$lib
+options=(-DZLIB_LIBRARY="$lib/libz.a")
+if [[ $host == Darwin ]]; then
+  tar=/usr/bin/tar
+  generator='Unix Makefiles'
+  lib=$prefix/lib
+  mkdir -p "$lib"
+  brew_prefix=$(brew --prefix)
+  openssl=$brew_prefix/opt/openssl@3
+  crypto=$openssl/lib
+  options=(-DCMAKE_PREFIX_PATH="$openssl;$brew_prefix/opt/xz;$brew_prefix/opt/zstd")
+  # Homebrew can't install an old version, so a pin only records what is linked and fails on drift.
+  if [[ ${THORN_ALLOW_BREW_DRIFT:-0} != 1 ]]; then
+    while read -r kind name version; do
+      [[ $kind == brew ]] || continue
+      [[ $(brew list --versions "$name" 2>/dev/null) == "$name $version" ]] ||
+        { echo "expected Homebrew $name $version; install it or update scripts/native.lock" >&2; exit 1; }
+    done < ../scripts/native.lock
+  fi
+fi
+fetch() {
+  if ! echo "$1  $2" | "${sha[@]}" -c --status; then
+    curl -qfsSL --retry 3 "$3" -o "$2"
+    echo "$1  $2" | "${sha[@]}" -c -
+  fi
+}
+while read -r name hash url; do
+  [[ $name == brew ]] && continue
+  if [[ $host == Darwin && $name != ca-certificates ]]; then continue; fi
+  fetch "$hash" "$name.deb" "https://deb.debian.org/debian/$url"
+  mkdir -p native
+  "$tar" -xOf "$name.deb" 'data.tar.*' | "$tar" -xf - -C native
+done < ../scripts/native.lock
+fetch db0dee91561cbd957689036a3a71281efefd131d35d1d98ebbc32720e4da58e2 libarchive-3.8.2.tar.xz https://www.libarchive.org/downloads/libarchive-3.8.2.tar.xz
+fetch 955f6e729ad6b3566260e8fef68620e76ba3c31acf0a18524416a185acf77992 curl-8.17.0.tar.xz https://curl.se/download/curl-8.17.0.tar.xz
+fetch 6f097c82fc06ece4f40539fb17e9d41baf1a5a2fc26b1b8562d21b89bc355fe6 v1.9.2 https://codeload.github.com/libgit2/libgit2/tar.gz/refs/tags/v1.9.2
+export CFLAGS="-Os -fdata-sections -ffunction-sections -I$prefix/include -I$prefix/include/x86_64-linux-gnu"
+compile() {
+  local src=$1 archive=$2 target=$3
+  shift 3
+  tar xf "$archive"
+  cmake -S "$src" -B "$src/out" -G "$generator" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH="$prefix" \
+    -DOPENSSL_ROOT_DIR="$openssl" -DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_SSL_LIBRARY="$crypto/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$crypto/libcrypto.a" "${options[@]}" "$@" > "$target.log" 2>&1 ||
+    { tail -35 "$target.log"; exit 1; }
+  cmake --build "$src/out" -j8 >> "$target.log" 2>&1 || { tail -20 "$target.log"; exit 1; }
+  cp "$(find "$src/out" -name "lib$target.a" | head -1)" "$lib/"
+}
+compile libarchive-3.8.2 libarchive-3.8.2.tar.xz archive -DENABLE_{MBEDTLS,NETTLE,OPENSSL,LIBB2,LZ4,LIBXML2,EXPAT,PCREPOSIX,PCRE2POSIX,TAR,CPIO,CAT,TEST,ACL,XATTR}=OFF
+# Callers pass the embedded bundle. The system's hashed roots are added where they exist,
+# independent of what the build host has.
+compile curl-8.17.0 curl-8.17.0.tar.xz curl -DBUILD_CURL_EXE=OFF -DBUILD_EXAMPLES=OFF \
+ -DHTTP_ONLY=ON -DCURL_USE_OPENSSL=ON -DCURL_USE_{LIBPSL,LIBSSH2,LIBSSH,PKGCONFIG}=OFF \
+ -DUSE_{NGHTTP2,LIBIDN2}=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_DISABLE_LDAP=ON -DBUILD_LIBCURL_DOCS=OFF \
+ -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=/etc/ssl/certs
+compile libgit2-1.9.2 v1.9.2 git2 -DBUILD_CLI=OFF -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DUSE_HTTPS=OpenSSL -DUSE_SSH=OFF -DUSE_NTLMCLIENT=OFF -DREGEX_BACKEND=builtin
+for codec in LIBZ LIBBZ2 LIBLZMA LIBZSTD; do
+  grep -q "^#define HAVE_${codec} 1" libarchive-3.8.2/out/config.h ||
+    { echo "libarchive missing $codec" >&2; exit 1; }
+done
+grep -qx '#define CURL_CA_PATH "/etc/ssl/certs"' curl-8.17.0/out/lib/curl_config.h
+! grep -q '^#define CURL_CA_BUNDLE' curl-8.17.0/out/lib/curl_config.h
+echo "$stamp" > native/ready

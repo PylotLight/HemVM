@@ -1,0 +1,7 @@
+{
+  "description": "Lua interpreter, bytecode compiler and development library",
+  "homepage": "https://www.lua.org/",
+  "build": "source",
+  "platforms": ["linux-amd64","darwin-arm64"],
+  "license": "MIT"
+}

@@ -7,13 +7,28 @@ cd "$(dirname "$0")/.."
 [[ -d cli ]] || exit 0
 source scripts/lib-env.sh
 flags=$(hemvm_env BLOOD_BUILD_FLAGS '--opt z --lto full')
-for input in cli/*.blood cli/package.lock; do
-  if [[ ! -x bin/hemvm || $input -nt bin/hemvm ]]; then
-    mkdir -p bin
-    (cd cli && blood build --release $flags -o ../bin/hemvm) >&2
-    break
+# M2 (docs/package-management.md): the CLI links Thorn's library API.
+# scripts/thorn-sdk.sh generates the vendored SDK (thorn/sdk) on demand;
+# build-app then compiles the whole workspace — boot, cli and the staged
+# Thorn sources — with the pinned Blood and links the native objects in.
+# (build-app carries its own build settings; BLOOD_BUILD_FLAGS stays for
+# the console app below.)
+bash scripts/thorn-sdk.sh >&2
+stale=1
+if [[ -x bin/hemvm ]]; then
+  stale=0
+  for input in cli/*.blood cli/package.lock workspace.blood; do
+    if [[ $input -nt bin/hemvm ]]; then stale=1; break; fi
+  done
+  if [[ $stale == 0 ]]; then
+    newer=$(find thorn/sdk/src thorn/sdk/pkg thorn/sdk/psychoscript -type f -newer bin/hemvm 2>/dev/null | head -1)
+    if [[ -n $newer ]]; then stale=1; fi
   fi
-done
+fi
+if [[ $stale == 1 ]]; then
+  mkdir -p bin
+  BLOOD="${BLOOD:-$(command -v blood)}" thorn/sdk/build-app hemvm.cli.main bin/hemvm >&2
+fi
 
 if [[ $(uname -s) == Darwin ]]; then
   contents=bin/HemVM.app/Contents

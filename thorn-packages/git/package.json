@@ -1,0 +1,7 @@
+{
+  "description": "Distributed version control",
+  "homepage": "https://git-scm.com/",
+  "build": "source",
+  "platforms": ["linux-amd64"],
+  "license": "GPL-2.0-only"
+}

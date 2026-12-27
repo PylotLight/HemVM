@@ -1,0 +1,35 @@
+const go = thorn.import("go")
+const version = thorn.version
+const source = {
+  url: `https://codeload.github.com/direnv/direnv/tar.gz/refs/tags/v${version}`,
+}
+
+// Fetch dependencies: the only step with network access.
+const deps = thorn.build({
+  name: "direnv-deps",
+  version,
+  source,
+  tools: [go],
+  network: true,
+  env: { CGO_ENABLED: "0" },
+  script: `
+    mkdir -p "$out"
+    GOMODCACHE="$out" GOSUMDB=off GOTOOLCHAIN=local GOFLAGS=-modcacherw go mod download
+    find "$out/cache/download" -name list -exec rm -f {} +
+    find "$out/cache/download" -name '*.lock' -exec rm -f {} +
+  `,
+})
+
+// Compile offline from the fetched dependencies.
+export default thorn.build({
+  name: "direnv",
+  version,
+  source,
+  tools: [go],
+  env: { CGO_ENABLED: "0", DEPS: deps.path() },
+  script: `
+    mkdir -p "$out/bin" "$out/share/licenses/direnv"
+    GOMODCACHE="$DEPS" GOSUMDB=off GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -o "$out/bin/direnv" .
+    cp LICENSE "$out/share/licenses/direnv/"
+  `,
+})

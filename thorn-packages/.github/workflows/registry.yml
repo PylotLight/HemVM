@@ -1,0 +1,17 @@
+name: registry
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: ./registry check
+      - run: ./registry index --check
+      - run: node --test resolve.test.js

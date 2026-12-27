@@ -1,0 +1,31 @@
+// Linux-only: uses the Debian x86-64 sysroot tool packages and /usr/lib/x86_64-linux-gnu runtime libraries.
+const gcc = thorn.import("gcc")
+const zlib = thorn.import("zlib")
+const zstd = thorn.import("zstd")
+const gmp = thorn.import("gmp")
+const make = thorn.import("make")
+const coreutils = thorn.import("coreutils")
+const perl = thorn.import("perl")
+const curl = thorn.import("curl")
+const openssl = thorn.import("openssl")
+const expat = thorn.import("expat")
+const ffi = thorn.import("ffi")
+
+const version = thorn.version
+
+export default thorn.build({
+  name: "git",
+  version,
+  requires: [thorn.import("libc"), zlib, zstd, curl, openssl, expat],
+  tools: [gcc, zlib, zstd, gmp, make, coreutils, perl, curl, openssl, expat, ffi],
+  source: {
+    url: `https://www.kernel.org/pub/software/scm/git/git-${version}.tar.xz`,
+    checksums: "https://www.kernel.org/pub/software/scm/git/sha256sums.asc",
+  },
+  script: `
+    make prefix="$out" INSTALL_SYMLINKS=YesPlease NO_RUST=YesPlease NO_TCLTK=YesPlease NO_GETTEXT=YesPlease NO_PERL=YesPlease NO_PYTHON=YesPlease \
+      CURL_CONFIG=/usr/bin/curl-config all install
+    mkdir -p "$out/share/licenses/git"
+    cp COPYING "$out/share/licenses/git/"
+  `,
+})
