@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
+source scripts/lib-env.sh
+flags=$(hemlin_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 instance=$(ferritin_instance)
 ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
@@ -31,8 +33,7 @@ trap 'rm -f "$stage"' EXIT
 # Only the resulting ELF is returned on stdout. Build in a private directory
 # on the VM disk rather than consuming RAM for the unpacked compiler.
 # Perf pass (docs/perf.md): size-first codegen; override with
-# FERRITIN_BLOOD_BUILD_FLAGS. The flags travel as an argument, not the env.
-flags="${FERRITIN_BLOOD_BUILD_FLAGS:---opt z --lto full}"
+# HEMLIN_BLOOD_BUILD_FLAGS. The flags travel as an argument, not the env.
 inputs | limactl shell --workdir=/ "$instance" bash -ec '
   source /etc/os-release
   [[ "$ID" == fedora && "$VERSION_ID" == 45 && $(uname -m) == aarch64 ]]

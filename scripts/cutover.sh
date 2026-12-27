@@ -36,15 +36,23 @@
 #   switch   docker context + endpoint record (verb F)
 #   status   both guests + endpoints + backup summary
 #
-# Environment overrides: FERRITIN_CUTOVER_INSTANCE (default
-# ~/.ferritin-vm/native), FERRITIN_CUTOVER_BACKUP (default
-# ~/.ferritin-vm/backup-20261227).
+# HEMLIN_CUTOVER_INSTANCE and HEMLIN_CUTOVER_BACKUP override the instance
+# and backup paths. Existing default paths remain in use.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
+source scripts/lib-env.sh
 
-NATIVE=${FERRITIN_CUTOVER_INSTANCE:-$HOME/.ferritin-vm/native}
-BACKUP=${FERRITIN_CUTOVER_BACKUP:-$HOME/.ferritin-vm/backup-20261227}
+native_default=$HOME/.hemlin-vm/native
+backup_default=$HOME/.hemlin-vm/backup-20261227
+if [[ -e $HOME/.ferritin-vm/native || -L $HOME/.ferritin-vm/native ]]; then
+  native_default=$HOME/.ferritin-vm/native
+fi
+if [[ -e $HOME/.ferritin-vm/backup-20261227 || -L $HOME/.ferritin-vm/backup-20261227 ]]; then
+  backup_default=$HOME/.ferritin-vm/backup-20261227
+fi
+NATIVE=$(hemlin_env CUTOVER_INSTANCE "$native_default")
+BACKUP=$(hemlin_env CUTOVER_BACKUP "$backup_default")
 LEGACY_HOME=$HOME/.ferritin-lima-v2
 LEGACY=$LEGACY_HOME/ferritin
 LSOCK=$LEGACY/sock/docker.sock
@@ -54,7 +62,7 @@ NKUBE=$NATIVE/kubeconfig
 SUPERVISOR_LOG=$NATIVE/supervisor.log
 SUPERVISOR_PID=$NATIVE/supervisor.pid
 ROOTFS=bin/runtime/rootfs.ext2
-DEBUGFS=${FERRITIN_DEBUGFS:-}
+DEBUGFS=$(hemlin_env DEBUGFS)
 if [[ -z $DEBUGFS ]]; then
   DEBUGFS=$(command -v debugfs || echo /opt/homebrew/opt/e2fsprogs/sbin/debugfs)
 fi
