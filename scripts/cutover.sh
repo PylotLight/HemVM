@@ -298,7 +298,9 @@ cmd_backup() {
   echo "B cluster"
   lkubectl get deploy,svc,job,cm,pv,pvc -A -o wide >"$BACKUP/cluster/inventory.txt"
   lkubectl -n default get deploy,svc -o yaml >"$BACKUP/cluster/workloads.yaml"
-  lkubectl get crd -o yaml >"$BACKUP/cluster/crds.yaml"
+  # JSON, not YAML: the restore strips the volatile metadata with one
+  # JSON pass and applies the result.
+  lkubectl get crd -o json >"$BACKUP/cluster/crds.json"
 
   echo "B NAS state"
   # The export fragments are 0600 ferritin-owned; the socket helper's
@@ -330,9 +332,18 @@ cmd_replay() {
 
   echo "C cluster"
   nkubectl apply -f deploy/nginx.yaml
-  # The export carries the legacy resourceVersion + status; server-side
-  # apply with forced conflicts restores the bodies without the race.
-  nkubectl apply -f "$BACKUP/cluster/crds.yaml" --server-side --force-conflicts
+  # The export carries the legacy resourceVersion/status — strip the
+  # volatile metadata so the restore cannot race the live objects.
+  python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+for item in doc.get("items", []):
+    md = item.setdefault("metadata", {})
+    for key in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
+        md.pop(key, None)
+    item.pop("status", None)
+json.dump(doc, sys.stdout)
+' <"$BACKUP/cluster/crds.json" | nkubectl apply -f -
   nkubectl -n default rollout status deployment/nginx --timeout=180s
 
   echo "C NAS state"
