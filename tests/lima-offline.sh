@@ -89,7 +89,11 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
         n=$(cat "$HOME/x86count" 2>/dev/null || echo 0)
         n=$((n + 1))
         echo "$n" > "$HOME/x86count"
-        echo "Ferritin OS $xpin x86_64 UEFI64 pid1=init"
+        if [[ $scenario == legacy ]]; then
+          echo "Ferritin OS $xpin x86_64 UEFI64 pid1=init"
+        else
+          echo "Hemlin OS $xpin x86_64 UEFI64 pid1=init"
+        fi
         echo 'vda serial=ferritin-efi sectors=32768 ro=1'
         echo 'vdb serial=ferritin-data-a sectors=65536 ro=0'
         if [[ $* != *ferritin-data-b* ]]; then
@@ -122,7 +126,10 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
         echo FERRITIN_BLOOD_OK
         [[ $scenario != partial ]] || { echo FERRITIN_BOOT_OK_EXTRA; return; }
         printf 'FERRITIN_BOOT_OK\r\n' ;;
-      *ssh*) printf 'probe\nferritin\nLinux %s aarch64 GNU/Linux\n' "$apin" ;;
+      *ssh*)
+        local host=hemlin
+        [[ $scenario != legacy ]] || host=ferritin
+        printf 'probe\n%s\nLinux %s aarch64 GNU/Linux\n' "$host" "$apin" ;;
       *) return 99 ;;
     esac
   }
@@ -162,6 +169,7 @@ run_case() {
   echo "PASS $2 $1"
 }
 run_case good tests/ferritin-in-ferritin.sh 0
+run_case legacy tests/ferritin-in-ferritin.sh 0
 # The default deployment splits the daemon image and EDK II firmware.
 # Exercise the actual tar stream without relying on the checkout's bin/.
 (
@@ -179,6 +187,7 @@ run_case good tests/ferritin-in-ferritin.sh 0
 run_case missing-blood tests/ferritin-in-ferritin.sh 1
 run_case partial tests/ferritin-in-ferritin.sh 1
 run_case good tests/x86_64.sh 0
+run_case legacy tests/x86_64.sh 0
 run_case early tests/x86_64.sh 1
 run_case bad-iso tests/x86_64.sh 1
 run_case good tests/guestagent-vz.sh 0
