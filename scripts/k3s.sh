@@ -28,7 +28,8 @@ connect() {
     tunnel -o ControlMaster=yes -o ControlPersist=no -o ExitOnForwardFailure=yes \
       -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -fNT \
       -L 127.0.0.1:16443:127.0.0.1:6443 \
-      -L "127.0.0.1:18081:$ip:8081" -L "127.0.0.1:18082:$ip:8082"
+      -L "127.0.0.1:18081:$ip:8081" -L "127.0.0.1:18082:$ip:8082" \
+      -L "127.0.0.1:18083:$ip:8083"
     created=1
   fi
   guest sudo -n cat /etc/rancher/k3s/k3s.yaml |

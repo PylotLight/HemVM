@@ -70,7 +70,9 @@ Tear down with `limactl shell ferritin -- sudo k3s kubectl delete -f
    for the SSH port — go through limactl/`k3s.sh`, never a pinned number.
 3. **svclb hostPort contention.** Two LoadBalancer services wanting the same
    port collide on the node's hostPorts; the CI k3s stage prunes stray
-   `ferritin-test-*` namespaces for exactly this reason. Before the demo
+   `ferritin-test-*` namespaces for exactly this reason. The CI per-arch
+   workloads run on 8083 (arm64) and 8082 (amd64) — forwards 18083/18082 —
+   so 8081/18081 stays free for the nginx showcase. Before the demo
    deployments were pruned, `curl 127.0.0.1:18081/18082` returned 000 —
    expected, not drift. Now 18081 carries nginx.
 4. **Sizing.** The guest has 2 CPU / 2 GiB; nginx:alpine idles around

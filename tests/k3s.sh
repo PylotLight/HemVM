@@ -33,7 +33,7 @@ cleanup() {
 trap cleanup EXIT
 for arch in arm64 amd64; do
   case $arch in
-    arm64) machine=aarch64; port=8081 ;;
+    arm64) machine=aarch64; port=8083 ;;
     amd64) machine=x86_64; port=8082 ;;
   esac
   engine build --quiet --platform "linux/$arch" --provenance=false -t "$ns:$arch" - <<EOF
