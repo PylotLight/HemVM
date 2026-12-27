@@ -113,6 +113,9 @@ guest '
     mv /var/lib/ferritin /var/lib/hemlin
     if [ -f /var/lib/hemlin/state.json ]; then
       perl -pi -e "s|/var/lib/ferritin|/var/lib/hemlin|g" /var/lib/hemlin/state.json
+      for dev in $(grep -o '"loop":"[^"]*"' /var/lib/hemlin/state.json | cut -d'"' -f4); do
+        losetup -d "$dev" 2>/dev/null || true
+      done
     fi
     echo "guest: moved /var/lib/ferritin -> /var/lib/hemlin"
   fi
@@ -150,6 +153,12 @@ guest '
   systemctl enable hemlin.service
   systemctl restart hemlin.service
   systemctl is-active hemlin.service
+  # The old published fragment still points at /var/lib/ferritin; remove it
+  # before exportfs -r so the new hemlin fragment can converge.
+  rm -f /etc/exports.d/ferritin.exports \
+    /var/lib/hemlin/exports/ferritin.exports \
+    /var/lib/hemlin/exports/ferritin.conf
+  rm -rf /etc/samba/ferritin
 '
 
 bash scripts/share-publish.sh hemlin
@@ -161,15 +170,31 @@ guest '
     rm -f "/etc/systemd/system/$unit"
   done
   systemctl stop 'ferritin-helper@*' >/dev/null 2>&1 || true
+  systemctl stop system-ferritin-helper.slice >/dev/null 2>&1 || true
+  systemctl reset-failed system-ferritin-helper.slice >/dev/null 2>&1 || true
   rm -rf /etc/systemd/system/ferritin.service.d
   rm -rf /opt/ferritin /var/lib/ferritin /var/lib/ferritin-accounts
   rm -f /etc/exports.d/ferritin.exports
   rm -rf /etc/samba/ferritin
+  if [ -f /etc/systemd/system/docker.socket.d/ferritin.conf ]; then
+    install -D -m 0644 /etc/systemd/system/docker.socket.d/ferritin.conf \
+      /etc/systemd/system/docker.socket.d/hemlin.conf
+    rm -f /etc/systemd/system/docker.socket.d/ferritin.conf
+  fi
   if id -u ferritin >/dev/null 2>&1; then userdel ferritin; fi
   if getent group ferritin >/dev/null 2>&1; then groupdel ferritin; fi
   systemctl daemon-reload
   systemctl reset-failed >/dev/null 2>&1 || true
 '
+
+# A guest restart retires the implicit ferritin slices and makes the
+# migrated loop-device symlinks come back under their final names.
+LIMA_HOME="$root/.hemlin-lima-hemlin" limactl restart hemlin >/dev/null
+for attempt in {1..60}; do
+  if guest 'true'; then break; fi
+  sleep 1
+done
+guest 'systemctl is-active hemlin.service hemlin-k3s.service'
 
 # Verification: both daemons active, helper answering, published state owned
 # by hemlin, and no ferritin unit/path/account left behind.
