@@ -330,7 +330,9 @@ cmd_replay() {
 
   echo "C cluster"
   nkubectl apply -f deploy/nginx.yaml
-  nkubectl apply -f "$BACKUP/cluster/crds.yaml"
+  # The export carries the legacy resourceVersion + status; server-side
+  # apply with forced conflicts restores the bodies without the race.
+  nkubectl apply -f "$BACKUP/cluster/crds.yaml" --server-side --force-conflicts
   nkubectl -n default rollout status deployment/nginx --timeout=180s
 
   echo "C NAS state"
