@@ -258,9 +258,56 @@ reference guest recovers with a direct `limactl start` (Boot path:
 the guest exists, the daemon is deployed in-guest): portal
 `/api/health` green, k3s node `hemlin` Ready via
 `scripts/k3s.sh connect`, every pod Running
-([assets/queue31-restart-recovery.log](assets/queue31-restart-recovery.log)). Follow-up: wire the clone's start
-path at the os-side inputs (or restore them at extraction time) —
-recorded here, not hidden.
+([assets/queue31-restart-recovery.log](assets/queue31-restart-recovery.log)).
+
+**The follow-up is closed (2026-12-28).** The clone's start path is now
+wired at the os-side inputs, and the restart leg is proven live from
+**both** entry states. What was missing and what it took:
+
+- **Vendored, not rewritten.** `scripts/build.sh`,
+  `scripts/Dockerfile.build` and `nasd/` (five files, 92K) are copied
+  byte-identical from the hemlin-os checkout — the same convention the
+  split already uses for `os/board/virt/S96host`, the defconfig pins,
+  `scripts/run.sh` and `web/index.html`. [repo-split.md](repo-split.md)'s
+  carried-set row for hemlin-vm now names them, so the copy is a
+  documented part of the clone rather than an accident.
+- **One divergence had to be bridged, and bridging it was the honest
+  half.** The vendored `build.sh` calls `hemlin_env`, the OS clone's
+  resolver; this clone's `lib-env.sh` defines `hemvm_env` (HEMVM_*
+  primary, HEMLIN_* read as the alias, disagreement reported instead of
+  guessed). Rather than fork the vendored script or drag the OS
+  clone's narrower resolver in, `hemlin_env` is now a **delegating
+  alias** of `hemvm_env` in this clone: one definition, the conflict
+  guard for free, and the OS clone keeps its own version untouched. The
+  alternative — editing the vendored `build.sh` to call `hemvm_env` —
+  would have broken byte-identity, which is the property that makes the
+  vendored copy safe.
+- **`Dockerfile.build` rides along** even though `build-in-guest.sh`
+  only ever calls `build.sh --check` (the real build happens in the
+  guest, not Docker): a vendored script that cannot run at all is a
+  worse trap than one that can.
+
+Proven live, both entry states:
+
+| Entry | Command | Result |
+|---|---|---|
+| Running | `bin/hemvm restart` | **rc 0** — stop leg then the full start leg (`guest.sh check` → ready → docker connect → `build-in-guest.sh` builds `bin/hemlin-nasd` in the guest → `deploy` → `smoke`); the smoke leg ends on the portal health, the inventory, the audit, the `lsblk` job and `<title>Hemlin — Blood NAS</title> |
+| Stopped | `bin/hemvm stop` then `bin/hemvm restart` | **rc 0** — same start leg, no stop leg |
+
+Evidence:
+[assets/queue31-restart-wired-running.log](assets/queue31-restart-wired-running.log)
+and
+[assets/queue31-restart-wired-stopped.log](assets/queue31-restart-wired-stopped.log).
+The six-check set is green afterwards and the k3s tunnel is
+re-established with `scripts/k3s.sh connect`, which is what the docs
+prescribe after any guest restart.
+
+What the scar taught, kept: the failure mode was **silent until the
+start leg ran**, because the lifecycle fixture mocks the transports by
+design and the clone's CI skips the stages that need `nasd/`. A
+fixture that never invokes the host's transports is right for a
+lifecycle test and wrong as proof that the clone can start a guest. The
+clone now can.
 
 Recorded **N/A**, with reasons, rather than decorative:
 

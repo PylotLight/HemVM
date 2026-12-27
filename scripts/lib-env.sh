@@ -18,3 +18,15 @@ hemvm_env() {
   done
   printf '%s\n' "${value:-$fallback}"
 }
+
+# The OS-side scripts this clone vendors (scripts/build.sh, from the
+# hemlin-os checkout) call hemlin_env, the OS clone's own resolver. It
+# is the same setting under the OS product's key, so it delegates rather
+# than duplicating: this clone's policy is that HEMVM_* is primary and
+# HEMLIN_* is read as the alias, with a disagreement reported instead of
+# guessed. Delegating keeps one definition and gives the vendored script
+# the conflict guard for free; the OS clone keeps its own narrower
+# version, which reads HEMLIN_* only.
+hemlin_env() {
+  hemvm_env "$@"
+}

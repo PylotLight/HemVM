@@ -1,0 +1,2142 @@
+/*
+ * hemlin_host.c — unprivileged Hemlin NAS host layer.
+ *
+ * PoC shape: one process, two halves. This C file is the host service the
+ * Blood control plane (nasd/main.blood) calls through hemlin_srv_*; it owns
+ * HTTP, read-only diagnostic commands and the portal files.
+ * Privileged operations must stay outside this process.
+ *
+ * Verb allowlist (compile-time, argv arrays — never shell-interpolated
+ * from HTTP): lsblk, df, uptime, free, meminfo, zpool-status.
+ *
+ * Phase 2 adds the first writers: users, loop-file data disks and shares.
+ * They follow the same pattern — jobs are the only writers, parameterised
+ * verbs are argv arrays whose extra elements are charset-validated names,
+ * and desired state lives in one atomic state.json under HEMLIN_STATE
+ * (default /var/lib/hemlin, the systemd StateDirectory). The storage
+ * gates in docs/nas.md still govern real hardware; these verbs drive
+ * synthetic loop-file disks on disposable systems.
+ */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#if defined(__linux__) && __has_include(<sys/sysmacros.h>)
+#include <sys/sysmacros.h>
+#endif
+#include <sys/wait.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+
+#define HEMLIN_VERSION "0.2.0"
+#define HEMLIN_PORT 8199
+#define MAX_JOBS 16
+#define MAX_DISK_MB (16ULL * 1024 * 1024) /* 16 TiB cap on size_mb */
+#define REQ_BUF 8192
+#define OUT_BUF (1 << 20)
+
+/* ------------------------------------------------------------------ */
+/* verbs                                                               */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char *name;
+    char *argv[7];
+} Verb;
+
+static const Verb VERBS[] = {
+    {"lsblk", {"lsblk", "-P", "-b", "-n", "-o",
+               "NAME,SIZE,TYPE,MOUNTPOINT,TRAN,MODEL,PKNAME,RO"}},
+    {"df", {"df", "-B1", "-P"}},
+    {"uptime", {"uptime"}},
+    {"free", {"free", "-b"}},
+    {"meminfo", {"meminfo"}},
+    {"zpool", {"zpool", "status"}},
+};
+
+static const Verb *verb_find(const char *name) {
+    for (size_t i = 0; i < sizeof VERBS / sizeof *VERBS; i++)
+        if (strcmp(VERBS[i].name, name) == 0) return &VERBS[i];
+    return NULL;
+}
+
+/* NULL means failure, including truncated output. Never parse diagnostics. */
+static char *verb_run(const Verb *v) {
+    int pipefd[2];
+    if (pipe(pipefd) < 0) return NULL;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pipefd[0]);
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
+        close(pipefd[1]);
+        execvp(v->argv[0], v->argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    if (pid < 0) { close(pipefd[0]); return NULL; }
+    char *out = malloc(OUT_BUF);
+    size_t len = 0;
+    while (out && len < OUT_BUF) {
+        ssize_t n = read(pipefd[0], out + len, OUT_BUF - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { free(out); out = NULL; break; }
+        if (!n) break;
+        len += (size_t)n;
+    }
+    close(pipefd[0]);
+    int status;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (!out || len == OUT_BUF || memchr(out, '\0', len) ||
+        waited < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        free(out);
+        return NULL;
+    }
+    out[len] = 0;
+    return out;
+}
+
+static char *meminfo_run(void) {
+    char *out = malloc(4096);
+    size_t len = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f || !out) { if (f) fclose(f); free(out); return NULL; }
+    char l[256];
+    while (fgets(l, sizeof(l), f)) {
+        if (strncmp(l, "MemTotal", 8) == 0 || strncmp(l, "MemAvailable", 12) == 0 ||
+            strncmp(l, "SwapTotal", 9) == 0) {
+            int n = snprintf(out + len, 4096 - len, "%s", l);
+            if (n > 0) len += (size_t)n;
+        }
+    }
+    fclose(f);
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* json helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char *buf;
+    size_t len, cap;
+} JBuf;
+
+static void jb_ensure(JBuf *j, size_t need) {
+    if (j->len + need + 1 <= j->cap) return;
+    size_t cap = j->cap ? j->cap * 2 : 4096;
+    while (cap < j->len + need + 1) cap *= 2;
+    j->buf = realloc(j->buf, cap);
+    j->cap = cap;
+}
+
+static void jb_add(JBuf *j, const char *fmt, ...) {
+    va_list ap;
+    jb_ensure(j, 256);
+    va_start(ap, fmt);
+    int n = vsnprintf(j->buf + j->len, j->cap - j->len, fmt, ap);
+    va_end(ap);
+    if (n > 0) j->len += (size_t)n;
+}
+
+static void jb_str(JBuf *j, const char *s) {
+    jb_add(j, "\"");
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\') jb_add(j, "\\%c", *s);
+        else if (*s == '\n') jb_add(j, "\\n");
+        else if ((unsigned char)*s < 0x20) jb_add(j, "\\u%04x", *s);
+        else jb_add(j, "%c", *s);
+    }
+    jb_add(j, "\"");
+}
+
+/* ------------------------------------------------------------------ */
+/* jobs                                                                */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int id;
+    char verb[24];
+    char state[12];   /* running | done | error */
+    long long started_ms;
+    long long ended_ms;
+    char *output;
+} Job;
+
+static Job JOBS[MAX_JOBS];
+static int JOB_NEXT = 1;
+
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static Job *job_start(const char *verb) {
+    Job *j = &JOBS[(JOB_NEXT - 1) % MAX_JOBS];
+    free(j->output);
+    j->id = JOB_NEXT++;
+    snprintf(j->verb, sizeof(j->verb), "%s", verb);
+    snprintf(j->state, sizeof(j->state), "running");
+    j->started_ms = now_ms();
+    j->ended_ms = 0;
+    j->output = NULL;
+    return j;
+}
+
+static void job_finish(Job *j, char *output, bool ok) {
+    j->output = output;
+    snprintf(j->state, sizeof(j->state), "%s", ok ? "done" : "error");
+    j->ended_ms = now_ms();
+}
+
+/* ------------------------------------------------------------------ */
+/* minimal JSON reader — request bodies and the state file             */
+/* ------------------------------------------------------------------ */
+
+typedef enum { JV_NULL, JV_BOOL, JV_NUM, JV_STR, JV_ARR, JV_OBJ } JvType;
+
+typedef struct JV JV;
+struct JV {
+    JvType type;
+    double num;
+    bool flag;
+    char *str;   /* JV_STR value */
+    char *key;   /* object member key */
+    JV *kid;     /* first child */
+    JV *next;    /* next sibling */
+};
+
+static const char *jws(const char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    return s;
+}
+
+static JV *jv_new(JvType type) {
+    JV *v = calloc(1, sizeof *v);
+    if (v) v->type = type;
+    return v;
+}
+
+static void jv_free(JV *v) {
+    while (v) {
+        JV *next = v->next;
+        jv_free(v->kid);
+        free(v->str);
+        free(v->key);
+        free(v);
+        v = next;
+    }
+}
+
+static JV *jv_value(const char **sp);
+
+static JV *jv_string(const char **sp) {
+    const char *s = *sp + 1; /* skip the opening quote */
+    JBuf b = {0};
+    for (;;) {
+        char c = *s;
+        if (!c) { free(b.buf); return NULL; }
+        if (c == '"') { s++; break; }
+        if (c == '\\') {
+            c = *++s;
+            if (!c) { free(b.buf); return NULL; }
+            if (c == 'u') {
+                unsigned cp = 0;
+                for (int i = 1; i <= 4; i++) {
+                    if (!s[i] || !isxdigit((unsigned char)s[i])) { free(b.buf); return NULL; }
+                    unsigned d = isdigit((unsigned char)s[i]) ? s[i] - '0'
+                              : tolower((unsigned char)s[i]) - 'a' + 10;
+                    cp = cp * 16 + d;
+                }
+                s += 4;
+                if (cp < 0x80) jb_add(&b, "%c", (char)cp);
+                else if (cp < 0x800)
+                    jb_add(&b, "%c%c", (char)(0xC0 | cp >> 6), (char)(0x80 | (cp & 0x3F)));
+                else
+                    jb_add(&b, "%c%c%c", (char)(0xE0 | cp >> 12),
+                           (char)(0x80 | ((cp >> 6) & 0x3F)), (char)(0x80 | (cp & 0x3F)));
+                continue;
+            }
+            char out = c;
+            switch (c) {
+            case 'n': out = '\n'; break;
+            case 't': out = '\t'; break;
+            case 'r': out = '\r'; break;
+            case 'b': out = '\b'; break;
+            case 'f': out = '\f'; break;
+            default: break; /* \" \\ \/ pass through */
+            }
+            jb_add(&b, "%c", out);
+            s++;
+            continue;
+        }
+        jb_add(&b, "%c", c);
+        s++;
+    }
+    JV *v = jv_new(JV_STR);
+    if (!v) { free(b.buf); return NULL; }
+    v->str = b.buf ? b.buf : strdup("");
+    *sp = s;
+    return v;
+}
+
+static JV *jv_number(const char **sp) {
+    char *end;
+    double d = strtod(*sp, &end);
+    if (end == *sp) return NULL;
+    JV *v = jv_new(JV_NUM);
+    if (!v) return NULL;
+    v->num = d;
+    *sp = end;
+    return v;
+}
+
+static JV *jv_word(const char **sp, const char *word, JvType type, bool flag) {
+    size_t n = strlen(word);
+    if (strncmp(*sp, word, n)) return NULL;
+    JV *v = jv_new(type);
+    if (!v) return NULL;
+    v->flag = flag;
+    *sp += n;
+    return v;
+}
+
+static JV *jv_array(const char **sp) {
+    const char *s = jws(*sp + 1);
+    JV *v = jv_new(JV_ARR);
+    if (!v) return NULL;
+    if (*s == ']') { *sp = s + 1; return v; }
+    JV *tail = NULL;
+    for (;;) {
+        s = jws(s);
+        JV *kid = jv_value(&s);
+        if (!kid) { jv_free(v); return NULL; }
+        if (tail) tail->next = kid; else v->kid = kid;
+        tail = kid;
+        s = jws(s);
+        if (*s == ',') { s++; continue; }
+        if (*s == ']') { *sp = s + 1; return v; }
+        jv_free(v);
+        return NULL;
+    }
+}
+
+static JV *jv_object(const char **sp) {
+    const char *s = jws(*sp + 1);
+    JV *v = jv_new(JV_OBJ);
+    if (!v) return NULL;
+    if (*s == '}') { *sp = s + 1; return v; }
+    JV *tail = NULL;
+    for (;;) {
+        s = jws(s);
+        if (*s != '"') { jv_free(v); return NULL; }
+        JV *key = jv_string(&s);
+        if (!key) { jv_free(v); return NULL; }
+        s = jws(s);
+        if (*s != ':') { jv_free(key); jv_free(v); return NULL; }
+        s = jws(s + 1);
+        JV *val = jv_value(&s);
+        if (!val) { jv_free(key); jv_free(v); return NULL; }
+        val->key = key->str; /* the member takes over the key buffer */
+        free(key);
+        if (tail) tail->next = val; else v->kid = val;
+        tail = val;
+        s = jws(s);
+        if (*s == ',') { s++; continue; }
+        if (*s == '}') { *sp = s + 1; return v; }
+        jv_free(v);
+        return NULL;
+    }
+}
+
+static JV *jv_value(const char **sp) {
+    const char *s = jws(*sp);
+    *sp = s;
+    switch (*s) {
+    case '{': return jv_object(sp);
+    case '[': return jv_array(sp);
+    case '"': return jv_string(sp);
+    case 't': return jv_word(sp, "true", JV_BOOL, true);
+    case 'f': return jv_word(sp, "false", JV_BOOL, false);
+    case 'n': return jv_word(sp, "null", JV_NULL, false);
+    default: return jv_number(sp);
+    }
+}
+
+/* NULL on malformed input or trailing content. */
+static JV *jv_parse(const char *text) {
+    const char *s = text;
+    JV *v = jv_value(&s);
+    if (!v) return NULL;
+    if (*jws(s)) { jv_free(v); return NULL; }
+    return v;
+}
+
+static const JV *jv_get(const JV *obj, const char *key) {
+    for (const JV *v = obj ? obj->kid : NULL; v; v = v->next)
+        if (v->key && !strcmp(v->key, key)) return v;
+    return NULL;
+}
+
+static const char *jv_str(const JV *obj, const char *key) {
+    const JV *v = jv_get(obj, key);
+    return v && v->type == JV_STR ? v->str : NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* desired state — one atomic state.json, the wallfish pattern         */
+/* ------------------------------------------------------------------ */
+
+#define MAX_USERS 16
+#define MAX_DISKS 8
+#define MAX_SHARES 16
+
+typedef struct {
+    char name[40];
+    char file[512];
+    unsigned long long size;
+    char loop[64];
+    char fs[16];
+    char mountpoint[512];
+} Disk;
+
+typedef struct {
+    char name[40];
+    char disk[40];
+} Share;
+
+typedef struct {
+    char *user[MAX_USERS];
+    int n_users;
+    Disk disk[MAX_DISKS];
+    int n_disks;
+    Share share[MAX_SHARES];
+    int n_shares;
+} State;
+
+static State STATE;
+
+static const char *hemlin_setting(const char *key) {
+    return getenv(key);
+}
+
+static const char *hemlin_env(const char *key, const char *fallback) {
+    const char *value = hemlin_setting(key);
+    return value && *value ? value : fallback;
+}
+
+static const char *state_dir(void) { return hemlin_env("HEMLIN_STATE", "/var/lib/hemlin"); }
+
+static bool mkdir_p(const char *path) {
+    char buf[512];
+    size_t n = strlen(path);
+    if (!n || n >= sizeof buf) return false;
+    memcpy(buf, path, n + 1);
+    for (size_t i = 1; i < n; i++) {
+        if (buf[i] == '/') {
+            buf[i] = 0;
+            if (mkdir(buf, 0755) < 0 && errno != EEXIST) return false;
+            buf[i] = '/';
+        }
+    }
+    return mkdir(buf, 0755) == 0 || errno == EEXIST;
+}
+
+static bool state_save(void) {
+    if (!mkdir_p(state_dir())) return false;
+    JBuf j = {0};
+    jb_add(&j, "{\"users\":[");
+    for (int i = 0; i < STATE.n_users; i++) {
+        if (i) jb_add(&j, ",");
+        jb_str(&j, STATE.user[i]);
+    }
+    jb_add(&j, "],\"disks\":[");
+    for (int i = 0; i < STATE.n_disks; i++) {
+        const Disk *d = &STATE.disk[i];
+        if (i) jb_add(&j, ",");
+        jb_add(&j, "{\"name\":");
+        jb_str(&j, d->name);
+        jb_add(&j, ",\"file\":");
+        jb_str(&j, d->file);
+        jb_add(&j, ",\"size\":%llu,\"loop\":", d->size);
+        jb_str(&j, d->loop);
+        jb_add(&j, ",\"fs\":");
+        jb_str(&j, d->fs);
+        jb_add(&j, ",\"mountpoint\":");
+        jb_str(&j, d->mountpoint);
+        jb_add(&j, "}");
+    }
+    jb_add(&j, "],\"shares\":[");
+    for (int i = 0; i < STATE.n_shares; i++) {
+        const Share *s = &STATE.share[i];
+        if (i) jb_add(&j, ",");
+        jb_add(&j, "{\"name\":");
+        jb_str(&j, s->name);
+        jb_add(&j, ",\"disk\":");
+        jb_str(&j, s->disk);
+        jb_add(&j, "}");
+    }
+    jb_add(&j, "]}");
+    char tmp[520], dest[520];
+    snprintf(tmp, sizeof(tmp), "%s/state.json.tmp", state_dir());
+    snprintf(dest, sizeof(dest), "%s/state.json", state_dir());
+    bool ok = false;
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+        size_t want = j.len;
+        ok = fwrite(j.buf, 1, want, f) == want && fflush(f) == 0 &&
+             fsync(fileno(f)) == 0;
+        if (fclose(f) != 0) ok = false;
+        if (ok && rename(tmp, dest) != 0) ok = false;
+        if (!ok) unlink(tmp);
+    }
+    free(j.buf);
+    return ok;
+}
+
+/* A missing state file is an empty state; malformed content is fatal so a
+ * corrupt file is visible instead of silently discarded. */
+static bool state_load(void) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/state.json", state_dir());
+    FILE *f = fopen(path, "rb");
+    if (!f) return errno == ENOENT;
+    char *text = malloc(OUT_BUF);
+    bool ok = text != NULL;
+    if (text) {
+        size_t n = fread(text, 1, OUT_BUF - 1, f);
+        ok = !ferror(f) && n < OUT_BUF - 1;
+        text[n] = 0;
+    }
+    fclose(f);
+    if (!ok) { free(text); return false; }
+    JV *jv = jv_parse(text);
+    free(text);
+    if (!jv || jv->type != JV_OBJ) { jv_free(jv); return false; }
+    const JV *users = jv_get(jv, "users");
+    if (users && users->type == JV_ARR) {
+        for (const JV *u = users->kid; u; u = u->next) {
+            if (u->type != JV_STR || !u->str[0] || STATE.n_users == MAX_USERS) { jv_free(jv); return false; }
+            STATE.user[STATE.n_users++] = strdup(u->str);
+        }
+    }
+    const JV *disks = jv_get(jv, "disks");
+    if (disks && disks->type == JV_ARR) {
+        for (const JV *d = disks->kid; d; d = d->next) {
+            const char *name = jv_str(d, "name"), *file = jv_str(d, "file");
+            const char *loop = jv_str(d, "loop"), *fs = jv_str(d, "fs");
+            const char *mp = jv_str(d, "mountpoint");
+            const JV *size = jv_get(d, "size");
+            if (!name || !file || !loop || !fs || !mp ||
+                !size || size->type != JV_NUM ||
+                STATE.n_disks == MAX_DISKS) { jv_free(jv); return false; }
+            Disk *disk = &STATE.disk[STATE.n_disks++];
+            snprintf(disk->name, sizeof(disk->name), "%s", name);
+            snprintf(disk->file, sizeof(disk->file), "%s", file);
+            snprintf(disk->loop, sizeof(disk->loop), "%s", loop);
+            snprintf(disk->fs, sizeof(disk->fs), "%s", fs);
+            snprintf(disk->mountpoint, sizeof(disk->mountpoint), "%s", mp);
+            disk->size = (unsigned long long)size->num;
+        }
+    }
+    const JV *shares = jv_get(jv, "shares");
+    if (shares && shares->type == JV_ARR) {
+        for (const JV *s = shares->kid; s; s = s->next) {
+            const char *name = jv_str(s, "name"), *disk = jv_str(s, "disk");
+            if (!name || !disk || STATE.n_shares == MAX_SHARES) { jv_free(jv); return false; }
+            Share *share = &STATE.share[STATE.n_shares++];
+            snprintf(share->name, sizeof(share->name), "%s", name);
+            snprintf(share->disk, sizeof(share->disk), "%s", disk);
+        }
+    }
+    jv_free(jv);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* parameterised verbs — validated names join argv arrays              */
+/* ------------------------------------------------------------------ */
+
+/* Runs argv with stdout+stderr captured. Always returns the captured output
+ * (NUL-terminated, no embedded NUL, under OUT_BUF) unless the pipe or memory
+ * failed. *code receives the exit status, or -1 when the child could not be
+ * waited for; 127 means the program itself is missing. Callers judge success
+ * by the code, so the output doubles as the job's error text. */
+static char *argv_capture(char **argv, int *code) {
+    int pipefd[2];
+    if (pipe(pipefd) < 0) return NULL;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pipefd[0]);
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
+        if (dup2(pipefd[1], STDERR_FILENO) < 0) _exit(126);
+        close(pipefd[1]);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    if (pid < 0) { close(pipefd[0]); return NULL; }
+    char *out = malloc(OUT_BUF);
+    size_t len = 0;
+    while (out && len < OUT_BUF) {
+        ssize_t n = read(pipefd[0], out + len, OUT_BUF - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { free(out); out = NULL; break; }
+        if (!n) break;
+        len += (size_t)n;
+    }
+    close(pipefd[0]);
+    int status;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (code) *code = (waited > 0 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
+    if (out && len == OUT_BUF) { free(out); out = NULL; }
+    else if (out && memchr(out, '\0', len)) { free(out); out = NULL; }
+    if (out) out[len] = 0;
+    return out;
+}
+
+static char *trim(char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' ||
+                 s[n - 1] == '\n' || s[n - 1] == '\r')) {
+        s[--n] = 0;
+    }
+    return s;
+}
+
+static bool loop_device_ok(const char *s) {
+    if (strncmp(s, "/dev/loop", 9)) return false;
+    const char *rest = s + 9;
+    return *rest != 0 && strspn(rest, "0123456789") == strlen(rest);
+}
+
+/* POSIX-ish name: letters/digits/underscore/dash. POSIX users and shares
+ * start with a letter or underscore; disks may also start with a digit. */
+static bool valid_name(const char *s, bool digit_first) {
+    size_t n = strlen(s);
+    if (!n || n > 32) return false;
+    bool first = islower((unsigned char)s[0]) || s[0] == '_';
+    if (!first && !(digit_first && isdigit((unsigned char)s[0]))) return false;
+    for (size_t i = 1; i < n; i++) {
+        char c = s[i];
+        if (!isalnum((unsigned char)c) && c != '_' && c != '-') return false;
+    }
+    return true;
+}
+
+/* mkfs.ext4 leaves the filesystem unlabeled, and an enforcing host's
+ * smbd/nfsd cannot traverse unlabeled_t. When HEMLIN_SELINUX_CONTEXT
+ * names a context (samba_share_t on the Fedora guest), label the mount
+ * root and each new share directory so both servers reach them; files
+ * created later inherit the label. state_reconcile re-labels the managed
+ * disks on start, healing disks labelled before this existed. */
+static bool label_selinux(const char *path, char **out, int *code) {
+    const char *ctx = hemlin_setting("HEMLIN_SELINUX_CONTEXT");
+    *out = NULL;
+    *code = 0;
+    if (!ctx || !*ctx) return true;
+    char *argv[] = {"chcon", "-R", "-t", (char *)ctx, "--", (char *)path, NULL};
+    *out = argv_capture(argv, code);
+    return *code == 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* passwd facts — the system view of a managed user                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    long uid;
+    char home[256];
+    char shell[64];
+    bool found;
+    bool complete;
+} PasswdFact;
+
+static PasswdFact passwd_lookup(const char *name) {
+    PasswdFact f = {0};
+    FILE *p = fopen(hemlin_env("HEMLIN_PASSWD", "/etc/passwd"), "r");
+    if (!p) return f;
+    char line[512];
+    while (fgets(line, sizeof(line), p)) {
+        /* fields: name:x:uid:gid:gecos:home:shell */
+        char *fields[7];
+        int nf = 0;
+        char *s = line;
+        for (;;) {
+            char *colon = strchr(s, ':');
+            if (nf == (int)(sizeof(fields) / sizeof(*fields))) break;
+            fields[nf++] = s;
+            if (!colon) break;
+            *colon = 0;
+            s = colon + 1;
+        }
+        if (nf == 7 && !strcmp(fields[0], name)) {
+            f.uid = strtol(fields[2], NULL, 10);
+            snprintf(f.home, sizeof(f.home), "%s", fields[5]);
+            snprintf(f.shell, sizeof(f.shell), "%s", fields[6]);
+            f.found = true;
+            break;
+        }
+    }
+    f.complete = feof(p) && !ferror(p);
+    fclose(p);
+    size_t n = strlen(f.shell);
+    while (n && (f.shell[n - 1] == '\n' || f.shell[n - 1] == '\r')) f.shell[--n] = 0;
+    return f;
+}
+
+/* A loop node that is already gone means reboot drift, not failure. The
+ * device root is redirectable like passwd/mounts so tests exercise both
+ * the detach and the drift paths. */
+static bool devnode_exists(const char *dev) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s%s", hemlin_env("HEMLIN_DEVS", "/"), dev);
+    return access(path, F_OK) == 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* responses                                                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int fd;
+    JBuf body;
+    const char *ctype;
+    int status;
+} Resp;
+
+static void resp_init(Resp *r, int fd) {
+    r->fd = fd;
+    r->body.buf = NULL;
+    r->body.len = r->body.cap = 0;
+    r->ctype = "application/json";
+    r->status = 200;
+}
+
+static void resp_free(Resp *r) { free(r->body.buf); }
+
+static void resp_send(Resp *r) {
+    char head[256];
+    int hn = snprintf(head, sizeof(head),
+                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n"
+                      "Content-Length: %zu\r\nConnection: close\r\n"
+                      "Cache-Control: no-store\r\n\r\n",
+                      r->status, r->status == 200 ? "OK" : "Error", r->ctype, r->body.len);
+    ssize_t w = write(r->fd, head, (size_t)hn);
+    (void)w;
+    if (r->body.len) {
+        w = write(r->fd, r->body.buf, r->body.len);
+        (void)w;
+    }
+}
+
+/* The job record every writer answers with. The captured output rides
+ * along so a failure is legible from the portal without journal spelunking. */
+static void job_reply(Resp *r, Job *j) {
+    jb_add(&r->body, "{\"id\":%d,\"verb\":", j->id);
+    jb_str(&r->body, j->verb);
+    jb_add(&r->body, ",\"state\":");
+    jb_str(&r->body, j->state);
+    jb_add(&r->body, ",\"ms\":%lld", j->ended_ms - j->started_ms);
+    if (j->output && j->output[0]) {
+        jb_add(&r->body, ",\"output\":");
+        jb_str(&r->body, j->output);
+    }
+    jb_add(&r->body, "}");
+}
+
+/* ------------------------------------------------------------------ */
+/* routes                                                              */
+/* ------------------------------------------------------------------ */
+
+static void route_health(Resp *r) {
+    jb_add(&r->body, "{\"ok\":true,\"name\":\"hemlin\",\"version\":\"%s\"}",
+           HEMLIN_VERSION);
+}
+
+/* util-linux --pairs hex-escapes unsafe characters. Keep that representation
+ * for display. Consume every field in order, without truncating long values. */
+typedef struct {
+    char *name;
+    unsigned long long size;
+    char *type;
+    char *mountpoint;
+    char *tran;
+    char *model;
+    char *parent;
+    bool read_only;
+} Device;
+
+static void device_free(Device *d) {
+    free(d->name);
+    free(d->type);
+    free(d->mountpoint);
+    free(d->tran);
+    free(d->model);
+    free(d->parent);
+    d->name = d->type = d->mountpoint = d->tran = d->model = d->parent = NULL;
+}
+
+static bool device_row(Device *d, char *line) {
+    static const char *keys[] = {
+        "NAME", "SIZE", "TYPE", "MOUNTPOINT", "TRAN", "MODEL", "PKNAME", "RO"
+    };
+    char *values[sizeof keys / sizeof *keys];
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+        if (i && *line++ != ' ') return false;
+        size_t len = strlen(keys[i]);
+        if (strncmp(line, keys[i], len) || strncmp(line + len, "=\"", 2)) return false;
+        values[i] = line + len + 2;
+        char *end = strchr(values[i], '"');
+        if (!end) return false;
+        *end = '\0';
+        line = end + 1;
+    }
+    if (*line || !*values[0] || !*values[2]) return false;
+    const char *size = values[1], *ro = values[7];
+    if (!*size || (size[0] == '0' && size[1]) ||
+        strspn(size, "0123456789") != strlen(size)) return false;
+    errno = 0;
+    unsigned long long bytes = strtoull(size, NULL, 10);
+    if (errno || (strcmp(ro, "0") && strcmp(ro, "1"))) return false;
+
+    /* Fill only after every field validated; a failure frees nothing. */
+    char *copies[6] = {0};
+    const char *sources[6] = {values[0], values[2], values[3], values[4], values[5], values[6]};
+    bool ok = true;
+    for (int i = 0; i < 6 && ok; i++) {
+        copies[i] = strdup(sources[i]);
+        ok = copies[i] != NULL;
+    }
+    if (!ok) {
+        for (int i = 0; i < 6; i++) free(copies[i]);
+        return false;
+    }
+    d->name = copies[0];
+    d->type = copies[1];
+    d->mountpoint = copies[2];
+    d->tran = copies[3];
+    d->model = copies[4];
+    d->parent = copies[5];
+    d->size = bytes;
+    d->read_only = *ro == '1';
+    return true;
+}
+
+/* NULL on failure. *error: NULL = success, "disk inventory unavailable" =
+ * the command failed (or memory ran out), "invalid disk inventory" = a row
+ * did not parse — including an unterminated tail, exactly as before. */
+static Device *inventory_scan(int *count, const char **error) {
+    char *out = verb_run(verb_find("lsblk"));
+    if (!out) {
+        *error = "disk inventory unavailable";
+        return NULL;
+    }
+    *error = "invalid disk inventory";
+    int n = 0;
+    Device *devs = NULL;
+    bool ok = true;
+    for (char *line = out; ok && *line;) {
+        char *nl = strchr(line, '\n');
+        if (!nl) {
+            ok = false; /* an unterminated tail is not a row */
+            break;
+        }
+        *nl = 0;
+        Device *grown = realloc(devs, sizeof(Device) * (size_t)(n + 1));
+        if (!grown) {
+            *error = "disk inventory unavailable";
+            ok = false;
+            break;
+        }
+        devs = grown;
+        memset(&devs[n], 0, sizeof(Device));
+        if (device_row(&devs[n], line)) n++;
+        else ok = false;
+        line = nl + 1;
+    }
+    free(out);
+    if (!ok) {
+        for (int i = 0; i < n; i++) device_free(&devs[i]);
+        free(devs);
+        return NULL;
+    }
+    *count = n;
+    *error = NULL;
+    return devs;
+}
+
+static void device_fields(JBuf *j, const Device *d) {
+    jb_add(j, "\"name\":");
+    jb_str(j, d->name);
+    jb_add(j, ",\"size\":%llu,\"type\":", d->size);
+    jb_str(j, d->type);
+    jb_add(j, ",\"mountpoint\":");
+    jb_str(j, d->mountpoint);
+    jb_add(j, ",\"tran\":");
+    jb_str(j, d->tran);
+    jb_add(j, ",\"model\":");
+    jb_str(j, d->model);
+    jb_add(j, ",\"parent\":");
+    jb_str(j, d->parent);
+    jb_add(j, ",\"read_only\":%s", d->read_only ? "true" : "false");
+}
+
+static void device_json(JBuf *j, const Device *d) {
+    jb_add(j, "{");
+    device_fields(j, d);
+    jb_add(j, "}");
+}
+
+static void route_inventory(Resp *r) {
+    int n = 0;
+    const char *error = NULL;
+    Device *devs = inventory_scan(&n, &error);
+    if (error) {
+        r->status = 503;
+        jb_add(&r->body, "{\"error\":\"%s\"}", error);
+        return;
+    }
+    jb_add(&r->body, "{\"devices\":[");
+    for (int i = 0; i < n; i++) {
+        if (i) jb_add(&r->body, ",");
+        device_json(&r->body, &devs[i]);
+    }
+    jb_add(&r->body, "]}");
+    for (int i = 0; i < n; i++) device_free(&devs[i]);
+    free(devs);
+}
+
+/* One primary reason per row — the same engine cli/inventory.blood audits
+ * with, so the portal and the offline audit never disagree. Advisory only:
+ * never a free disk, never authorises a write. The rule that matters:
+ * an unmounted writable disk may host the OS or a pool ("unverified
+ * ownership"); only the desired state we create ourselves is known. */
+static const char *disk_reason(const Device *d, const Device *rows, int n) {
+    if (!d->name[0] || !d->size) return "incomplete";
+    bool child = false;
+    int seen = 0;
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(rows[i].name, d->name)) {
+            if (++seen > 1) return "ambiguous_name";
+        }
+        if (!strcmp(rows[i].parent, d->name)) child = true;
+    }
+    if (!strcmp(d->mountpoint, "/")) return "system_root";
+    if (d->mountpoint[0]) return "mounted_or_active";
+    if (d->read_only) return "read_only";
+    if (strcmp(d->type, "disk") || d->parent[0]) return "not_whole_disk";
+    if (child) return "has_dependents";
+    return "unverified_ownership";
+}
+
+/* The kernel mount table is the truth about "mounted"; state.json is the
+ * truth about what was wanted. Drift between them is visible, not hidden. */
+static bool loop_attached(const char *dev, const char *file);
+
+static bool mount_matches(const char *mp, const char *source) {
+    FILE *f = fopen(hemlin_env("HEMLIN_MOUNTS", "/proc/mounts"), "r");
+    if (!f) return false;
+    char line[2048];
+    bool found = false;
+    while (fgets(line, sizeof(line), f)) {
+        char *s = line;
+        while (*s && *s != ' ' && *s != '\t') s++;
+        size_t device_len = (size_t)(s - line);
+        while (*s == ' ' || *s == '\t') s++;
+        char *end = s;
+        while (*end && *end != ' ' && *end != '\t' && *end != '\n') end++;
+        size_t len = (size_t)(end - s);
+        if (len == strlen(mp) && !strncmp(s, mp, len)) {
+            if (!source) { found = true; break; }
+            if (device_len != strlen(source) || memcmp(line, source, device_len)) {
+                found = false;
+                break;
+            }
+            /* Identical duplicate rows are normal: a mount made in PID 1's
+             * namespace propagates into the service namespace as a second
+             * row for the same target (seen live on a fresh guest, where
+             * the old any-duplicate guard reported mounted:false forever).
+             * Keep scanning so a conflicting later row still fails. */
+            found = true;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static bool mountpoint_active(const char *mp) { return mount_matches(mp, NULL); }
+
+static bool disk_ready(const Disk *d) {
+#ifdef __linux__
+    if (!hemlin_setting("HEMLIN_MOUNTS")) {
+        /* The service may see propagated mounts under a different device
+         * spelling, or multiple rows for a single target. Verify the
+         * filesystem actually visible at the target against the loop node. */
+        struct stat mounted, device;
+        if (!mountpoint_active(d->mountpoint) ||
+            lstat(d->mountpoint, &mounted) || !S_ISDIR(mounted.st_mode) ||
+            stat(d->loop, &device) || !S_ISBLK(device.st_mode) ||
+            mounted.st_dev != device.st_rdev) return false;
+        return loop_attached(d->loop, d->file);
+    }
+#endif
+    return mount_matches(d->mountpoint, d->loop) && loop_attached(d->loop, d->file);
+}
+
+/* Offline diagnostics use exactly the same snapshot as the portal. */
+uint8_t hemlin_srv_inventory(void) {
+    Resp r;
+    resp_init(&r, -1);
+    route_inventory(&r);
+    bool written = puts(r.body.buf) >= 0 && fflush(stdout) == 0;
+    resp_free(&r);
+    return r.status == 200 && written ? 0 : 1;
+}
+
+static void route_system(Resp *r) {
+    long long mem_total = 0, mem_avail = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char l[256];
+        while (fgets(l, sizeof(l), f)) {
+            long long v;
+            if (sscanf(l, "MemTotal: %lld", &v) == 1) mem_total = v * 1024;
+            else if (sscanf(l, "MemAvailable: %lld", &v) == 1) mem_avail = v * 1024;
+        }
+        fclose(f);
+    }
+    double up = 0;
+    f = fopen("/proc/uptime", "r");
+    if (f) { if (fscanf(f, "%lf", &up) != 1) up = 0; fclose(f); }
+    double l1 = 0, l5 = 0, l15 = 0;
+    f = fopen("/proc/loadavg", "r");
+    if (f) { if (fscanf(f, "%lf %lf %lf", &l1, &l5, &l15) != 3) l1 = l5 = l15 = 0; fclose(f); }
+    char host[128] = "";
+    gethostname(host, sizeof(host) - 1);
+    struct utsname un;
+    uname(&un);
+    jb_add(&r->body,
+           "{\"host\":");
+    jb_str(&r->body, host);
+    jb_add(&r->body,
+           ",\"kernel\":\"%s\",\"mem_total\":%lld,\"mem_avail\":%lld,"
+           "\"uptime_s\":%.0f,\"load\":[%.2f,%.2f,%.2f],\"version\":\"%s\"}",
+           un.release, mem_total, mem_avail, up, l1, l5, l15, HEMLIN_VERSION);
+}
+
+static void route_jobs(Resp *r, const char *verb) {
+    if (verb) {
+        const Verb *v = verb_find(verb);
+        if (!v) {
+            r->status = 404;
+            jb_add(&r->body, "{\"error\":\"unknown verb\"}");
+            return;
+        }
+        Job *j = job_start(verb);
+        char *out = strcmp(verb, "meminfo") == 0 ? meminfo_run() : verb_run(v);
+        job_finish(j, out, out != NULL);
+        jb_add(&r->body,
+               "{\"id\":%d,\"verb\":\"%s\",\"state\":\"%s\",\"ms\":%lld}",
+               j->id, j->verb, j->state, j->ended_ms - j->started_ms);
+        return;
+    }
+    jb_add(&r->body, "{\"jobs\":[");
+    bool first = true;
+    for (int i = 0; i < MAX_JOBS; i++) {
+        if (!JOBS[i].output && !JOBS[i].started_ms) continue;
+        if (JOBS[i].id == 0) continue;
+        if (!first) jb_add(&r->body, ",");
+        first = false;
+        jb_add(&r->body, "{\"id\":%d,\"verb\":", JOBS[i].id);
+        jb_str(&r->body, JOBS[i].verb);
+        jb_add(&r->body, ",\"state\":");
+        jb_str(&r->body, JOBS[i].state);
+        jb_add(&r->body, ",\"ms\":%lld}",
+               (JOBS[i].ended_ms ? JOBS[i].ended_ms - JOBS[i].started_ms : 0));
+    }
+    jb_add(&r->body, "]}");
+}
+
+/* ------------------------------------------------------------------ */
+/* users — managed names in state, facts from passwd                   */
+/* ------------------------------------------------------------------ */
+
+static void route_users(Resp *r) {
+    jb_add(&r->body, "{\"users\":[");
+    for (int i = 0; i < STATE.n_users; i++) {
+        const char *name = STATE.user[i];
+        PasswdFact fact = passwd_lookup(name);
+        if (i) jb_add(&r->body, ",");
+        jb_add(&r->body, "{\"name\":");
+        jb_str(&r->body, name);
+        if (fact.found) {
+            jb_add(&r->body, ",\"uid\":%ld,\"home\":", fact.uid);
+            jb_str(&r->body, fact.home);
+            jb_add(&r->body, ",\"shell\":");
+            jb_str(&r->body, fact.shell);
+            jb_add(&r->body, ",\"exists\":true}");
+        } else {
+            jb_add(&r->body, ",\"exists\":false}");
+        }
+    }
+    jb_add(&r->body, "]}");
+}
+
+static void route_user_add(Resp *r, const char *body) {
+    JV *jv = jv_parse(body);
+    const char *name = jv ? jv_str(jv, "name") : NULL;
+    if (!name) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"user name required\"}");
+        jv_free(jv);
+        return;
+    }
+    if (!valid_name(name, false)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"invalid user name\"}");
+        jv_free(jv);
+        return;
+    }
+    for (int i = 0; i < STATE.n_users; i++) {
+        if (!strcmp(STATE.user[i], name)) {
+            r->status = 409;
+            jb_add(&r->body, "{\"error\":\"user already managed\"}");
+            jv_free(jv);
+            return;
+        }
+    }
+    if (passwd_lookup(name).found) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"name exists on the system\"}");
+        jv_free(jv);
+        return;
+    }
+    if (STATE.n_users == MAX_USERS) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"user capacity reached\"}");
+        jv_free(jv);
+        return;
+    }
+    /* The name must outlive the parse tree: it joins the argv array. */
+    char *owned = strdup(name);
+    jv_free(jv);
+    if (!owned) {
+        r->status = 500;
+        jb_add(&r->body, "{\"error\":\"out of memory\"}");
+        return;
+    }
+    char *argv[] = {"useradd", "-m", owned, NULL};
+    Job *job = job_start("user-add");
+    int code = -1;
+    char *out = argv_capture(argv, &code);
+    bool ok = out != NULL && code == 0;
+    if (ok) {
+        char *copy = strdup(owned);
+        if (!copy) {
+            ok = false;
+        } else {
+            STATE.user[STATE.n_users++] = copy;
+            if (!state_save()) {
+                free(STATE.user[--STATE.n_users]);
+                STATE.user[STATE.n_users] = NULL;
+                ok = false;
+            }
+        }
+    }
+    job_finish(job, out, ok);
+    job_reply(r, job);
+    free(owned);
+}
+
+static void route_user_remove(Resp *r, const char *name) {
+    if (!valid_name(name, false)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"invalid user name\"}");
+        return;
+    }
+    int idx = -1;
+    for (int i = 0; i < STATE.n_users; i++)
+        if (!strcmp(STATE.user[i], name)) { idx = i; break; }
+    if (idx < 0) {
+        r->status = 404;
+        jb_add(&r->body, "{\"error\":\"unknown user\"}");
+        return;
+    }
+    char *argv[] = {"userdel", "-r", (char *)name, NULL};
+    Job *job = job_start("user-del");
+    int code = -1;
+    char *out = argv_capture(argv, &code);
+    bool ok = out != NULL && code == 0;
+    /* shadow-utils: account absent (6) or home cleanup failed (12).
+     * Keep the diagnostic, but avoid recreating a deleted account. */
+    if (out && (code == 6 || code == 12)) {
+        PasswdFact after = passwd_lookup(name);
+        ok = after.complete && !after.found;
+    }
+    if (ok) {
+        char *saved = STATE.user[idx];
+        for (int i = idx; i < STATE.n_users - 1; i++) STATE.user[i] = STATE.user[i + 1];
+        STATE.user[--STATE.n_users] = NULL;
+        if (!state_save()) {
+            for (int i = STATE.n_users; i > idx; i--) STATE.user[i] = STATE.user[i - 1];
+            STATE.user[idx] = saved;
+            STATE.n_users++;
+            ok = false;
+        } else {
+            free(saved);
+        }
+    }
+    job_finish(job, out, ok);
+    job_reply(r, job);
+}
+
+/* ------------------------------------------------------------------ */
+/* disks — loop-file data disks: candidates + desired state            */
+/* ------------------------------------------------------------------ */
+
+static int disk_index(const char *name) {
+    for (int i = 0; i < STATE.n_disks; i++)
+        if (!strcmp(STATE.disk[i].name, name)) return i;
+    return -1;
+}
+
+/* Failed-step job output: the step name plus whatever the verb captured.
+ * Takes ownership of out. */
+static char *step_failure(const char *step, char *out) {
+    char msg[768];
+    int mn = snprintf(msg, sizeof(msg), "failed at %s", step);
+    if (out && mn > 0 && (size_t)mn < sizeof(msg) - 2)
+        snprintf(msg + mn, sizeof(msg) - (size_t)mn, ": %s", out);
+    free(out);
+    return strdup(msg);
+}
+
+static void route_disks(Resp *r) {
+    jb_add(&r->body, "{\"disks\":[");
+    for (int i = 0; i < STATE.n_disks; i++) {
+        const Disk *d = &STATE.disk[i];
+        if (i) jb_add(&r->body, ",");
+        jb_add(&r->body, "{\"name\":");
+        jb_str(&r->body, d->name);
+        jb_add(&r->body, ",\"file\":");
+        jb_str(&r->body, d->file);
+        jb_add(&r->body, ",\"size\":%llu,\"loop\":", d->size);
+        jb_str(&r->body, d->loop);
+        jb_add(&r->body, ",\"fs\":");
+        jb_str(&r->body, d->fs);
+        jb_add(&r->body, ",\"mountpoint\":");
+        jb_str(&r->body, d->mountpoint);
+        jb_add(&r->body, ",\"mounted\":%s}",
+               disk_ready(d) ? "true" : "false");
+    }
+    jb_add(&r->body, "],\"candidates\":[");
+    int n = 0;
+    const char *error = NULL;
+    Device *devs = inventory_scan(&n, &error);
+    if (error) {
+        jb_add(&r->body, "],\"candidates_error\":");
+        jb_str(&r->body, error);
+        jb_add(&r->body, "}");
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        if (i) jb_add(&r->body, ",");
+        jb_add(&r->body, "{");
+        device_fields(&r->body, &devs[i]);
+        jb_add(&r->body, ",\"reason\":");
+        jb_str(&r->body, disk_reason(&devs[i], devs, n));
+        jb_add(&r->body, "}");
+    }
+    for (int i = 0; i < n; i++) device_free(&devs[i]);
+    free(devs);
+    jb_add(&r->body, "],\"candidates_error\":null}");
+}
+
+/* Routes own validation, jobs and persistence. A zeroed transaction tracks
+ * partial creation until state_save commits it. Output belongs to the caller. */
+typedef struct {
+    Disk disk;
+    bool created, mounted;
+} DiskCreate;
+
+typedef struct {
+    bool (*create)(DiskCreate *, const char *, unsigned long long, char **);
+    void (*rollback)(DiskCreate *);
+    bool (*remove)(Disk, char **);
+    void (*restore)(Disk *);
+} StorageHost;
+
+static bool ext4_create(DiskCreate *txn, const char *owned, unsigned long long mb,
+                        char **output) {
+    Disk *disk = &txn->disk;
+    char disks_dir[512], mount_root[512];
+    char *file = disk->file, *mountpoint = disk->mountpoint;
+    snprintf(disks_dir, sizeof(disks_dir), "%s/disks", state_dir());
+    snprintf(mount_root, sizeof(mount_root), "%s/mnt", state_dir());
+    snprintf(file, sizeof(disk->file), "%s/disks/%s.img", state_dir(), owned);
+    snprintf(mountpoint, sizeof(disk->mountpoint), "%s/%s", mount_root, owned);
+    unsigned long long bytes = mb * (1024ULL * 1024ULL);
+
+    char step[32] = "state";
+    char *out = NULL;
+    int code = -1;
+    char *loop = disk->loop;
+    bool ok = mkdir_p(state_dir()) && mkdir_p(disks_dir) && mkdir_p(mount_root);
+    if (ok) {
+        strcpy(step, "exclusive image creation");
+        int fd = open(file, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        txn->created = fd >= 0;
+        ok = fd >= 0 && ftruncate(fd, (off_t)bytes) == 0;
+        if (fd >= 0 && close(fd) != 0) ok = false;
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "losetup");
+        char *argv[] = {"losetup", "--find", "--show", file, NULL};
+        free(out);
+        out = argv_capture(argv, &code);
+        char *dev = out ? trim(out) : NULL;
+        ok = dev && code == 0 && loop_device_ok(dev) && strlen(dev) < sizeof(disk->loop);
+        if (ok) strcpy(loop, dev);
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "mkfs");
+        char *argv[] = {"mkfs.ext4", "-q", loop, NULL};
+        free(out);
+        out = argv_capture(argv, &code);
+        ok = out != NULL && code == 0;
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "mountpoint");
+        ok = mkdir_p(mountpoint);
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "mount");
+        /* The service's private mount namespace (ProtectSystem +
+         * ReadWritePaths) would hide the mount from NFS/SMB clients and
+         * from the host. Mount through PID 1's namespace instead: the
+         * loop device and the mountpoint exist in both trees, and the
+         * service namespace is a slave of the host's, so the mount also
+         * propagates back in — the daemon sees what clients see. */
+        char *argv[] = {"nsenter", "--mount=/proc/1/ns/mnt", "mount",
+                        loop, mountpoint, NULL};
+        free(out);
+        out = argv_capture(argv, &code);
+        ok = out != NULL && code == 0;
+        txn->mounted = code == 0;
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "ownership");
+        /* mkfs.ext4 leaves the fs root and lost+found root-owned, and
+         * the label step below sets the security xattr on them — hand
+         * both to the daemon's own user first (needs CAP_CHOWN). The step
+         * also permits creating shares without SELinux publication. */
+        if (getuid() != 0) {
+            char own[32], lost[512];
+            snprintf(own, sizeof(own), "%lu:%lu",
+                     (unsigned long)getuid(), (unsigned long)getgid());
+            snprintf(lost, sizeof(lost), "%s/lost+found", mountpoint);
+            char *argv[] = {"chown", own, mountpoint, lost, NULL};
+            free(out);
+            out = argv_capture(argv, &code);
+            ok = out != NULL && code == 0;
+        }
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "label");
+        free(out);
+        ok = label_selinux(mountpoint, &out, &code);
+    }
+    if (ok) {
+        snprintf(disk->name, sizeof(disk->name), "%s", owned);
+        disk->size = bytes;
+        snprintf(disk->fs, sizeof(disk->fs), "%s", "ext4");
+    }
+    *output = ok ? out : step_failure(step, out);
+    return ok;
+}
+
+static void ext4_rollback(DiskCreate *txn) {
+    Disk *d = &txn->disk;
+    int code = -1;
+    if (txn->mounted) {
+        char *undo[] = {"nsenter", "--mount=/proc/1/ns/mnt", "umount", d->mountpoint, NULL};
+        free(argv_capture(undo, &code));
+        if (code != 0) return; /* Keep the mounted image and attachment. */
+        txn->mounted = false;
+    }
+    if (*d->loop) {
+        char *argv[] = {"losetup", "-d", d->loop, NULL};
+        free(argv_capture(argv, &code));
+        if (code != 0) return;
+        d->loop[0] = 0;
+    }
+    if (txn->created && !unlink(d->file)) txn->created = false;
+}
+
+static bool ext4_remove(Disk disk, char **output) {
+    char step[32] = "umount";
+    char *out = NULL;
+    int code = -1;
+    bool ok = true;
+    bool attached = devnode_exists(disk.loop);
+    if ((attached && !loop_attached(disk.loop, disk.file)) ||
+        (mountpoint_active(disk.mountpoint) && !disk_ready(&disk))) {
+        *output = step_failure("loop ownership", NULL);
+        return false;
+    }
+    if (mountpoint_active(disk.mountpoint)) {
+        /* Host namespace, like the disk-add mount: clients must see it. */
+        char *argv[] = {"nsenter", "--mount=/proc/1/ns/mnt", "umount",
+                        disk.mountpoint, NULL};
+        out = argv_capture(argv, &code);
+        ok = out != NULL && code == 0;
+    }
+    /* A loop device that is already gone means reboot drift, not failure. */
+    if (ok && attached) {
+        snprintf(step, sizeof(step), "%s", "losetup");
+        char *argv[] = {"losetup", "-d", disk.loop, NULL};
+        free(out);
+        out = argv_capture(argv, &code);
+        ok = out != NULL && code == 0;
+    }
+    *output = ok ? out : step_failure(step, out);
+    return ok;
+}
+
+static void ext4_restore(Disk *d);
+
+static const StorageHost storage_host = {
+    .create = ext4_create,
+    .rollback = ext4_rollback,
+    .remove = ext4_remove,
+    .restore = ext4_restore,
+};
+
+static void route_disk_add(Resp *r, const char *body) {
+    JV *jv = jv_parse(body);
+    const char *name = jv ? jv_str(jv, "name") : NULL;
+    const JV *size = jv ? jv_get(jv, "size_mb") : NULL;
+    if (!name) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"disk name and size_mb required\"}");
+        jv_free(jv);
+        return;
+    }
+    if (!valid_name(name, true)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"invalid disk name\"}");
+        jv_free(jv);
+        return;
+    }
+    unsigned long long mb = 0;
+    if (!size || size->type != JV_NUM || size->num < 1 ||
+        size->num > (double)MAX_DISK_MB ||
+        size->num != (double)(unsigned long long)size->num) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"size_mb must be a positive integer\"}");
+        jv_free(jv);
+        return;
+    }
+    mb = (unsigned long long)size->num;
+    if (disk_index(name) >= 0) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"disk already managed\"}");
+        jv_free(jv);
+        return;
+    }
+    /* A name the collector already sees belongs to the hardware, not to us. */
+    int seen = 0;
+    const char *scan_error = NULL;
+    Device *devs = inventory_scan(&seen, &scan_error);
+    if (devs) {
+        bool clash = false;
+        for (int i = 0; i < seen; i++)
+            if (!strcmp(devs[i].name, name)) clash = true;
+        for (int i = 0; i < seen; i++) device_free(&devs[i]);
+        free(devs);
+        if (clash) {
+            r->status = 409;
+            jb_add(&r->body, "{\"error\":\"inventory device with this name\"}");
+            jv_free(jv);
+            return;
+        }
+    }
+    if (STATE.n_disks == MAX_DISKS) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"disk capacity reached\"}");
+        jv_free(jv);
+        return;
+    }
+    char *owned = strdup(name);
+    jv_free(jv);
+    if (!owned) {
+        r->status = 500;
+        jb_add(&r->body, "{\"error\":\"out of memory\"}");
+        return;
+    }
+    Job *job = job_start("disk-create");
+    DiskCreate txn = {0};
+    char *output = NULL;
+    bool ok = storage_host.create(&txn, owned, mb, &output);
+    if (ok) {
+        STATE.disk[STATE.n_disks++] = txn.disk;
+        if (!state_save()) {
+            STATE.n_disks--;
+            output = step_failure("state", output);
+            ok = false;
+        }
+    }
+    if (!ok) storage_host.rollback(&txn);
+    job_finish(job, output, ok);
+    job_reply(r, job);
+    free(owned);
+}
+
+static void route_disk_remove(Resp *r, const char *name) {
+    if (!valid_name(name, true)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"invalid disk name\"}");
+        return;
+    }
+    int idx = disk_index(name);
+    if (idx < 0) {
+        r->status = 404;
+        jb_add(&r->body, "{\"error\":\"unknown disk\"}");
+        return;
+    }
+    for (int i = 0; i < STATE.n_shares; i++) {
+        if (!strcmp(STATE.share[i].disk, name)) {
+            r->status = 409;
+            jb_add(&r->body, "{\"error\":\"disk still has shares\"}");
+            return;
+        }
+    }
+    Disk disk = STATE.disk[idx]; /* a snapshot; state shrinks only on success */
+    Job *job = job_start("disk-remove");
+    char *output = NULL;
+    bool ok = storage_host.remove(disk, &output);
+    if (ok) {
+        Disk saved = disk;
+        for (int i = idx; i < STATE.n_disks - 1; i++) STATE.disk[i] = STATE.disk[i + 1];
+        STATE.n_disks--;
+        if (!state_save()) {
+            for (int i = STATE.n_disks; i > idx; i--) STATE.disk[i] = STATE.disk[i - 1];
+            STATE.disk[idx] = saved;
+            STATE.n_disks++;
+            output = step_failure("state", output);
+            ok = false;
+        } else {
+            /* Make the state rename durable before destroying the image.
+             * An interrupted cleanup leaves an exclusively reserved file. */
+            int dir = open(state_dir(), O_RDONLY | O_DIRECTORY);
+            if (dir < 0 || fsync(dir) != 0 || unlink(disk.file) != 0) {
+                output = step_failure("image cleanup", output);
+                ok = false;
+            } else {
+                rmdir(disk.mountpoint);
+            }
+            if (dir >= 0) close(dir);
+        }
+    }
+    job_finish(job, output, ok);
+    job_reply(r, job);
+}
+
+/* ------------------------------------------------------------------ */
+/* shares — an exported directory on a managed disk                    */
+/* ------------------------------------------------------------------ */
+
+static int share_index(const char *name) {
+    for (int i = 0; i < STATE.n_shares; i++)
+        if (!strcmp(STATE.share[i].name, name)) return i;
+    return -1;
+}
+
+static bool reserved_share(const char *name) {
+    return !strcasecmp(name, "global") || !strcasecmp(name, "homes") ||
+           !strcasecmp(name, "printers");
+}
+
+/* The published copies must be world-readable: mkstemp's 0600 hides them
+ * from smbd's root-side readers — samba-dcerpcd (the srvsvc pipe) runs
+ * under an SELinux domain without dac_override, and its config load dies
+ * on a 0600 include, leaving `smbclient -L` empty. The private copies in
+ * the state directory keep 0600: only the daemon (owner) reads them. */
+static bool write_fragment(const char *dir, const char *file, const JBuf *j,
+                           bool published) {
+    char path[1024], tmp[1040];
+    int n = snprintf(path, sizeof(path), "%s/%s", dir, file);
+    if (n < 0 || (size_t)n >= sizeof(path)) return false;
+    snprintf(tmp, sizeof(tmp), "%s.XXXXXX", path);
+    int fd = mkstemp(tmp);
+    if (fd < 0) return false;
+    bool ok = true;
+    if (published && fchmod(fd, 0644) != 0) ok = false;
+    FILE *f = ok ? fdopen(fd, "wb") : NULL;
+    if (!f) close(fd);
+    else {
+        ok = fwrite(j->buf, 1, j->len, f) == j->len &&
+             fflush(f) == 0 && fsync(fd) == 0;
+        if (fclose(f) != 0) ok = false;
+    }
+    if (ok && rename(tmp, path) == 0) return true;
+    unlink(tmp);
+    return false;
+}
+
+static bool publish_fragment(const char *env, const char *file, const JBuf *j,
+                             char **argv) {
+    const char *dir = hemlin_setting(env);
+    if (!dir || !*dir) return true;
+    if (*dir != '/' || !write_fragment(dir, file, j, true)) return false;
+    int code = -1;
+    free(argv_capture(argv, &code));
+    return code == 0;
+}
+
+static bool publication_ok;
+
+static bool apply_share_acl(char *path, char **out) {
+    const char *group = hemlin_setting("HEMLIN_ACL_GROUP");
+    if (!group || !*group) return true;
+    if (!valid_name(group, false)) return false;
+    char acl[128];
+    snprintf(acl, sizeof(acl), "g:%s:rwx,d:g:%s:rwx", group, group);
+    char *argv[] = {"setfacl", "-m", acl, "--", path, NULL};
+    int code = -1;
+    *out = argv_capture(argv, &code);
+    return *out && code == 0;
+}
+static bool publishing(void) {
+    return *hemlin_env("HEMLIN_NFS_DIR", "") || *hemlin_env("HEMLIN_SAMBA_DIR", "");
+}
+
+static bool share_ready(const Share *share) {
+    int di = disk_index(share->disk);
+    if (di < 0 || !disk_ready(&STATE.disk[di])) return false;
+    char path[600];
+    struct stat st;
+    snprintf(path, sizeof(path), "%s/%s", STATE.disk[di].mountpoint, share->name);
+    return !lstat(path, &st) && S_ISDIR(st.st_mode);
+}
+
+/* Desired state is committed before publication. Always attempt both services. */
+static char *exports_apply(bool reconcile) {
+    publication_ok = false;
+    char dir[1024];
+    int n = snprintf(dir, sizeof(dir), "%s/exports", state_dir());
+    if (n < 0 || (size_t)n >= sizeof(dir) || !mkdir_p(dir))
+        return step_failure("exports directory", NULL);
+    JBuf nfs = {0}, smb = {0};
+    bool smb_valid = true, complete = true;
+    jb_add(&nfs, "# hemlin generated exports — do not edit\n");
+    jb_add(&smb, "# hemlin generated shares — do not edit\n");
+    for (int i = 0; i < STATE.n_shares; i++) {
+        const Share *s = &STATE.share[i];
+        int di = disk_index(s->disk);
+        if (!share_ready(s)) { complete = false; continue; }
+        const char *mount = STATE.disk[di].mountpoint;
+        if (reconcile) {
+            char path[600], *out = NULL;
+            snprintf(path, sizeof(path), "%s/%s", mount, s->name);
+            bool ok = apply_share_acl(path, &out);
+            free(out);
+            if (!ok) { complete = false; continue; }
+        }
+        if (reserved_share(s->name)) smb_valid = false;
+        for (int k = 0; k < i; k++)
+            if (!strcasecmp(STATE.share[k].name, s->name)) smb_valid = false;
+        jb_add(&nfs, "%s/%s *(rw,sync,no_subtree_check)\n", mount, s->name);
+        jb_add(&smb, "[%s]\n    path = %s/%s\n    read only = no\n    guest ok = no\n",
+               s->name, mount, s->name);
+    }
+    char *exportfs[] = {"exportfs", "-r", NULL};
+    char *reload[] = {"smbcontrol", "smbd", "reload-config", NULL};
+    bool a = write_fragment(dir, "hemlin.exports", &nfs, false) &&
+             publish_fragment("HEMLIN_NFS_DIR", "hemlin.exports", &nfs, exportfs);
+    bool b = smb_valid && write_fragment(dir, "hemlin.conf", &smb, false) &&
+             publish_fragment("HEMLIN_SAMBA_DIR", "hemlin.conf", &smb, reload);
+    free(nfs.buf);
+    free(smb.buf);
+    if (!complete) return step_failure("share mount or ACL verification", NULL);
+    publication_ok = a && b;
+    if (publication_ok) return NULL;
+    return step_failure(!a && !b ? "NFS and Samba" : !a ? "NFS" : "Samba",
+                        strdup("state saved, check fragment and reload"));
+}
+
+static void route_shares(Resp *r) {
+    jb_add(&r->body, "{\"shares\":[");
+    for (int i = 0; i < STATE.n_shares; i++) {
+        const Share *s = &STATE.share[i];
+        int di = disk_index(s->disk);
+        if (i) jb_add(&r->body, ",");
+        jb_add(&r->body, "{\"name\":");
+        jb_str(&r->body, s->name);
+        jb_add(&r->body, ",\"disk\":");
+        jb_str(&r->body, s->disk);
+        jb_add(&r->body, ",\"path\":");
+        if (di >= 0) {
+            char path[600];
+            snprintf(path, sizeof(path), "%s/%s", STATE.disk[di].mountpoint, s->name);
+            jb_str(&r->body, path);
+        } else {
+            jb_str(&r->body, "");
+        }
+        jb_add(&r->body, "}");
+    }
+    jb_add(&r->body, "]}");
+}
+
+static void route_share_add(Resp *r, const char *body) {
+    JV *jv = jv_parse(body);
+    const char *name = jv ? jv_str(jv, "name") : NULL;
+    const char *disk = jv ? jv_str(jv, "disk") : NULL;
+    if (!name) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"share name required\"}");
+        jv_free(jv);
+        return;
+    }
+    if (!valid_name(name, false)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"invalid share name\"}");
+        jv_free(jv);
+        return;
+    }
+    if (!disk) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"disk required\"}");
+        jv_free(jv);
+        return;
+    }
+    int di = disk_index(disk);
+    if (di < 0) {
+        r->status = 404;
+        jb_add(&r->body, "{\"error\":\"unknown disk\"}");
+        jv_free(jv);
+        return;
+    }
+    if (reserved_share(name)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"reserved share name\"}");
+        jv_free(jv);
+        return;
+    }
+    bool duplicate = false;
+    for (int i = 0; i < STATE.n_shares; i++)
+        if (!strcasecmp(name, STATE.share[i].name)) duplicate = true;
+    if (duplicate) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"share already exists\"}");
+        jv_free(jv);
+        return;
+    }
+    if (STATE.n_shares == MAX_SHARES) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"share capacity reached\"}");
+        jv_free(jv);
+        return;
+    }
+    if (!disk_ready(&STATE.disk[di])) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"disk mount unavailable or mismatched\"}");
+        jv_free(jv);
+        return;
+    }
+    char *owned = strdup(name);
+    char *diskcopy = strdup(disk);
+    jv_free(jv);
+    if (!owned || !diskcopy) {
+        free(owned);
+        free(diskcopy);
+        r->status = 500;
+        jb_add(&r->body, "{\"error\":\"out of memory\"}");
+        return;
+    }
+    char path[600];
+    snprintf(path, sizeof(path), "%s/%s", STATE.disk[di].mountpoint, owned);
+
+    Job *job = job_start("share-add");
+    char step[32] = "mkdir";
+    char *out = NULL;
+    int code = -1;
+    bool created = mkdir(path, 0755) == 0;
+    bool ok = created;
+    if (ok) {
+        strcpy(step, "setfacl");
+        ok = apply_share_acl(path, &out);
+    }
+    if (ok) {
+        strcpy(step, "label");
+        free(out);
+        ok = label_selinux(path, &out, &code);
+    }
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "state");
+        Share *share = &STATE.share[STATE.n_shares];
+        snprintf(share->name, sizeof(share->name), "%s", owned);
+        snprintf(share->disk, sizeof(share->disk), "%s", diskcopy);
+        STATE.n_shares++;
+        if (!state_save()) {
+            STATE.n_shares--;
+            ok = false;
+        }
+    }
+    if (!ok && created) rmdir(path);
+    char *output = ok ? exports_apply(false) : step_failure(step, out);
+    job_finish(job, output, ok && !output);
+    job_reply(r, job);
+    free(owned);
+    free(diskcopy);
+}
+
+static void route_share_remove(Resp *r, const char *name) {
+    if (!valid_name(name, false)) {
+        r->status = 400;
+        jb_add(&r->body, "{\"error\":\"invalid share name\"}");
+        return;
+    }
+    int idx = share_index(name);
+    if (idx < 0) {
+        r->status = 404;
+        jb_add(&r->body, "{\"error\":\"unknown share\"}");
+        return;
+    }
+    Share saved = STATE.share[idx];
+    int di = disk_index(saved.disk);
+    if (di < 0 || !disk_ready(&STATE.disk[di])) {
+        r->status = 409;
+        jb_add(&r->body, "{\"error\":\"disk mount unavailable or mismatched\"}");
+        return;
+    }
+    char path[600] = "";
+    if (di >= 0) snprintf(path, sizeof(path), "%s/%s", STATE.disk[di].mountpoint, saved.name);
+    Job *job = job_start("share-del");
+    char step[32] = "rmdir";
+    char *out = NULL;
+    bool ok = true;
+    if (path[0] && rmdir(path) != 0 && errno != ENOENT) ok = false;
+    if (ok) {
+        snprintf(step, sizeof(step), "%s", "state");
+        for (int i = idx; i < STATE.n_shares - 1; i++) STATE.share[i] = STATE.share[i + 1];
+        STATE.n_shares--;
+        if (!state_save()) {
+            for (int i = STATE.n_shares; i > idx; i--) STATE.share[i] = STATE.share[i - 1];
+            STATE.share[idx] = saved;
+            STATE.n_shares++;
+            ok = false;
+        }
+    }
+    char *output = ok ? exports_apply(false) : step_failure(step, out);
+    job_finish(job, output, ok && !output);
+    job_reply(r, job);
+}
+
+/* ------------------------------------------------------------------ */
+/* onboarding — the first-boot sequence, derived from state            */
+/* ------------------------------------------------------------------ */
+
+/* No writes here: onboarding is a view of the same state the users, disks
+ * and shares routes mutate. The portal and the CLI script the steps in
+ * this order; each step is done when its state exists. */
+static void route_onboarding(Resp *r) {
+    bool user_done = false, disk_done = false, share_done = false;
+    for (int i = 0; i < STATE.n_users && !user_done; i++)
+        user_done = passwd_lookup(STATE.user[i]).found;
+    for (int i = 0; i < STATE.n_disks && !disk_done; i++)
+        disk_done = disk_ready(&STATE.disk[i]);
+    for (int i = 0; i < STATE.n_shares && !share_done; i++)
+        share_done = share_ready(&STATE.share[i]);
+    if (publishing() && !publication_ok) share_done = false;
+    jb_add(&r->body, "{\"complete\":%s,\"next\":",
+           (user_done && disk_done && share_done) ? "true" : "false");
+    if (!user_done) jb_str(&r->body, "user");
+    else if (!disk_done) jb_str(&r->body, "disk");
+    else if (!share_done) jb_str(&r->body, "share");
+    else jb_add(&r->body, "null");
+    jb_add(&r->body, ",\"publication\":\"%s\",\"steps\":[",
+           !publishing() ? "disabled" : publication_ok && (!STATE.n_shares || share_done) ? "ready" : "error");
+    jb_add(&r->body, "{\"name\":\"user\",\"done\":%s,\"detail\":",
+           user_done ? "true" : "false");
+    jb_str(&r->body, user_done ? "a managed user exists" : "create the first user");
+    jb_add(&r->body, "},{\"name\":\"disk\",\"done\":%s,\"detail\":",
+           disk_done ? "true" : "false");
+    jb_str(&r->body, disk_done ? "a data disk is mounted" : "create a data disk");
+    jb_add(&r->body, "},{\"name\":\"share\",\"done\":%s,\"detail\":",
+           share_done ? "true" : "false");
+    jb_str(&r->body, share_done ? (publishing() ? "share configuration applied" : "local share directory ready") : "create or repair a share");
+    jb_add(&r->body, "]}");
+}
+
+/* ------------------------------------------------------------------ */
+/* server loop                                                         */
+/* ------------------------------------------------------------------ */
+
+static int LISTEN_FD = -1;
+static bool STOPPED = false;
+static char *WEB_HTML = NULL;
+
+static char *web_load(void) {
+    const char *cands[] = {hemlin_setting("HEMLIN_WEB"), "web/index.html",
+                           "/usr/share/hemlin/web/index.html",
+                           "/usr/share/hemlin/web/index.html"};
+    for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (!cands[i]) continue;
+        FILE *f = fopen(cands[i], "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n <= 0 || n > (4 << 20)) { fclose(f); continue; }
+        char *buf = malloc((size_t)n + 1);
+        size_t rd = fread(buf, 1, (size_t)n, f);
+        buf[rd] = 0;
+        fclose(f);
+        return buf;
+    }
+    return NULL;
+}
+
+static void handle_client(int fd, const char *req, size_t reqlen) {
+    (void)reqlen;
+    Resp r;
+    resp_init(&r, fd);
+    /* request line */
+    char method[8] = "", path[512] = "";
+    sscanf(req, "%7s %511s", method, path);
+    /* body after headers */
+    const char *body = strstr(req, "\r\n\r\n");
+    body = body ? body + 4 : "";
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/health") == 0) {
+        route_health(&r);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/inventory") == 0) {
+        route_inventory(&r);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/system") == 0) {
+        route_system(&r);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/jobs") == 0) {
+        route_jobs(&r, NULL);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/jobs") == 0) {
+        /* body: {"verb":"lsblk"} */
+        char verb[24] = "";
+        const char *q = strstr(body, "\"verb\"");
+        if (q) {
+            q = strchr(q + 6, '"');
+            if (q) {
+                const char *s = q + 1;
+                const char *e = strchr(s, '"');
+                size_t n = e ? (size_t)(e - s) : 0;
+                if (n >= sizeof verb) n = sizeof verb - 1;
+                memcpy(verb, s, n);
+                verb[n] = 0;
+            }
+        }
+        route_jobs(&r, verb[0] ? verb : NULL);
+        if (!verb[0]) { r.status = 400; r.body.len = 0; jb_add(&r.body, "{\"error\":\"verb required\"}"); }
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/users") == 0) {
+        route_users(&r);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/users") == 0) {
+        /* body: {"name":"alice"} */
+        route_user_add(&r, body);
+    } else if (strcmp(method, "DELETE") == 0 && strncmp(path, "/api/users/", 11) == 0) {
+        route_user_remove(&r, path + 11);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/disks") == 0) {
+        route_disks(&r);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/disks") == 0) {
+        /* body: {"name":"data0","size_mb":1024} */
+        route_disk_add(&r, body);
+    } else if (strcmp(method, "DELETE") == 0 && strncmp(path, "/api/disks/", 11) == 0) {
+        route_disk_remove(&r, path + 11);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/shares") == 0) {
+        route_shares(&r);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/shares") == 0) {
+        /* body: {"name":"data","disk":"data0"} */
+        route_share_add(&r, body);
+    } else if (strcmp(method, "DELETE") == 0 && strncmp(path, "/api/shares/", 12) == 0) {
+        route_share_remove(&r, path + 12);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/onboarding") == 0) {
+        route_onboarding(&r);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0 && WEB_HTML) {
+        r.ctype = "text/html; charset=utf-8";
+        jb_ensure(&r.body, strlen(WEB_HTML) + 1);
+        memcpy(r.body.buf, WEB_HTML, strlen(WEB_HTML) + 1);
+        r.body.len = strlen(WEB_HTML);
+    } else {
+        r.status = 404;
+        jb_add(&r.body, "{\"error\":\"not found\"}");
+    }
+    resp_send(&r);
+    resp_free(&r);
+    close(fd);
+}
+
+/* Identify the backing file by device+inode, never by its path string:
+ * losetup reports BACK-FILE as the kernel renders it in the caller's mount
+ * namespace, and after a service restart the same file renders as
+ * "/disks/data0.img" instead of "/var/lib/hemlin/disks/data0.img" (the
+ * state directory is a subdir bind in the new namespace), which deadlocked
+ * reconcile — mount active, restore skipped, ready never true. Device and
+ * inode are namespace-independent. Empty, blank or multi-row answers fail. */
+static bool loop_attached(const char *dev, const char *file) {
+    struct stat st;
+    if (stat(file, &st)) return false;
+    char *argv[] = {"losetup", "--list", "--noheadings", "--output",
+                    "NAME,BACK-MAJ,BACK-MIN,BACK-INO", (char *)dev, NULL};
+    int code = -1;
+    char *out = argv_capture(argv, &code);
+    if (!out || code) { free(out); return false; }
+    size_t n = strlen(out);
+    if (n && out[n - 1] == '\n') out[--n] = 0;
+    char name[64], extra;
+    unsigned long long maj, min, ino;
+    bool ok = n && !strchr(out, '\n') &&
+              sscanf(out, "%63s %llu %llu %llu %c", name, &maj, &min, &ino, &extra) == 4 &&
+              !strcmp(name, dev) &&
+              maj == (unsigned long long)major(st.st_dev) &&
+              min == (unsigned long long)minor(st.st_dev) &&
+              ino == (unsigned long long)st.st_ino;
+    free(out);
+    return ok;
+}
+
+static void ext4_restore(Disk *d) {
+    if (!devnode_exists(d->loop) || !loop_attached(d->loop, d->file)) {
+        char *attach[] = {"losetup", d->loop, d->file, NULL};
+        int code;
+        char *out = argv_capture(attach, &code);
+        free(out);
+        if (code != 0) return;
+    }
+    mkdir_p(d->mountpoint);
+    /* Host namespace, like route_disk_add: clients must see it. */
+    char *argv[] = {"nsenter", "--mount=/proc/1/ns/mnt", "mount",
+                    d->loop, d->mountpoint, NULL};
+    int code;
+    char *out = argv_capture(argv, &code);
+    free(out);
+}
+
+/* Mount half of reconcile: re-attach and re-mount every disk the kernel
+ * mount table does not list yet. Returns true when all disks are mounted. */
+static bool reconcile_mount_pass(void) {
+    bool all = true;
+    for (int i = 0; i < STATE.n_disks; i++) {
+        Disk *d = &STATE.disk[i];
+        if (disk_ready(d)) continue;
+        all = false;
+        if (mountpoint_active(d->mountpoint)) continue;
+        storage_host.restore(d);
+    }
+    return all;
+}
+
+/* Label half: the SELinux context is desired state too — heal a disk
+ * labelled before HEMLIN_SELINUX_CONTEXT existed, or by hand outside
+ * the jobs. */
+static void reconcile_labels(void) {
+    for (int i = 0; i < STATE.n_disks; i++) {
+        char *out = NULL;
+        int code = -1;
+        label_selinux(STATE.disk[i].mountpoint, &out, &code);
+        free(out);
+    }
+}
+
+/* Cold boot races device registration: devtmpfs and udev settle the loop
+ * nodes (and later mdadm/ZFS members) after the first reconcile pass, so
+ * an unmounted disk would otherwise stay unmounted until the next restart
+ * (seen live on 2026-12-27: the loop module loaded in the same second the
+ * service started and the nodes were still missing). Retry the mount pass
+ * until every disk is mounted, then label; give up after the attempt
+ * budget. HEMLIN_RECONCILE_ATTEMPTS / _DELAY_US tune it (tests shrink
+ * both). */
+static void state_reconcile(void) {
+    long attempts = atol(hemlin_env("HEMLIN_RECONCILE_ATTEMPTS", "60"));
+    long delay_us = atol(hemlin_env("HEMLIN_RECONCILE_DELAY_US", "500000"));
+    if (attempts < 1) attempts = 1;
+    if (delay_us < 0) delay_us = 0;
+    for (long attempt = 0;; attempt++) {
+        bool all = reconcile_mount_pass();
+        if (all || attempt + 1 >= attempts) {
+            if (all) reconcile_labels();
+            return;
+        }
+        usleep((useconds_t)delay_us);
+    }
+}
+
+uint64_t hemlin_srv_start(int port) {
+    signal(SIGPIPE, SIG_IGN);
+    if (!mkdir_p(state_dir())) { perror("hemlin: state directory"); return 0; }
+    if (!state_load()) {
+        fprintf(stderr, "hemlin: unreadable or malformed state file\n");
+        return 0;
+    }
+    /* Listen before reconcile: the mount pass retries for its whole
+     * budget — the cold-boot loop-node race, and on this profile a mount
+     * that can never succeed without the privileged helper — and a
+     * portal that cannot answer yet takes the host script's readiness
+     * loop down with it. */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = hemlin_setting("HEMLIN_CONTAINER") ? INADDR_ANY : htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) { perror("bind"); close(fd); return 0; }
+    if (listen(fd, 16) < 0) { close(fd); return 0; }
+    LISTEN_FD = fd;
+    state_reconcile();
+    if (publishing() || STATE.n_shares) {
+        char *failure = exports_apply(true);
+        if (failure) fprintf(stderr, "hemlin: %s\n", failure);
+        free(failure);
+    }
+    WEB_HTML = web_load();
+    return (uint64_t)(intptr_t)0x1e77; /* non-zero handle */
+}
+
+uint32_t hemlin_srv_tick(uint64_t handle) {
+    (void)handle;
+    if (STOPPED) return 0;
+    struct pollfd pfd = {LISTEN_FD, POLLIN, 0};
+    int pr = poll(&pfd, 1, 50);
+    if (pr <= 0) return 1;
+    int cfd = accept(LISTEN_FD, NULL, NULL);
+    if (cfd < 0) return 1;
+    char req[REQ_BUF];
+    ssize_t n = read(cfd, req, sizeof(req) - 1);
+    if (n <= 0) { close(cfd); return 1; }
+    req[n] = 0;
+    handle_client(cfd, req, (size_t)n);
+    return 1;
+}
+
+void hemlin_srv_stop(uint64_t handle) {
+    (void)handle;
+    STOPPED = true;
+    if (LISTEN_FD >= 0) close(LISTEN_FD);
+    free(WEB_HTML);
+}
