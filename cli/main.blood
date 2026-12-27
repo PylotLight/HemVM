@@ -1,9 +1,8 @@
-namespace ferritin.cli
+namespace hemlin.cli
 
-// The instance model and the verb surface live here and only here: the
-// `ferra` rename (queue item 17) touches this file's usage line plus the
-// build/run sites, never the transports. scripts/lib-instance.sh mirrors
-// the home layout for the bash half (docs/instances.md).
+// scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
+const CLI_VERSION: str = "0.2.0"
+const USAGE: str = "usage: hemlin [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemlin list | profiles | clone [--disk] SRC DST\n       hemlin boot|efi|native|slots|perf|agent-info|audit [options]\n       hemlin --help | --version\n       From a source checkout, use bash scripts/vm.sh for Lima lifecycle and SSH."
 const DEFAULT_INSTANCE: str = "ferritin"
 const HOME_PREFIX: str = ".ferritin-lima-"
 // Reserved: it names the default instance's historical home, so no named
@@ -137,11 +136,11 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     let config = std.path.join(dir, "lima.yaml")
     let exists = std.sys.Fs.exists(config)?
     if !exists && std.sys.Fs.exists(dir)? {
-        std.sys.Stdio.eprintln("Incomplete Ferritin instance: missing lima.yaml. Inspect the instance directory.")
+        std.sys.Stdio.eprintln("Incomplete Hemlin instance: missing lima.yaml. Inspect the instance directory.")
         return false
     }
     if !exists && (op == "status" || op == "stop" || op == "delete") {
-        std.sys.Stdio.eprintln("Ferritin instance $instance absent")
+        std.sys.Stdio.eprintln("Hemlin instance $instance absent")
         return true
     }
     let same = !exists || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text("vm/lima.yaml")?
@@ -225,7 +224,7 @@ fn instance_rows(root: str) -> Vec<(str, str, str)> needs { std.sys.Process, std
 fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let rows = instance_rows(root)?
     if rows.len() == 0u64 {
-        std.sys.Stdio.write_out("No Ferritin instances found\n")?
+        std.sys.Stdio.write_out("No Hemlin instances found\n")?
         return true
     }
     let name_width = 4u64
@@ -248,7 +247,7 @@ fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys
 fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let instances = discover(root)?
     if instances.len() == 0u64 {
-        std.sys.Stdio.write_out("No Ferritin instances found\n")?
+        std.sys.Stdio.write_out("No Hemlin instances found\n")?
         return true
     }
     let name_width = 4u64
@@ -274,13 +273,13 @@ fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys
     let src_dir = std.path.join(home_for(root, src), src)
     let src_config = std.path.join(src_dir, "lima.yaml")
     if !std.sys.Fs.exists(src_config)? {
-        std.sys.Stdio.eprintln("Ferritin instance $src absent")
+        std.sys.Stdio.eprintln("Hemlin instance $src absent")
         return false
     }
     let dst_dir = std.path.join(home_for(root, dst), dst)
     let dst_config = std.path.join(dst_dir, "lima.yaml")
     if std.sys.Fs.exists(dst_config)? {
-        std.sys.Stdio.eprintln("Ferritin instance $dst already exists")
+        std.sys.Stdio.eprintln("Hemlin instance $dst already exists")
         return false
     }
     // Validate before writing: a refused clone leaves no partial home.
@@ -294,15 +293,12 @@ fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys
     if with_disk {
         std.sys.Fs.copy_file(src_disk, std.path.join(dst_dir, "disk"))?
     }
-    std.sys.Stdio.write_out("Cloned Ferritin instance $src to $dst\n")?
+    std.sys.Stdio.write_out("Cloned Hemlin instance $src to $dst\n")?
     true
 }
 
 fn usage() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: bash scripts/vm.sh [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME")
-    std.sys.Stdio.eprintln("       bash scripts/vm.sh list | profiles | clone [--disk] SRC DST")
-    std.sys.Stdio.eprintln("       bash scripts/vm.sh boot|efi|native|slots|perf|agent-info [options]")
-    std.sys.Stdio.eprintln("       the default guest is ferritin (LIMA_HOME ~/.ferritin-lima-v2); a named guest lives at ~/.ferritin-lima-<name>")
+    std.sys.Stdio.eprintln(USAGE)
 }
 
 // The explicit flag wins; otherwise FERRITIN_INSTANCE (exported by
@@ -346,6 +342,13 @@ fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Proces
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() == 1 && (args[0] == "--help" || args[0] == "--version") {
+            let output = if args[0] == "--help" { "$USAGE\n" } else { "hemlin $CLI_VERSION\n" }
+            try {
+                std.sys.Stdio.write_out(output)?
+                return 0u8
+            } catch { std.sys.IoError { .. } => return 1u8 }
+        }
         let host_verbs: Vec<str> = ["boot", "efi", "native", "slots", "perf", "agent-info"]
         if !args.is_empty() && host_verbs.contains(args[0]) {
             return host_main(args)

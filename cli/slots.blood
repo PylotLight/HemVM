@@ -1,4 +1,4 @@
-namespace ferritin.cli
+namespace hemlin.cli
 
 // Slot names and hash keys retain the on-disk slots.json format.
 @derive(std.Json)

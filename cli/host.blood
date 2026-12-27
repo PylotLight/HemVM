@@ -1,4 +1,4 @@
-namespace ferritin.cli
+namespace hemlin.cli
 
 // Keep commands as argv all the way to exec, including paths with spaces.
 priv fn command_at(dir: str, argv: Vec<str>) -> std.sys.Command {

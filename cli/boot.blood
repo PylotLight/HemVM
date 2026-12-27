@@ -1,4 +1,4 @@
-namespace ferritin.cli
+namespace hemlin.cli
 
 const BOOT_OK: str = "FERRITIN_BOOT_OK"
 const SEED_OK: str = "FERRITIN_INITRAMFS_OK"

@@ -162,7 +162,7 @@ cmd_start() {
   # process group (a completing background command TERMs its stragglers,
   # and nohup only covers SIGHUP).
   python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-    bin/ferritin native run --instance "$NATIVE" >>"$SUPERVISOR_LOG" 2>&1 &
+    bin/hemlin native run --instance "$NATIVE" >>"$SUPERVISOR_LOG" 2>&1 &
   echo $! >"$SUPERVISOR_PID"
   wait_ready "$offset"
   echo "Reference instance ready: pid $(cat "$SUPERVISOR_PID"), guest $(native_ip)"

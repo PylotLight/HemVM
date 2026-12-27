@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case ${1:-} in
-  boot|efi|native|slots|perf|agent-info)
+  boot|efi|native|slots|perf|agent-info|audit|--help|--version)
     bash scripts/build-cli.sh
-    exec bin/ferritin "$@" ;;
+    exec bin/hemlin "$@" ;;
 esac
 [[ ${HOME:-} == /* && $HOME != / ]] || exit 2
 source scripts/lib-instance.sh
@@ -43,7 +43,7 @@ instance=${instance_arg:-$(ferritin_instance)}
 if [[ -z $instance_arg && ${pos[0]:-} == delete && ${#pos[@]} -ge 2 ]] && ferritin_valid_name "${pos[1]}"; then
   instance=${pos[1]}
 fi
-ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="$(ferritin_home "$instance")"
 export FERRITIN_INSTANCE="$instance"
 unset LIMA_INSTANCE
@@ -73,4 +73,4 @@ case ${pos[0]:-} in
     ;;
 esac
 bash scripts/build-cli.sh
-bin/ferritin "$@"
+bin/hemlin "$@"

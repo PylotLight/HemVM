@@ -55,7 +55,7 @@ priv fn home_for(root: str, name: str) -> str {
 }
 
 priv fn invoke(home: str, op: str, state: str, failure: str, code: u8) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
-    let args: Vec<str> = ["bin/ferritin"]
+    let args: Vec<str> = ["bin/hemlin"]
     for arg in op.split_whitespace() { args.push(arg.clone()) }
     let name = if op.starts_with("-p beta ") { "beta" } else if op.starts_with("-") { "alpha" } else { "ferritin" }
     let lima = home_for(home, name)
@@ -107,9 +107,9 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     let start = "limactl start -y --timeout=10m"
     let broken = "Cannot manage Ferritin in state 'Broken'"
     check(home, "start", "", [pre.clone(), "$start --name=ferritin vm/lima.yaml", ready.clone(), connect.clone(), deploy.clone()], "", 0)?
-    for op in ["status", "stop", "delete ferritin"] { check(home, op, "", ["Ferritin instance ferritin absent"], "", 0)? }
+    for op in ["status", "stop", "delete ferritin"] { check(home, op, "", ["Hemlin instance ferritin absent"], "", 0)? }
     std.sys.Fs.create_dir(instance)?
-    check(home, "start", "", [pre.clone(), "Incomplete Ferritin instance: missing lima.yaml. Inspect the instance directory."], "", 1)?
+    check(home, "start", "", [pre.clone(), "Incomplete Hemlin instance: missing lima.yaml. Inspect the instance directory."], "", 1)?
     std.sys.Fs.copy_file("vm/lima.yaml", config)?
     check(home, "status", "Running", ["limactl list ferritin"], "", 0)?
     for op in ["shell", "ssh"] {
@@ -135,7 +135,7 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
                "clone", "clone a", "clone a b c"] {
         expect(invoke(home, op, "", "", 2)?.stderr.starts_with("usage:"), op)?
     }
-    check(home, "delete colima", "", ["Ferritin instance colima absent"], "", 0)?
+    check(home, "delete colima", "", ["Hemlin instance colima absent"], "", 0)?
     check(home, "doctor", "Running", ["bash cli/doctor.sh"], "", 0)?
     check(home, "doctor", "Running", ["bash cli/doctor.sh"], "cli/doctor.sh", 1)?
     let disks = r#"{"disks":[{"name":"private","mounted":true}],"candidates":[{"reason":"system_root"},{"reason":"192.0.2.1"}],"candidates_error":null}"#
@@ -172,7 +172,7 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     for name in ["alpha", "beta"] {
         let guest = home_for(home, name)
         let out = invoke(home, "clone ferritin $name", "", "", 0)?
-        expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned Ferritin instance ferritin to $name", name)?
+        expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned Hemlin instance ferritin to $name", name)?
         expect(std.sys.Fs.read("$guest/$name/lima.yaml")? == template && !std.sys.Fs.exists("$guest/$name/disk")?, name)?
     }
     doctor(home, "alpha", "Running", disks, 0, good)?
@@ -201,7 +201,7 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     let src = "ferritin"
     for name in ["gamma", "epsilon"] {
         let out = invoke(home, "clone $src $name --disk", "", "", 0)?
-        expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned Ferritin instance $src to $name", name)?
+        expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned Hemlin instance $src to $name", name)?
         let guest = home_for(home, name)
         expect(std.sys.Fs.read("$guest/$name/disk")? == b"virtual-disk", name)?
         src = name.clone()
@@ -229,7 +229,7 @@ struct State {
 priv fn slot(dir: str, op: str, error: str) -> State needs { std.sys.Process } fails { std.sys.IoError } {
     let images = if op == "candidate" { "$dir/candidate" } else { "bin/os-daemon" }
     let action = if op == "candidate" { "stage" } else { op.clone() }
-    let args: Vec<str> = ["bin/ferritin", "slots", dir.clone(), action, "--images", images]
+    let args: Vec<str> = ["bin/hemlin", "slots", dir.clone(), action, "--images", images]
     let out = execute(args, [], if error.is_empty() { 0 } else { 1 })?
     if !error.is_empty() {
         expect(out.stderr.contains(error), out.stderr)?
