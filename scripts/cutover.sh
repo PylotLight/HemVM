@@ -156,7 +156,11 @@ cmd_start() {
   bash scripts/build-cli.sh
   local offset=0
   [[ -f $SUPERVISOR_LOG ]] && offset=$(stat -f%z "$SUPERVISOR_LOG")
-  nohup bin/ferritin native run >>"$SUPERVISOR_LOG" 2>&1 &
+  # A new session: the supervisor must outlive the calling shell's
+  # process group (a completing background command TERMs its stragglers,
+  # and nohup only covers SIGHUP).
+  python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    bin/ferritin native run >>"$SUPERVISOR_LOG" 2>&1 &
   echo $! >"$SUPERVISOR_PID"
   wait_ready "$offset"
   echo "Reference instance ready: pid $(cat "$SUPERVISOR_PID"), guest $(native_ip)"
@@ -288,8 +292,8 @@ cmd_backup() {
   # Save by repo:tag so the tags survive the load; a dangling image has
   # no tag to carry and goes by ID.
   local refs dangling
-  refs=$(awk -F'\t' '$2 != "<none>" {print $1}' "$BACKUP/images/list.txt" | sort -u)
-  dangling=$(awk -F'\t' '$2 == "<none>" {print $2}' "$BACKUP/images/list.txt" | sort -u)
+  refs=$(awk -F'\t' '$1 !~ /:<none>$/ {print $1}' "$BACKUP/images/list.txt" | sort -u)
+  dangling=$(awk -F'\t' '$1 ~ /:<none>$/ {print $2}' "$BACKUP/images/list.txt" | sort -u)
   ldocker save $refs $dangling >"$BACKUP/images/all.tar"
 
   echo "B volumes"
@@ -456,7 +460,8 @@ cmd_switch() {
   host=$(docker context inspect ferritin-native --format '{{.Endpoints.docker.Host}}')
   [[ $host == "unix://$NSOCK" ]] || fail "the ferritin-native context points elsewhere ($host)"
   docker context use ferritin-native >/dev/null
-  ndocker info --format 'engine={{.Name}}' | grep -qx ferritin || fail "wrong engine behind the new context"
+  ndocker info --format 'engine={{.Name}}' | grep -qx 'engine=ferritin' ||
+    fail "wrong engine behind the new context"
   cat <<EOF
 == Clients switched ==
 Portal        http://127.0.0.1:28199        (reference; legacy 18199 stays for rollback)
