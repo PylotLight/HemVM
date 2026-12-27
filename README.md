@@ -11,7 +11,7 @@ This repo was `hemlin-vm` until the N1b rename (the old slug
 redirects).
 
 ```sh
-brew install pylotlight/tap/hemvm   # formula: draft, rides the release wiring
+brew tap pylotlight/tap && brew install hemvm   # tap once per machine, then install by name
 hemvm start && hemvm status && hemvm ssh && hemvm stop
 # Load/try an OS image without a lifecycle guest:
 hemvm load iso --check                                   # x86_64 live ISO, verify + print QEMU argv
