@@ -252,6 +252,7 @@ priv fn slots(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails
     std.sys.Fs.create_dir(candidate)?
     for file in ["Image", "rootfs.ext2"] { std.sys.Fs.copy_file("bin/os-daemon/$file", "$candidate/$file")? }
     let debugfs = std.sys.which("debugfs", .BinaryOnly) ?? "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
+    execute([debugfs.clone(), "-w", "-R", "rm /usr/bin/hemlin-nasd", "$candidate/rootfs.ext2"], [], 0)?
     execute([debugfs, "-w", "-R", "rm /usr/bin/ferritin-nasd", "$candidate/rootfs.ext2"], [], 0)?
     let staged = slot(dir, "candidate", "")?
     expect(staged.slots.get_cloned("A") != staged.slots.get_cloned("B"), "candidate unchanged")?

@@ -49,17 +49,20 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
         }
         require(count == 1, "Expected exactly one digest for $name")?
     }
+    let product = image_product(work)?
+    let daemon = "/usr/bin/${product}-nasd"
+    let portal = "/usr/share/$product/web/index.html"
     if !runtime && manifest.contains("variant=base") {
         arm_daemon("bin/ferritin-nasd")?
-        for dir in ["/usr/share/ferritin", "/usr/share/ferritin/web"] {
+        for dir in ["/usr/share/$product", "/usr/share/$product/web"] {
             if !debug(work, "stat $dir", false)?.contains("Type: directory") {
                 debug(work, "mkdir $dir", true)?
             }
         }
-        inject(work, "bin/ferritin-nasd", "/usr/bin/ferritin-nasd", "0100755")?
-        inject(work, "web/index.html", "/usr/share/ferritin/web/index.html", "0100644")?
+        inject(work, "bin/ferritin-nasd", daemon.clone(), "0100755")?
+        inject(work, "web/index.html", portal.clone(), "0100644")?
     }
-    let files: Vec<str> = ["/usr/bin/ferritin-nasd", "/usr/share/ferritin/web/index.html", "/etc/init.d/S96host"]
+    let files: Vec<str> = [daemon, portal, "/etc/init.d/S96host"]
     if runtime {
         for file in ["/usr/bin/dockerd", "/usr/bin/docker", "/usr/bin/k3s", "/usr/libexec/ferritin-workloads"] {
             files.push(file.clone())
@@ -143,7 +146,8 @@ priv fn healthy(text: str) -> bool {
     try {
         let bytes = std.bytes.of_str(text)
         let doc = std.json.Cursor.new(bytes)
-        doc.field("ok")?.as_bool()? && doc.field("name")?.as_str()? == "ferritin"
+        let name = doc.field("name")?.as_str()?
+        doc.field("ok")?.as_bool()? && (name == "hemlin" || name == "ferritin")
     } catch { std.json.Bad { .. } => false }
 }
 
@@ -377,10 +381,12 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
 }
 
 test "portal rejects missing fields, errors and malformed JSON" {
+    assert healthy(r#"{"name":"hemlin","ok":true}"#)
     assert healthy(r#"{"name":"ferritin","ok":true}"#)
     assert !healthy("{}")
     assert !healthy("not JSON")
-    assert !healthy(r#"{"name":"ferritin","ok":false}"#)
+    assert !healthy(r#"{"name":"hemlin","ok":false}"#)
+    assert !healthy(r#"{"name":"unrelated","ok":true}"#)
 }
 
 test "runtime forwards are local and scoped to the new VM" {

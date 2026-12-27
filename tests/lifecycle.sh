@@ -51,7 +51,7 @@ guest bash -ec '
 ' bash "$probe" "$boot"
 if [[ $1 == --disposable ]]; then
   curl -q --noproxy '*' -fsS --max-time 5 --retry 5 --retry-connrefused \
-    http://127.0.0.1:18299/api/health | grep -F '"name":"ferritin"'
+    http://127.0.0.1:18299/api/health | grep -F '"name":"hemlin"'
 else
   bash scripts/vm.sh smoke
 fi

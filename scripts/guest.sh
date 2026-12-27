@@ -31,12 +31,12 @@ case "${1:-}" in
     ;;
   smoke)
     url=http://127.0.0.1:18199
-    curl -q --noproxy '*' -fsS --max-time 3 --retry 45 --retry-delay 1 --retry-max-time 60 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -F '"name":"ferritin"'
+    curl -q --noproxy '*' -fsS --max-time 3 --retry 45 --retry-delay 1 --retry-max-time 60 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -E '"name":"(hemlin|ferritin)"'
     inventory=$(curl -q --noproxy '*' -fsS --max-time 5 "$url/api/inventory")
     printf '%s\n' "$inventory" | grep -F '"type":"disk"'
     printf '%s\n' "$inventory" | bin/ferritin audit
     curl -q --noproxy '*' -fsS --max-time 5 -H 'Content-Type: application/json' -d '{"verb":"lsblk"}' "$url/api/jobs" | grep -F '"state":"done"'
-    curl -q --noproxy '*' -fsS --max-time 5 "$url/" | grep -i '<title>.*ferritin'
+    curl -q --noproxy '*' -fsS --max-time 5 "$url/" | grep -E '<title>(Hemlin|Ferritin) — Blood NAS</title>'
     ;;
   onboard)
     # First boot inside the guest: user, data disk, share — idempotent,
@@ -44,7 +44,7 @@ case "${1:-}" in
     url=http://127.0.0.1:18199
     get() { curl -q --noproxy '*' -fsS --max-time 5 "$url$1"; }
     post() { curl -q --noproxy '*' -fsS --max-time 30 -H 'content-type: application/json' -d "$2" "$url$1"; }
-    get /api/health | grep -F '"name":"ferritin"'
+    get /api/health | grep -E '"name":"(hemlin|ferritin)"'
     if ! get /api/users | grep -qF '"name":"admin"'; then
       post /api/users '{"name":"admin"}' | grep -F '"state":"done"'
     fi

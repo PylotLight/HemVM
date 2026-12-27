@@ -40,10 +40,13 @@ if [[ $stable -lt 3 ]]; then
     echo "Kubernetes API never became stable"
     exit 1
 fi
-[[ $(engine info --format '{{.Name}}') == ferritin ]]
+case $(engine info --format '{{.Name}}') in
+    hemlin|ferritin) ;;
+    *) echo "Unexpected native Docker engine hostname" >&2; exit 1 ;;
+esac
 [[ $(engine run --rm --network none busybox:1.37.0-musl uname -m) == aarch64 ]]
 cluster wait --for=condition=Ready node/ferritin --timeout=60s
-curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:28199/api/health | grep -F '"name":"ferritin"'
+curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:28199/api/health | grep -E '"name":"(hemlin|ferritin)"'
 ns="ferritin-native-${token:-$$-$RANDOM}"
 volume="$ns-data"
 if [[ $phase == verify ]]; then

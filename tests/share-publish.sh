@@ -67,7 +67,7 @@ post() { curl -q --noproxy '*' -fsS --max-time 30 -H 'content-type: application/
 step() { # step <needle> <response> — print the response on failure
     grep -qF "$1" <<<"$2" || { echo "$2" >&2; exit 1; }
 }
-step '"name":"ferritin"' "$(get /api/health)"
+step '"name":"hemlin"' "$(get /api/health)"
 step '"state":"done"' "$(post /api/users '{"name":"admin"}')"
 step '"state":"done"' "$(post /api/disks '{"name":"data0","size_mb":256}')"
 step '"mounted":true' "$(get /api/disks | grep -F '"name":"data0"')"

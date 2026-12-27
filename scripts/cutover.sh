@@ -89,7 +89,7 @@ nssh() {
 pid_alive() { [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null; }
 portal_up() {
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/health 2>/dev/null |
-    grep -F '"name":"ferritin"' >/dev/null
+    grep -E '"name":"(hemlin|ferritin)"' >/dev/null
 }
 require_native() {
   portal_up || fail "the reference instance is not serving — run 'cutover.sh start'"
@@ -115,7 +115,7 @@ wait_ready() {
     grep -q 'FERRITIN_HOST_READY ' || fail "guest never reported ready"
   curl -q --noproxy '*' -fsS --max-time 4 --retry 30 --retry-delay 2 \
     --retry-all-errors http://127.0.0.1:28199/api/health 2>/dev/null |
-    grep -F '"name":"ferritin"' >/dev/null
+    grep -E '"name":"(hemlin|ferritin)"' >/dev/null
   local ok=
   for i in $(seq 1 90); do
     [[ -S $NSOCK ]] || { sleep 1; continue; }
@@ -240,7 +240,7 @@ cmd_gates() {
   rootfs_has /sbin/mkfs.ext4 && tools+="present" || tools+="absent"
   echo "A3 image tools: $tools"
   local nasd_user
-  nasd_user=$(nssh 'ps' | awk '$0 ~ /[f]erritin-nasd/')
+  nasd_user=$(nssh 'ps' | awk '$0 ~ /[h]emlin-nasd|[f]erritin-nasd/')
   [[ -n $nasd_user ]] || fail "A3 NAS daemon is missing from the process list"
   echo "A3 daemon: $nasd_user"
   local api
@@ -408,7 +408,7 @@ cmd_verify() {
 
   echo "D portal + NAS state"
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/health |
-    grep -F '"name":"ferritin"' >/dev/null
+    grep -E '"name":"(hemlin|ferritin)"' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/ |
     grep -E '<title>(Hemlin|Ferritin) — Blood NAS</title>' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users | grep -F '"name":"admin"' >/dev/null

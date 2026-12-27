@@ -35,7 +35,7 @@ if ! command -v jq >/dev/null; then
   echo "Doctor requires jq on the host"
   exit 1
 fi
-if get health | jq -e '.ok == true and .name == "ferritin"' >/dev/null; then
+if get health | jq -e '.ok == true and (.name == "hemlin" or .name == "ferritin")' >/dev/null; then
   echo "Daemon healthy"
 else
   echo "Daemon health check failed"
