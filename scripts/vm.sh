@@ -32,6 +32,12 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ ${#rest[@]} -gt 0 ]]; then set -- "${rest[@]}"; else set --; fi
 instance=${instance_arg:-$(ferritin_instance)}
+# `delete NAME` selects NAME itself: mirror that into the dedicated-home
+# resolution so the symlink guard covers the target (the CLI scopes the
+# verb to the named guest either way).
+if [[ -z $instance_arg && ${pos[0]:-} == delete && ${#pos[@]} -ge 2 ]] && ferritin_valid_name "${pos[1]}"; then
+  instance=${pos[1]}
+fi
 ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="$(ferritin_home "$instance")"
 export FERRITIN_INSTANCE="$instance"

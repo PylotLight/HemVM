@@ -328,7 +328,10 @@ fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Proces
         return 2u8
     }
     let home = home_for(root, instance)
-    if std.sys.Env.var("LIMA_HOME").unwrap_or("") != home {
+    // `delete NAME` selects NAME itself: the scoped env carries the
+    // target's home to every child, so the ambient LIMA_HOME does not gate
+    // it. Every other verb still requires the dedicated home exported.
+    if op != "delete" && std.sys.Env.var("LIMA_HOME").unwrap_or("") != home {
         std.sys.Stdio.eprintln("Run via bash scripts/vm.sh for a dedicated Lima home")
         return 2u8
     }
