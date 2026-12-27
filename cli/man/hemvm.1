@@ -43,12 +43,10 @@ for the Lima lifecycle and SSH verbs.
 .BI \-p\ NAME ", " \-\-profile= NAME ", " \-\-instance= NAME
 Select the guest instance. The environment variable
 .B HEMVM_INSTANCE
-does the same; the legacy
+does the same;
 .B HEMLIN_INSTANCE
-and
-.B FERRITIN_INSTANCE
-keys are still read during the transition, and disagreeing keys are
-reported rather than guessed.
+is its single compatibility alias. Disagreeing keys are reported rather
+than guessed.
 .TP
 .B \-\-disk
 With

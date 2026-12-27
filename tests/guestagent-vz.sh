@@ -16,16 +16,16 @@
 # The guest needs curl with HTTP/2 and Unix socket support.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
-cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
-[[ $(limactl list --format '{{.Status}}' ferritin) == Running ]] || { echo "Ferritin is not running" >&2; exit 1; }
+export LIMA_HOME="$HOME/.hemlin-lima-hemlin"
+cmp vm/lima.yaml "$LIMA_HOME/hemlin/lima.yaml"
+[[ $(limactl list --format '{{.Status}}' hemlin) == Running ]] || { echo "Hemlin is not running" >&2; exit 1; }
 bash scripts/build-cli.sh
 rc=0
-output=$(limactl shell --workdir=/ ferritin sudo -n unshare --mount --propagation private bash -s <<'OUTER'
+output=$(limactl shell --workdir=/ hemlin sudo -n unshare --mount --propagation private bash -s <<'OUTER'
 set -euo pipefail
 # Same digest as os/external.mk, tests/guestagent.ts and scripts/guestagent.sh.
 pin=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
-exec 9>/run/ferritin-agent.lock
+exec 9>/run/hemlin-agent.lock
 flock -w 60 9
 got=$(sha256sum /usr/local/bin/lima-guestagent | cut -d " " -f1)
 [[ $got == "$pin" ]] || { echo "guest agent $got != $pin — run scripts/guestagent.sh" >&2; exit 1; }
@@ -48,7 +48,7 @@ ss -H -a -n -p --vsock | awk -v pid="$pid" '
   }
   END {
     for (addr in connected) if (listening[addr]) {
-      print "FERRITIN_GUESTAGENT_VSOCK_CONNECTED pid=" pid " local=" addr " peer_cid=2"
+      print "HEMLIN_GUESTAGENT_VSOCK_CONNECTED pid=" pid " local=" addr " peer_cid=2"
       exit 0
     }
     print "no agent-owned vsock listener and host connection on 2222" > "/dev/stderr"
@@ -75,12 +75,12 @@ printf '\000\000\000\000\000' | curl -q --noproxy '*' --http2-prior-knowledge \
   -H 'te: trailers' --data-binary @- http://localhost/GuestService/GetInfo
 tr -d '\r' < "$tmp/headers" | grep -Ei '^HTTP/2 200( |$)' >/dev/null
 tr -d '\r' < "$tmp/headers" | grep -Ei '^grpc-status:[[:space:]]*0[[:space:]]*$' >/dev/null
-printf 'FERRITIN_GUESTAGENT_FRAME '
+printf 'HEMLIN_GUESTAGENT_FRAME '
 od -An -v -tx1 "$tmp/body" | tr -d ' \n'
 echo
 OUTER
 ) || rc=$?
-sed '/^FERRITIN_GUESTAGENT_FRAME /d' <<< "$output"
+sed '/^HEMLIN_GUESTAGENT_FRAME /d' <<< "$output"
 (( rc == 0 )) || exit "$rc"
-grep -q '^FERRITIN_GUESTAGENT_VSOCK_CONNECTED ' <<< "$output"
-sed -n 's/^FERRITIN_GUESTAGENT_FRAME //p' <<< "$output" | bin/hemvm agent-info
+grep -q '^HEMLIN_GUESTAGENT_VSOCK_CONNECTED ' <<< "$output"
+sed -n 's/^HEMLIN_GUESTAGENT_FRAME //p' <<< "$output" | bin/hemvm agent-info

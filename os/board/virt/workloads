@@ -1,0 +1,70 @@
+#!/bin/sh
+# Only the instance SSH key holder gets Docker and cluster admin access.
+set -eu
+umask 022
+echo "hemlin-workloads: start pid=$$" >/run/workloads.log
+test -f /sys/fs/cgroup/cgroup.controllers
+mkdir -p /run/etc-upper /run/etc-work
+mount -t overlay overlay -o lowerdir=/etc,upperdir=/run/etc-upper,workdir=/run/etc-work /etc
+mount --make-rshared /
+mkdir -p /var/lib/kubelet /var/lib/rancher/k3s /etc/rancher/k3s
+# The node password must survive the temporary /etc overlay. Otherwise
+# the existing node secret can reject this same machine after a reboot.
+mkdir -p /var/lib/rancher/node /etc/rancher/node
+chmod 700 /var/lib/rancher/node
+mount -o bind /var/lib/rancher/node /etc/rancher/node
+if [ ! -s /var/lib/machine-id ]; then
+    tr -d '-' </proc/sys/kernel/random/uuid >/var/lib/machine-id
+fi
+cp /var/lib/machine-id /etc/machine-id
+echo 1 >/proc/sys/net/ipv4/ip_forward
+echo 1 >/proc/sys/net/bridge/bridge-nf-call-iptables
+export HOME=/run/root
+mkdir -p "$HOME"
+dockerd --group probe --pidfile /run/dockerd.pid \
+    --exec-opt native.cgroupdriver=cgroupfs >/run/dockerd.log 2>&1 &
+docker_pid=$!
+for attempt in $(seq 1 90); do
+    kill -0 "$docker_pid" || { tail /run/dockerd.log; exit 1; }
+    if docker info >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+docker info >/dev/null
+echo HEMLIN_DOCKER_READY
+# The warm second boot lost the API seconds after the Ready marker:
+# k3s exited silently and nothing noticed. Supervise it — log every
+# exit status into the k3s log and restart — and shut it down on a
+# signal, naming the signal so the next diagnosis has the answer.
+(
+    trap 'echo "hemlin-workloads: supervisor TERM (child $child)" >>/run/k3s.log; kill -TERM "$child" 2>/dev/null; exit 0' TERM
+    trap 'echo "hemlin-workloads: supervisor INT (child $child)" >>/run/k3s.log; kill -TERM "$child" 2>/dev/null; exit 0' INT
+    trap 'echo "hemlin-workloads: supervisor HUP (child $child)" >>/run/k3s.log; kill -TERM "$child" 2>/dev/null; exit 0' HUP
+    while :; do
+        k3s server --docker --node-name=hemlin --flannel-iface=eth0 \
+            --disable=traefik --prefer-bundled-bin --kubelet-arg=cgroup-driver=cgroupfs \
+            --write-kubeconfig-mode=0600 >>/run/k3s.log 2>&1 &
+        child=$!
+        echo "$child" >/run/k3s.pid
+        # set -e exits this subshell the moment wait returns k3s's
+        # status — capture it before the shell does.
+        status=0
+        wait "$child" || status=$?
+        echo "hemlin-workloads: k3s exited with status $status" >>/run/k3s.log
+        sleep 2
+    done
+) &
+echo $! >/run/k3s-supervisor.pid
+for attempt in $(seq 1 180); do
+    kill -0 "$(cat /run/k3s.pid)" || { tail /run/k3s.log; exit 1; }
+    if k3s kubectl --request-timeout=5s get node hemlin \
+       -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -qx True; then
+        cp /etc/rancher/k3s/k3s.yaml /run/probe/kubeconfig
+        chown probe:probe /run/probe/kubeconfig
+        echo "hemlin-workloads: marker ready, exiting pid=$$" >>/run/workloads.log
+        echo HEMLIN_K3S_READY
+        exit 0
+    fi
+    sleep 2
+done
+tail -25 /run/k3s.log >&2
+exit 1

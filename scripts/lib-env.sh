@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Resolve a public HemVM setting without printing any value on conflict.
-# VM-side keys are HEMVM_* (N1b); HEMLIN_* and then FERRITIN_* are read
-# during the transition. If two present keys disagree, report the pair
-# and fail with 2 — never guess.
+# VM-side keys are HEMVM_*; HEMLIN_* is the OS-product alias read during
+# the transition. If two present keys disagree, report the pair and fail
+# with 2 — never guess.
 hemvm_env() {
   local suffix=$1 fallback=${2-}
-  local keys=(HEMVM_$suffix HEMLIN_$suffix FERRITIN_$suffix)
+  local keys=(HEMVM_$suffix HEMLIN_$suffix)
   local value="" seen="" key candidate
   for key in "${keys[@]}"; do
     if candidate=$(printenv "$key"); then
@@ -18,5 +18,3 @@ hemvm_env() {
   done
   printf '%s\n' "${value:-$fallback}"
 }
-# Transition alias for pre-N1b callers (the umbrella copy still calls this).
-hemlin_env() { hemvm_env "$@"; }

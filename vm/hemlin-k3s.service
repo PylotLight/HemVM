@@ -13,7 +13,7 @@ TasksMax=infinity
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=300
-ExecStart=/usr/local/bin/k3s server --docker --node-name=ferritin --disable=traefik --write-kubeconfig-mode=0600 --prefer-bundled-bin
+ExecStart=/usr/local/bin/k3s server --docker --node-name=hemlin --disable=traefik --write-kubeconfig-mode=0600 --prefer-bundled-bin
 
 [Install]
 WantedBy=multi-user.target

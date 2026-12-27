@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Optional Fedora guest dependencies. Do not change the base instance
 # template. The optional argument names the guest instance (default: the
-# live ferritin guest); LIMA_HOME overrides the Lima home — the
+# live hemlin guest); LIMA_HOME overrides the Lima home — the
 # disposable tests run under a scratch one.
 #   bash scripts/share-packages.sh [instance]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="${LIMA_HOME:-$HOME/.ferritin-lima-v2}"
-inst="${1:-ferritin}"
+export LIMA_HOME="${LIMA_HOME:-$HOME/.hemlin-lima-hemlin}"
+inst="${1:-hemlin}"
 cmp vm/lima.yaml "$LIMA_HOME/$inst/lima.yaml"
 # The rpm -q guard is the template's own provisioning pattern: a re-run
 # on a converged guest skips dnf entirely. samba-client provides the

@@ -54,9 +54,9 @@ int main(int argc, char **argv) {
         config.CPUCount = 2;
         config.memorySize = 4ULL << 30;
         VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
-        NSString *args = @"console=hvc0 root=/dev/vda ro rootwait panic=1 ferritin_host";
+        NSString *args = @"console=hvc0 root=/dev/vda ro rootwait panic=1 hemlin_host";
         loader.commandLine = strcmp(argv[4], "test") ? args :
-            [args stringByAppendingString:@" ferritin_selftest"];
+            [args stringByAppendingString:@" hemlin_selftest"];
         config.bootLoader = loader;
         config.storageDevices = @[disk(root, YES), disk(state, NO)];
         config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];

@@ -1,6 +1,6 @@
-# UI plan — the ferritin portal, native Blood UI and clean glass
+# UI plan — the hemlin portal, native Blood UI and clean glass
 
-Queue item 9 (`docs/next-queue.md`): rebuild the ferritin portal using the
+Queue item 9 (`docs/next-queue.md`): rebuild the hemlin portal using the
 native Blood UI + graphics stack with the clean glass aesthetic Surffish
 uses. This doc records the investigation, the decision and the rationale;
 the implementation follows it.
@@ -10,7 +10,7 @@ Status: 2026-12-27 overnight (qwen shift, astra reviews).
 ## What exists today
 
 - The portal is `web/index.html` — one static file served by nasd's C host
-  (`GET /`, `FERRITIN_WEB` override, 4 MiB cap). No other asset is served;
+  (`GET /`, `HEMLIN_WEB` override, 4 MiB cap). No other asset is served;
   the same file is installed into the OS image (`os/external.mk`,
   `vm/install.sh`) and tarred into the guest by `scripts/guest.sh deploy`.
 - API surface at this stage: `/api/health`, `/api/inventory`, `/api/system`,
@@ -94,7 +94,7 @@ interactive over plain HTTP without either Wasm or JavaScript.
 
 | # | Path | What it is | Effort | Risk | Reach (tonight) | Evidence |
 |---|---|---|---|---|---|---|
-| 1 | **Native Blood UI app** | New Blood package on `pkg/ui` (+ a ferritin glass kit ported from `fishkit_ui`): windowed portal for the mac, HTTP/JSON client to nasd | High — new package, kit port, data layer, five screens, FakeShell tests | Medium — every primitive is proven (Surffish, wallfish-kiosk, smoke hosts) but the integration is new | **mac only** (guest has no display; item 10 pending) | `Window.screenshot` PNG, headless render |
+| 1 | **Native Blood UI app** | New Blood package on `pkg/ui` (+ a HemVM glass kit ported from `fishkit_ui`): windowed portal for the mac, HTTP/JSON client to nasd | High — new package, kit port, data layer, five screens, FakeShell tests | Medium — every primitive is proven (Surffish, wallfish-kiosk, smoke hosts) but the integration is new | **mac only** (guest has no display; item 10 pending) | `Window.screenshot` PNG, headless render |
 | 1b | Native Blood UI → **Wasm in browser** | Same `draw`/`on` code compiled via `pkg/ui/web` (ui-preview pattern), served by nasd | Medium-high — build staging, nasd must serve wasm+JS assets (today: one HTML file), data bridge across the Wasm boundary | Unknown-medium — Wasm toolchain is young; the data/fetch bridge is unproven for a polling API app | Any browser, Blood-rendered pixels | Browser screenshot |
 | 2 | **WebKit shell** (Surffish pattern) | Surffish-style mac app: Blood chrome + `WKWebView` around the portal HTML | Medium-high — AppKit adapter + window shell; `PageHost.m` is macOS-only | Medium — re-builds Surffish's shell for one page | **mac only** | App screenshot |
 | 3 | **Refined static portal** | `web/index.html` rebuilt on the fishkit design system, ported to CSS tokens: same palette, materials, geometry, borderless pill controls, rail nav | Low-medium — one file, no new binaries, nasd untouched | Low — the serving path, routes and smoke tests are unchanged | **Any browser on the LAN**, live guest data today | Browser screenshot of the guest portal |
@@ -111,7 +111,7 @@ binaries and no new failure modes.
 Why not 1/2/4 tonight:
 
 - The portal is *served*; native windows are not. Paths 1 and 2 produce a
-  mac app — valuable, but that app belongs to **ferritin-host** (the mac
+  mac app — valuable, but that app belongs to **HemVM host** (the mac
   product layer, `docs/stack-map.md`), not to the served portal. Building
   it now would leave the LAN portal unchanged.
 - Path 1b (Wasm) is the true "native Blood UI + graphics stack in the
@@ -143,8 +143,8 @@ file is the same design system in a different renderer.
 
 ## Next steps (documented, not implemented here)
 
-1. **ferritin-host portal app** (path 1): `pkg/ui` + `ui.tokens`, a small
-   ferritin glass kit ported from `fishkit_ui` (tokens/components only),
+1. **HemVM host portal app** (path 1): `pkg/ui` + `ui.tokens`, a small
+   HemVM glass kit ported from `fishkit_ui` (tokens/components only),
    `http` + `std.json` against nasd's API, `Window.screenshot` for
    evidence. Prerequisite: none on the mac; on the guest it waits for
    item 10's display (or renders headless via wgpu/lavapipe —

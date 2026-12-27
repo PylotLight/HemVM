@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs inside the Fedora guest with a three-file archive on stdin.
 set -eu
-stage=$(mktemp -d /var/tmp/ferritin-install.XXXXXXXX)
+stage=$(mktemp -d /var/tmp/hemlin-install.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 command -v curl
 command -v lsblk
@@ -11,13 +11,13 @@ command -v losetup
 command -v mkfs.ext4
 command -v awk
 unit=hemlin-nasd.service
-if [ -e /etc/systemd/system/ferritin.service ]; then
+if [ -e /etc/systemd/system/hemlin.service ]; then
   if [ -e "/etc/systemd/system/$unit" ]; then
     echo "Both Hemlin and legacy daemon units exist; resolve the duplicate before deploying." >&2
     exit 1
   fi
   # Keep the installed unit name and its drop-ins on an existing guest.
-  unit=ferritin.service
+  unit=hemlin.service
 fi
 # Repair older deployments before starting any account tools.
 if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
@@ -34,12 +34,12 @@ for file in /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/subuid /etc/sub
     esac
   done
 done
-id -u ferritin >/dev/null 2>&1 ||
-  useradd --system --home-dir /var/lib/ferritin --shell /usr/sbin/nologin ferritin
+id -u hemlin >/dev/null 2>&1 ||
+  useradd --system --home-dir /var/lib/hemlin --shell /usr/sbin/nologin hemlin
 # losetup needs the loop control node and free loop devices. Fedora's udev
 # ships /dev/loopN; a bare lima /dev can lack them, and the control node is
 # root:disk — so join the disk group and materialise the nodes once.
-id -nG ferritin | grep -qw disk || usermod -aG disk ferritin
+id -nG hemlin | grep -qw disk || usermod -aG disk hemlin
 for i in 0 1 2 3 4 5 6 7; do
   [ -e "/dev/loop$i" ] || mknod "/dev/loop$i" b 7 "$i"
   chgrp disk "/dev/loop$i"; chmod 0660 "/dev/loop$i"
@@ -74,8 +74,8 @@ if [ -n "${sub_max:-}" ]; then
   done
 fi
 tar --no-same-owner -xf - -C "$stage"
-install -D -m 755 "$stage/bin/ferritin-nasd" /opt/ferritin/bin/hemlin-nasd
-install -D -m 644 "$stage/web/index.html" /opt/ferritin/web/index.html
+install -D -m 755 "$stage/bin/hemlin-nasd" /opt/hemlin/bin/hemlin-nasd
+install -D -m 644 "$stage/web/index.html" /opt/hemlin/web/index.html
 install -m 644 "$stage/vm/hemlin-nasd.service" "/etc/systemd/system/$unit"
 
 # Keep the deployment archive unchanged. Only the daemon sees these PATH
@@ -92,7 +92,7 @@ case "${0##*/}:$#:${1-}" in
   smbcontrol:2:smbd) [[ $2 == reload-config ]] || exit 1; request=smb ;;
   *) exit 1 ;;
 esac
-result=$(/usr/bin/curl -q --http1.1 --noproxy '*' --unix-socket /run/ferritin-helper.sock \
+result=$(/usr/bin/curl -q --http1.1 --noproxy '*' --unix-socket /run/hemlin-helper.sock \
   --max-time 65 -fsS "http://localhost/$request")
 [[ $result =~ ^[0-9]{1,3}$ ]] || exit 1
 if [[ $result != 0 ]]; then echo "helper $request failed ($result), see guest journal" >&2; fi
@@ -110,7 +110,7 @@ exec </dev/null
 perform() {
   if [[ $request =~ ^GET\ /(useradd|userdel)/([a-z_][a-zA-Z0-9_-]{0,31})\ HTTP/1\.1$'\r'$ ]]; then
     local op=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} record uid
-    record=/var/lib/ferritin-accounts/$name
+    record=/var/lib/hemlin-accounts/$name
     flock -x 9 || return 1
     if [[ $op == useradd ]]; then
       [[ ! -e /home/$name && ! -L /home/$name ]] || return 1
@@ -130,7 +130,7 @@ perform() {
     fi
   else
     [[ -f /etc/systemd/system/hemlin-nasd.service.d/share-publish.conf ||
-       -f /etc/systemd/system/ferritin.service.d/share-publish.conf ]] || return 1
+       -f /etc/systemd/system/hemlin.service.d/share-publish.conf ]] || return 1
     case "$request" in
       'GET /nfs HTTP/1.1'$'\r') /usr/sbin/exportfs -r ;;
       'GET /smb HTTP/1.1'$'\r') /usr/bin/smbcontrol smbd reload-config ;;
@@ -139,31 +139,31 @@ perform() {
   fi
 }
 status=0
-perform 9>/var/lib/ferritin-accounts/.lock >&2 || status=$?
+perform 9>/var/lib/hemlin-accounts/.lock >&2 || status=$?
 printf 'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "${#status}" "$status"
 HELPER
-install -d -m 0700 /var/lib/ferritin-accounts
+install -d -m 0700 /var/lib/hemlin-accounts
 for client in useradd userdel exportfs smbcontrol; do
-  install -D -m 0755 "$stage/client" "/opt/ferritin/helpers/$client"
+  install -D -m 0755 "$stage/client" "/opt/hemlin/helpers/$client"
 done
-install -m 0755 "$stage/helper" /opt/ferritin/bin/helper
-cat > /etc/systemd/system/ferritin-helper.socket <<'SOCKET'
+install -m 0755 "$stage/helper" /opt/hemlin/bin/helper
+cat > /etc/systemd/system/hemlin-helper.socket <<'SOCKET'
 [Socket]
-ListenStream=/run/ferritin-helper.sock
-SocketGroup=ferritin
+ListenStream=/run/hemlin-helper.sock
+SocketGroup=hemlin
 SocketMode=0660
 Accept=yes
 SOCKET
-cat > /etc/systemd/system/ferritin-helper@.service <<'SERVICE'
+cat > /etc/systemd/system/hemlin-helper@.service <<'SERVICE'
 [Service]
-ExecStart=/opt/ferritin/bin/helper
+ExecStart=/opt/hemlin/bin/helper
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=60
 SERVICE
-restorecon -RF /opt/ferritin "/etc/systemd/system/$unit" /etc/systemd/system/ferritin-helper.socket /etc/systemd/system/ferritin-helper@.service
-systemd-analyze verify "/etc/systemd/system/$unit" /etc/systemd/system/ferritin-helper.socket
+restorecon -RF /opt/hemlin "/etc/systemd/system/$unit" /etc/systemd/system/hemlin-helper.socket /etc/systemd/system/hemlin-helper@.service
+systemd-analyze verify "/etc/systemd/system/$unit" /etc/systemd/system/hemlin-helper.socket
 systemctl daemon-reload
 systemctl enable "$unit"
 systemctl restart "$unit"

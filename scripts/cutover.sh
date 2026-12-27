@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Gate 4 — the Fedora-free cutover: the ferritin-os runtime guest becomes
+# Gate 4 — the Fedora-free cutover: the hemlin-os runtime guest becomes
 # the reference guest. The legacy Fedora guest keeps serving (and its disk
-# stays) until the replacement passes every check; rollback is the ferritin
+# stays) until the replacement passes every check; rollback is the hemlin
 # docker context + the lima home.
 #
 # The checklist (docs/native-vm.md "Cutover gates"):
@@ -27,7 +27,7 @@
 #   G  rollback                   the old guest + disk stay.
 #
 # Verbs:
-#   start    seed + start the reference instance (~/.ferritin-vm/native)
+#   start    seed + start the reference instance (~/.hemlin-vm/native)
 #   gates    the four profile checks (A1-A4), recorded pass/fail
 #   backup   legacy inventory -> $BACKUP tree + MANIFEST (verb B)
 #   replay   restore the backup on the native instance, then restart it
@@ -37,33 +37,25 @@
 #   status   both guests + endpoints + backup summary
 #
 # HEMVM_CUTOVER_INSTANCE and HEMVM_CUTOVER_BACKUP override the instance
-# and backup paths (HEMLIN_/FERRITIN_ legacy keys still read). Existing
-# default paths remain in use.
+# and backup paths; HEMLIN_CUTOVER_* is the single compatibility alias.
+# Existing default paths remain in use.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
 source scripts/lib-env.sh
 
-native_default=$HOME/.hemlin-vm/native
-backup_default=$HOME/.hemlin-vm/backup-20261227
-if [[ -e $HOME/.ferritin-vm/native || -L $HOME/.ferritin-vm/native ]]; then
-  native_default=$HOME/.ferritin-vm/native
-fi
-if [[ -e $HOME/.ferritin-vm/backup-20261227 || -L $HOME/.ferritin-vm/backup-20261227 ]]; then
-  backup_default=$HOME/.ferritin-vm/backup-20261227
-fi
-NATIVE=$(hemlin_env CUTOVER_INSTANCE "$native_default")
-BACKUP=$(hemlin_env CUTOVER_BACKUP "$backup_default")
-LEGACY_HOME=$HOME/.ferritin-lima-v2
-LEGACY=$LEGACY_HOME/ferritin
-LSOCK=$LEGACY/sock/docker.sock
-LKUBE=$LEGACY/kubeconfig
+NATIVE=$(hemvm_env CUTOVER_INSTANCE "$HOME/.hemlin-vm/native")
+BACKUP=$(hemvm_env CUTOVER_BACKUP "$HOME/.hemlin-vm/backup-20261227")
+REFERENCE_HOME=$HOME/.hemlin-lima-hemlin
+REFERENCE=$REFERENCE_HOME/hemlin
+LSOCK=$REFERENCE/sock/docker.sock
+LKUBE=$REFERENCE/kubeconfig
 NSOCK=$NATIVE/docker.sock
 NKUBE=$NATIVE/kubeconfig
 SUPERVISOR_LOG=$NATIVE/supervisor.log
 SUPERVISOR_PID=$NATIVE/supervisor.pid
 ROOTFS=bin/runtime/rootfs.ext2
-DEBUGFS=$(hemlin_env DEBUGFS)
+DEBUGFS=$(hemvm_env DEBUGFS)
 if [[ -z $DEBUGFS ]]; then
   DEBUGFS=$(command -v debugfs || echo /opt/homebrew/opt/e2fsprogs/sbin/debugfs)
 fi
@@ -71,7 +63,7 @@ fi
 fail() { echo "cutover: $*" >&2; exit 1; }
 # limactl shell quotes each argument as one remote word — hand the guest a
 # real shell so pipes, quotes and redirects in the script survive.
-legacy() { LIMA_HOME=$LEGACY_HOME limactl shell --workdir=/ ferritin sh -ec "${1:?}"; }
+reference() { LIMA_HOME=$REFERENCE_HOME limactl shell --workdir=/ hemlin sh -ec "${1:?}"; }
 ldocker() { docker --host "unix://$LSOCK" "$@"; }
 lkubectl() { kubectl --kubeconfig "$LKUBE" "$@"; }
 ndocker() { docker --host "unix://$NSOCK" "$@"; }
@@ -81,7 +73,7 @@ nkubectl() { kubectl --kubeconfig "$NKUBE" "$@"; }
 native_ip() {
   local ip=""
   if [[ -f $SUPERVISOR_LOG ]]; then
-    ip=$(grep 'FERRITIN_HOST_READY ' "$SUPERVISOR_LOG" 2>/dev/null |
+    ip=$(grep 'HEMLIN_HOST_READY ' "$SUPERVISOR_LOG" 2>/dev/null |
       tail -1 | awk '{print $2}') || true
   fi
   if [[ -z $ip ]]; then
@@ -92,14 +84,14 @@ native_ip() {
   echo "$ip"
 }
 nssh() {
-  ssh -F /dev/null -i "$NATIVE/client" -o HostKeyAlias=ferritin-native \
+  ssh -F /dev/null -i "$NATIVE/client" -o HostKeyAlias=hemlin-native \
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$NATIVE/hosts" \
     -o ConnectTimeout=5 -o BatchMode=yes "probe@$(native_ip)" "$@"
 }
 pid_alive() { [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null; }
 portal_up() {
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/health 2>/dev/null |
-    grep -E '"name":"(hemlin|ferritin)"' >/dev/null
+    grep -E '"name":"hemlin"' >/dev/null
 }
 require_native() {
   portal_up || fail "the reference instance is not serving — run 'cutover.sh start'"
@@ -118,14 +110,14 @@ wait_ready() {
   local offset=$1 i stable=0 attempt=0
   for i in $(seq 1 240); do
     tail -c +"$((offset + 1))" "$SUPERVISOR_LOG" 2>/dev/null |
-      grep -q 'FERRITIN_HOST_READY ' && break
+      grep -q 'HEMLIN_HOST_READY ' && break
     sleep 1
   done
   tail -c +"$((offset + 1))" "$SUPERVISOR_LOG" 2>/dev/null |
-    grep -q 'FERRITIN_HOST_READY ' || fail "guest never reported ready"
+    grep -q 'HEMLIN_HOST_READY ' || fail "guest never reported ready"
   curl -q --noproxy '*' -fsS --max-time 4 --retry 30 --retry-delay 2 \
     --retry-all-errors http://127.0.0.1:28199/api/health 2>/dev/null |
-    grep -E '"name":"(hemlin|ferritin)"' >/dev/null
+    grep -E '"name":"hemlin"' >/dev/null
   local ok=
   for i in $(seq 1 90); do
     [[ -S $NSOCK ]] || { sleep 1; continue; }
@@ -146,7 +138,7 @@ wait_ready() {
     sleep 2
   done
   (( stable >= 3 )) || fail "Kubernetes API never became stable"
-  nkubectl wait --for=condition=Ready node/ferritin --timeout=90s >/dev/null
+  nkubectl wait --for=condition=Ready node/hemlin --timeout=90s >/dev/null
 }
 
 cmd_start() {
@@ -225,7 +217,7 @@ cmd_gates() {
     fail "AMD64 probe could not run ($amd64)"
   fi
   local legacy_binfmt
-  legacy_binfmt=$(legacy 'ls /proc/sys/fs/binfmt_misc/ 2>/dev/null | grep -c qemu' || true)
+  legacy_binfmt=$(reference 'ls /proc/sys/fs/binfmt_misc/ 2>/dev/null | grep -c qemu' || true)
   echo "A1 legacy contrast: $legacy_binfmt qemu binfmt handlers on the Fedora guest"
 
   echo "-- A2 mounts"
@@ -276,7 +268,7 @@ cmd_gates() {
     awk '$2 ~ /:(0801|01BB|008B)$/ && $4 == "0A" {count++} END {print count+0}')
   echo "A4 runtime: $listeners share listeners in the guest"
   local legacy_share
-  legacy_share=$(legacy 'ss -tln 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
+  legacy_share=$(reference 'ss -tln 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
   echo "A4 legacy contrast: $legacy_share share listeners on the Fedora guest"
   if (( listeners == 0 )); then
     echo "A4 verdict: ABSENT — no native NFS/Samba listeners"
@@ -288,7 +280,7 @@ cmd_gates() {
 
 # Verb B — inventory + backup of the legacy state.
 cmd_backup() {
-  legacy 'docker info --format "{{.Name}}"' >/dev/null || fail "legacy Docker is down"
+  reference 'docker info --format "{{.Name}}"' >/dev/null || fail "legacy Docker is down"
   echo "== Backup of the legacy guest state -> $BACKUP =="
 
   # Quiesce: only k3s-served containers may run, and no share client may
@@ -297,7 +289,7 @@ cmd_backup() {
   local writers
   writers=$(ldocker ps --format '{{.Names}}' | awk '!/^k8s_/ {count++} END {print count+0}')
   local sessions
-  sessions=$(legacy 'ss -Htn state established' |
+  sessions=$(reference 'ss -Htn state established' |
     awk '/:(2049|445|139)([[:space:]]|$)/ {count++} END {print count+0}')
   echo "B quiesce: $writers non-k3s containers running, $sessions share sessions"
   (( writers == 0 && sessions == 0 )) || fail "quiesce legacy containers and share clients before taking the backup"
@@ -337,9 +329,9 @@ cmd_backup() {
   lkubectl get crd -o json >"$BACKUP/cluster/crds.json"
 
   echo "B NAS state"
-  # The export fragments are 0600 ferritin-owned; the socket helper's
+  # The export fragments are 0600 hemlin-owned; the socket helper's
   # reloads keep them that way, so read them through sudo.
-  legacy 'sudo -n tar cf - -C /var/lib/ferritin state.json disks exports' >"$BACKUP/nas/nas.tar"
+  reference 'sudo -n tar cf - -C /var/lib/hemlin state.json disks exports' >"$BACKUP/nas/nas.tar"
 
   ( cd "$BACKUP" && find volumes images cluster nas -type f -print0 | sort -z |
     xargs -0 shasum -a 256 ) >"$BACKUP/MANIFEST.pending"
@@ -378,7 +370,7 @@ cmd_replay() {
   echo "C NAS state"
   # The backup stores one archive of state.json + disks + exports; feed it
   # straight into the guest's state directory through a root container.
-  ndocker run --rm -i -v /var/lib/ferritin:/state busybox:1.37.0-musl \
+  ndocker run --rm -i -v /var/lib/hemlin:/state busybox:1.37.0-musl \
     sh -ec 'rm -f /state/nas.tar && tar xf - -C /state && chown -R 65534:65534 /state' \
     <"$BACKUP/nas/nas.tar"
 
@@ -408,7 +400,7 @@ cmd_verify() {
   echo "D   workload container: $arch"
 
   echo "D kubernetes + ServiceLB"
-  nkubectl wait --for=condition=Ready node/ferritin --timeout=60s
+  nkubectl wait --for=condition=Ready node/hemlin --timeout=60s
   nkubectl -n default rollout status deployment/nginx --timeout=120s
   local page
   page=$(curl -q --noproxy '*' --retry 15 --retry-delay 2 --retry-all-errors \
@@ -418,9 +410,9 @@ cmd_verify() {
 
   echo "D portal + NAS state"
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/health |
-    grep -E '"name":"(hemlin|ferritin)"' >/dev/null
+    grep -E '"name":"hemlin"' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/ |
-    grep -E '<title>(Hemlin|Ferritin) — Blood NAS</title>' >/dev/null
+    grep -E '<title>Hemlin — Blood NAS</title>' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users | grep -F '"name":"admin"' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/shares | grep -F '"name":"data"' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/shares | grep -F '"name":"team"' >/dev/null
@@ -431,13 +423,13 @@ cmd_verify() {
 
   echo "E checksums"
   local l n
-  l=$(legacy 'sha256sum /var/lib/ferritin/disks/data0.img' | cut -d' ' -f1)
-  n=$(nssh 'sha256sum /var/lib/ferritin/disks/data0.img' | cut -d' ' -f1)
-  [[ $l == "$n" && -n $l ]] || fail "data0.img differs (legacy $l, native $n)"
+  l=$(reference 'sha256sum /var/lib/hemlin/disks/data0.img' | cut -d' ' -f1)
+  n=$(nssh 'sha256sum /var/lib/hemlin/disks/data0.img' | cut -d' ' -f1)
+  [[ $l == "$n" && -n $l ]] || fail "data0.img differs (reference $l, native $n)"
   echo "E   data0.img $l"
-  l=$(legacy 'sha256sum /var/lib/ferritin/state.json' | cut -d' ' -f1)
-  n=$(nssh 'sha256sum /var/lib/ferritin/state.json' | cut -d' ' -f1)
-  [[ $l == "$n" && -n $l ]] || fail "state.json differs (legacy $l, native $n)"
+  l=$(reference 'sha256sum /var/lib/hemlin/state.json' | cut -d' ' -f1)
+  n=$(nssh 'sha256sum /var/lib/hemlin/state.json' | cut -d' ' -f1)
+  [[ $l == "$n" && -n $l ]] || fail "state.json differs (reference $l, native $n)"
   echo "E   state.json $l"
   local v a b bad=0
   while read -r v; do
@@ -477,11 +469,11 @@ cmd_switch() {
   local ok
   ok=$(curl -q --noproxy '*' -fsS --max-time 3 --unix-socket "$NSOCK" http://localhost/_ping) || true
   [[ $ok == OK ]] || fail "Docker socket not answering"
-  ndocker info --format 'engine={{.Name}}' | grep -xEq 'engine=(hemlin|ferritin)' ||
+  ndocker info --format 'engine={{.Name}}' | grep -xEq 'engine=hemlin' ||
     fail "wrong engine behind the new context"
   local names context endpoint host
   endpoint="unix://$NSOCK"
-  context=$(hemlin_native_context "$endpoint")
+  context=$(hemvm_native_context "$endpoint")
   names=$(docker context ls --format '{{.Name}}')
   if ! grep -Fxq "$context" <<<"$names"; then
     docker context create "$context" --docker "host=$endpoint" >/dev/null
@@ -495,7 +487,7 @@ Portal        http://127.0.0.1:28199        (reference; legacy 18199 stays for r
 Docker        context $context -> $endpoint
 Kubernetes    KUBECONFIG=$NKUBE            (https://127.0.0.1:26443)
 ServiceLB     http://127.0.0.1:28081/  http://127.0.0.1:28082/
-Rollback      context ferritin -> unix://$LSOCK  (guest $LEGACY stays defined)
+Rollback      context hemlin -> unix://$LSOCK  (guest $REFERENCE stays defined)
 Tunnels       the supervisor's SSH forwards are the native tunnels;
               bash scripts/k3s.sh connect re-establishes the legacy ones
 EOF
@@ -504,7 +496,7 @@ EOF
 cmd_status() {
   echo "== Hemlin fleet =="
   local name status
-  name=$(LIMA_HOME=$LEGACY_HOME limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | head -1) || true
+  name=$(LIMA_HOME=$REFERENCE_HOME limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | head -1) || true
   echo "legacy guest : ${name:-not listed}"
   local lp
   lp=$(curl -q --noproxy '*' -fsS --max-time 3 http://127.0.0.1:18199/api/health 2>/dev/null | head -c 60) || true

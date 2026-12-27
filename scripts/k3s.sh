@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
-instance=$(ferritin_instance)
-ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
-export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
+instance=$(hemvm_instance)
+hemvm_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(hemvm_home "$instance")}"
 vm=$LIMA_HOME/$instance
 export KUBECONFIG="$vm/kubeconfig"
 umask 077
@@ -56,7 +56,7 @@ case "${1:-}" in
         trap "rm -rf -- \"$work\"" EXIT
         cd "$work"
         tar -xf - --strip-components=1
-        sed -i "s/--node-name=ferritin/--node-name=$HEMVM_NODE_NAME/" hemlin-k3s.service
+        sed -i "s/--node-name=hemlin/--node-name=$HEMVM_NODE_NAME/" hemlin-k3s.service
         bash k3s-install.sh
       '
     connect

@@ -5,7 +5,7 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
   limactl() (
     set -euo pipefail
     if [[ $1 == list ]]; then echo Running; exit; fi
-    [[ $1 == shell && $2 == --workdir=/ && $3 == ferritin ]]
+    [[ $1 == shell && $2 == --workdir=/ && $3 == hemlin ]]
     shift 3
     case "$1" in
       env)
@@ -19,9 +19,9 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
           # Stop before the separate mount namespace and Unix RPC probe.
           code=$(sed '/^mount -t tmpfs/,$d')
           if [[ $scenario == truncated-rpc ]]; then
-            code+=$'\necho FERRITIN_GUESTAGENT_FRAME 000000000d0a0b'
+            code+=$'\necho HEMLIN_GUESTAGENT_FRAME 000000000d0a0b'
           elif [[ $scenario != missing-rpc ]]; then
-            code+=$'\necho FERRITIN_GUESTAGENT_FRAME 000000000d0a0b12093132372e302e302e31'
+            code+=$'\necho HEMLIN_GUESTAGENT_FRAME 000000000d0a0b12093132372e302e302e31'
           fi
         else
           export "$4"
@@ -30,7 +30,7 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
       *) exit 99 ;;
     esac
     code=${code//source \/etc\/os-release/ID=fedora VERSION_ID=45 PRETTY_NAME=Fedora}
-    code=${code//\/run\/ferritin-agent.lock/$HOME\/agent.lock}
+    code=${code//\/run\/hemlin-agent.lock/$HOME\/agent.lock}
     code=${code//\/usr\/local\/bin\/lima-guestagent/$HOME\/agent}
     bash -c "$code" mock "$@"
   )
@@ -90,45 +90,45 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
         n=$((n + 1))
         echo "$n" > "$HOME/x86count"
         if [[ $scenario == legacy ]]; then
-          echo "Ferritin OS $xpin x86_64 UEFI64 pid1=init"
+          echo "Hemlin OS $xpin x86_64 UEFI64 pid1=init"
         else
           echo "Hemlin OS $xpin x86_64 UEFI64 pid1=init"
         fi
-        echo 'vda serial=ferritin-efi sectors=32768 ro=1'
-        echo 'vdb serial=ferritin-data-a sectors=65536 ro=0'
-        if [[ $* != *ferritin-data-b* ]]; then
+        echo 'vda serial=hemlin-efi sectors=32768 ro=1'
+        echo 'vdb serial=hemlin-data-a sectors=65536 ro=0'
+        if [[ $* != *hemlin-data-b* ]]; then
           [[ $scenario != early ]] || return 0
           return 124
         fi
-        if [[ $scenario != bad-iso || $* != *ferritin-x86_64.img* ]]; then
-          echo 'vdc serial=ferritin-data-b sectors=98304 ro=0'
+        if [[ $scenario != bad-iso || $* != *hemlin-x86_64.img* ]]; then
+          echo 'vdc serial=hemlin-data-b sectors=98304 ro=0'
         fi
-        echo FERRITIN_X86_64_UEFI_OK
+        echo HEMLIN_X86_64_UEFI_OK
         case $n in
           1)
-            echo 'vdb1 serial=ferritin-data-a sectors=63488 fs=ext2 token=written'
-            echo 'vdc1 serial=ferritin-data-b sectors=96256 fs=ext2 token=written'
-            echo FERRITIN_X86_64_FS_OK ;;
+            echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext2 token=written'
+            echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext2 token=written'
+            echo HEMLIN_X86_64_FS_OK ;;
           3|4)
-            echo 'vdb1 serial=ferritin-data-a sectors=63488 fs=ext2 token=verified'
-            echo 'vdc1 serial=ferritin-data-b sectors=96256 fs=ext2 token=verified'
-            echo FERRITIN_X86_64_PERSIST_OK ;;
+            echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext2 token=verified'
+            echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext2 token=verified'
+            echo HEMLIN_X86_64_PERSIST_OK ;;
         esac ;;
       *qemu-system-aarch64*)
         echo "Linux version $apin (mock)"
         echo '[ 0.1] Run /sbin/init as init process'
-        if [[ $* == *ferritin_qualify* ]]; then
+        if [[ $* == *hemlin_qualify* ]]; then
           echo 'UEFI firmware'
-          echo 'FERRITIN_HOSTKEY ssh-ed25519 AAAA'
-          echo FERRITIN_EFI_SSH_OK
-          [[ $scenario != missing-blood ]] || { echo FERRITIN_BOOT_OK; return; }
+          echo 'HEMLIN_HOSTKEY ssh-ed25519 AAAA'
+          echo HEMLIN_EFI_SSH_OK
+          [[ $scenario != missing-blood ]] || { echo HEMLIN_BOOT_OK; return; }
         fi
-        echo FERRITIN_BLOOD_OK
-        [[ $scenario != partial ]] || { echo FERRITIN_BOOT_OK_EXTRA; return; }
-        printf 'FERRITIN_BOOT_OK\r\n' ;;
+        echo HEMLIN_BLOOD_OK
+        [[ $scenario != partial ]] || { echo HEMLIN_BOOT_OK_EXTRA; return; }
+        printf 'HEMLIN_BOOT_OK\r\n' ;;
       *ssh*)
         local host=hemlin
-        [[ $scenario != legacy ]] || host=ferritin
+        [[ $scenario != legacy ]] || host=hemlin
         printf 'probe\n%s\nLinux %s aarch64 GNU/Linux\n' "$host" "$apin" ;;
       *) return 99 ;;
     esac
@@ -142,21 +142,21 @@ bash scripts/build-cli.sh
 HOME=$(mktemp -d)
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
-export BASH_ENV="$PWD/tests/lima-offline.sh" IMAGES="$HOME/images" FERRITIN_CI_STRICT=1
-export FERRITIN_GUESTAGENT="$HOME/archive.gz"
+export BASH_ENV="$PWD/tests/lima-offline.sh" IMAGES="$HOME/images" HEMVM_CI_STRICT=1
+export HEMVM_GUESTAGENT="$HOME/archive.gz"
 export mock_digest=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
 kernel_pin() { sed -n 's/^BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="\([0-9.]*\)"$/\1/p' "$1"; }
-export apin=$(kernel_pin os/configs/ferritin_virt_defconfig)
-export xpin=$(kernel_pin os/x86_64/configs/ferritin_x86_64_defconfig)
-out=$HOME/ferritin-x86_64/out/images
-mkdir -p "$HOME/.ferritin-lima-v2/ferritin" "$IMAGES" "$out"
-ln -s "$PWD/vm/lima.yaml" "$HOME/.ferritin-lima-v2/ferritin/lima.yaml"
+export apin=$(kernel_pin os/configs/hemlin_virt_defconfig)
+export xpin=$(kernel_pin os/x86_64/configs/hemlin_x86_64_defconfig)
+out=$HOME/hemlin-x86_64/out/images
+mkdir -p "$HOME/.hemlin-lima-hemlin/hemlin" "$IMAGES" "$out"
+ln -s "$PWD/vm/lima.yaml" "$HOME/.hemlin-lima-hemlin/hemlin/lima.yaml"
 for name in Image rootfs.ext2 QEMU_EFI.fd QEMU_VARS.fd; do echo mock > "$IMAGES/$name"; done
 echo mock > "$out/bzImage"
-echo mock > "$out/ferritin-x86_64.img"
+echo mock > "$out/hemlin-x86_64.img"
 echo mock > "$HOME/agent"
 chmod +x "$HOME/agent"
-gzip -c "$HOME/agent" > "$FERRITIN_GUESTAGENT"
+gzip -c "$HOME/agent" > "$HEMVM_GUESTAGENT"
 run_case() {
   local rc=0
   rm -f "$HOME/locked" "$HOME/x86count"
@@ -168,30 +168,30 @@ run_case() {
   fi
   echo "PASS $2 $1"
 }
-run_case good tests/ferritin-in-ferritin.sh 0
-run_case legacy tests/ferritin-in-ferritin.sh 0
+run_case good tests/hemlin-in-hemlin.sh 0
+run_case legacy tests/hemlin-in-hemlin.sh 0
 # The default deployment splits the daemon image and EDK II firmware.
 # Exercise the actual tar stream without relying on the checkout's bin/.
 (
   unset IMAGES
   mkdir -p "$HOME/checkout"/{bin/os,bin/os-daemon,scripts,tests,vm,os/configs}
-  cp scripts/ferritin-in-ferritin.sh "$HOME/checkout/scripts/"
-  cp tests/ferritin-in-ferritin.sh "$HOME/checkout/tests/"
+  cp scripts/hemlin-in-hemlin.sh "$HOME/checkout/scripts/"
+  cp tests/hemlin-in-hemlin.sh "$HOME/checkout/tests/"
   cp vm/lima.yaml "$HOME/checkout/vm/"
-  cp os/configs/ferritin_virt_defconfig "$HOME/checkout/os/configs/"
+  cp os/configs/hemlin_virt_defconfig "$HOME/checkout/os/configs/"
   cd "$HOME/checkout"
   for name in Image rootfs.ext2; do echo "$name" > "bin/os-daemon/$name"; done
   for name in QEMU_EFI.fd QEMU_VARS.fd; do echo "$name" > "bin/os/$name"; done
-  run_case good tests/ferritin-in-ferritin.sh 0
+  run_case good tests/hemlin-in-hemlin.sh 0
 )
-run_case missing-blood tests/ferritin-in-ferritin.sh 1
-run_case partial tests/ferritin-in-ferritin.sh 1
+run_case missing-blood tests/hemlin-in-hemlin.sh 1
+run_case partial tests/hemlin-in-hemlin.sh 1
 run_case good tests/x86_64.sh 0
 run_case legacy tests/x86_64.sh 0
 run_case early tests/x86_64.sh 1
 run_case bad-iso tests/x86_64.sh 1
 run_case good tests/guestagent-vz.sh 0
-grep -q '^FERRITIN_GUESTAGENT_VSOCK_CONNECTED ' "$HOME/result"
+grep -q '^HEMLIN_GUESTAGENT_VSOCK_CONNECTED ' "$HOME/result"
 run_case wrong-owner tests/guestagent-vz.sh 1
 run_case wrong-peer tests/guestagent-vz.sh 1
 run_case missing-rpc tests/guestagent-vz.sh 1

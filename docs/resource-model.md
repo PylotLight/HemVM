@@ -1,7 +1,7 @@
 # Resource model — sharing the Mac with the VM layer
 
 Colima was static: a fixed 8 CPU / 14 GiB / 50 GiB reservation for as long
-as the profile ran. The question (2026-12-27): can ferritin share resources
+as the profile ran. The question (2026-12-27): can HemVM share resources
 with the Mac *as needed*, and can a Colima-sized shape be replicated on
 demand? Answer per layer — most of it is already true; the one static knob
 has plumbing that is attached but undriven.
@@ -13,7 +13,7 @@ has plumbing that is attached but undriven.
 | CPU | `cpus:` is a **cap, not a reservation** — VZ time-slices vCPUs onto pCPUs; an idle guest costs ~0 | **Yes, already** |
 | Disk | Sparse image that grows with data — the 32 GiB is virtual; actual usage is what was written (Colima's 50 GiB worked the same way) | **Yes, already** |
 | Memory | `memory:` is fixed at boot — **the one static knob** (see below) | Plumbing exists, undriven |
-| Per-job | Disposable-instance pattern (`scripts/workspace.sh`, share tests, `ferritin-prov`): small VM per workload, torn down after | **Yes, already** |
+| Per-job | Disposable-instance pattern (`scripts/workspace.sh`, share tests, `hemlin-prov`): small VM per workload, torn down after | **Yes, already** |
 
 ### Memory: attached, idle, and the upgrade path
 
@@ -42,19 +42,19 @@ missing is a *deliberate* give-back.
   volumes persist across stop; `docker context use colima` to switch back).
 - Any other shape: `colima start --cpu N --memory M --disk D`, profiles,
   or a custom template.
-- Ferritin-native (preferred long-term): re-spec the guest
+- HemVM-native (preferred long-term): re-spec the guest
   (`limactl edit` + restart for memory; disk grows), or per-instance specs
-  through the ferritin-host CLI — queue item 14 (named guests, per-instance
+  through the HemVM host CLI — queue item 14 (named guests, per-instance
   cpu/mem/disk, drift-refusal kept).
 
-## Upgrade path (P4 — native ferritin-vm)
+## Upgrade path (P4 — native HemVM)
 
 1. **Drive the balloon.** Inflate when the Mac is under pressure, deflate
    when idle → guest free pages get reclaimed. The device and guest driver
    already exist; what is missing is the control loop (host-side policy +
    guest-side free-page accounting). This is the "share with the Mac as
-   needed" knob, and it belongs to ferritin-vm, not lima.
-2. **Size at create time.** ferritin-host CLI spec → VZ configuration
+   needed" knob, and it belongs to HemVM, not lima.
+2. **Size at create time.** HemVM host CLI spec → VZ configuration
    (item 14 feeds this directly).
 3. **Verify free-page-reporting / VZ memory hints** at build time — if the
    framework exposes them, they compose with the balloon.
@@ -64,6 +64,6 @@ missing is a *deliberate* give-back.
 - Keep the 2 GiB static spec for now — right-sized (available 946 MiB,
   k3s-dominated, c6 sizing rule holds: idle sets under ~300 MiB fit
   alongside k3s) and macOS reclaims under pressure.
-- Balloon-driven memory sharing joins **P4 scope** (native ferritin-vm).
-- Item 14's ferritin-host CLI exposes per-instance cpu/mem/disk so
-  "replicate that shape" becomes a ferritin-native verb.
+- Balloon-driven memory sharing joins **P4 scope** (native HemVM).
+- Item 14's HemVM host CLI exposes per-instance cpu/mem/disk so
+  "replicate that shape" becomes a HemVM-native verb.

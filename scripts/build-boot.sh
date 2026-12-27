@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -d boot ]] || exit 0
 source scripts/lib-env.sh
-flags=$(hemlin_env BLOOD_BUILD_FLAGS '--opt z --lto full')
+flags=$(hemvm_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 [[ -f workspace.blood ]] || export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.25}"
 for input in boot/*.blood boot/package.lock; do
   if [[ ! -x bin/hemlin-boot || $input -nt bin/hemlin-boot ]]; then

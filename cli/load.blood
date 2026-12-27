@@ -169,8 +169,7 @@ priv fn discover_iso(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
 
 priv fn x86_firmware(explicit: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let envval = std.sys.Env.var("HEMVM_X86_FIRMWARE").unwrap_or(
-        std.sys.Env.var("HEMLIN_FIRMWARE").unwrap_or(
-            std.sys.Env.var("FERRITIN_FIRMWARE").unwrap_or("")))
+        std.sys.Env.var("HEMLIN_FIRMWARE").unwrap_or(""))
     pick_x86_firmware(explicit, envval,
         std.sys.Fs.exists("/opt/homebrew/share/qemu/edk2-x86_64-code.fd")?,
         std.sys.Fs.exists("/opt/homebrew/opt/qemu/share/qemu/edk2-x86_64-code.fd")?,
@@ -397,8 +396,8 @@ test "load iso discovery, firmware precedence and argument guards" {
     assert cands[0] == "bin/hemlin-os-0.2.0-x86_64-live.MANIFEST"
     assert cands[1] == "bin/MANIFEST"
     assert cands[2] == "bin/hemlin-os-0.2.0-x86_64.MANIFEST"
-    let legacy = manifest_candidates("bin/ferritin-x86_64-live.iso")?
-    assert legacy[2] == "bin/ferritin-x86_64.MANIFEST"
+    let legacy = manifest_candidates("bin/hemlin-x86_64-live.iso")?
+    assert legacy[2] == "bin/hemlin-x86_64.MANIFEST"
     assert load_media_ok("ide-cd") && load_media_ok("usb-storage") && !load_media_ok("virtio")
     assert valid_port_text("22220") && !valid_port_text("0") && !valid_port_text("65536") && !valid_port_text("22x")
     assert valid_memory_text("1024") && !valid_memory_text("8") && !valid_memory_text("1G")

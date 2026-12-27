@@ -54,6 +54,6 @@ priv fn host_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std
         host_dispatch(args)?
         0u8
     } catch {
-        std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("ferritin: $kind $path"); 1u8 },
+        std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("hemvm: $kind $path"); 1u8 },
     }
 }

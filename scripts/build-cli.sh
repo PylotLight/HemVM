@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 # hemlin-os carries boot/ only, hemvm carries cli/ + boot/.
 [[ -d cli ]] || exit 0
 source scripts/lib-env.sh
-flags=$(hemlin_env BLOOD_BUILD_FLAGS '--opt z --lto full')
+flags=$(hemvm_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 for input in cli/*.blood cli/package.lock; do
   if [[ ! -x bin/hemvm || $input -nt bin/hemvm ]]; then
     mkdir -p bin

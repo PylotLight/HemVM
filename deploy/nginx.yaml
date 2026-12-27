@@ -3,15 +3,15 @@
 # One request path, five layers:
 #   Mac (curl 127.0.0.1:18081)
 #     -> SSH tunnel from scripts/k3s.sh connect (-L 18081:GUEST_IP:8081)
-#     -> ferritin VM (lima, VZ aarch64) networking
+#     -> hemlin VM (lima, VZ aarch64) networking
 #     -> guest OS (k3s node)
 #     -> k3s ServiceLB (svclb pod; netfilter — Lima socket discovery
 #        cannot see these ports, so the explicit tunnel carries them)
 #     -> nginx pod.
 #
 # Apply:
-#   limactl copy deploy/nginx.yaml ferritin:/tmp/nginx.yaml
-#   limactl shell ferritin -- sudo k3s kubectl apply -f /tmp/nginx.yaml
+#   limactl copy deploy/nginx.yaml hemlin:/tmp/nginx.yaml
+#   limactl shell hemlin -- sudo k3s kubectl apply -f /tmp/nginx.yaml
 # Reach:
 #   bash scripts/k3s.sh connect   # ensures the 16443/18081/18082 tunnels
 #   curl http://127.0.0.1:18081   # -> nginx welcome page

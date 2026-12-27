@@ -1,4 +1,4 @@
-namespace ferritin.tests
+namespace hemlin.tests
 
 // This executable also stands in for bash, limactl and curl via private
 // symlinks. A lifecycle fixture must never invoke the host's transports.
@@ -11,10 +11,10 @@ priv fn mock(name: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio
     let state = std.sys.Env.var("MOCK_STATE") ?? ""
     if std.sys.Env.var("DISKS") is .Some {
         std.sys.Stdio.eprintln("private-host")
-        if line.ends_with("/health") { print_line(r#"{"ok":true,"name":"ferritin"}"#)?; return 0 }
+        if line.ends_with("/health") { print_line(r#"{"ok":true,"name":"hemlin"}"#)?; return 0 }
         if line.ends_with("/disks") { print_line(std.sys.Env.var("DISKS") ?? "")?; return 0 }
         if line == "list --format {{.Name}}" {
-            print_line(std.sys.Env.var("FERRITIN_INSTANCE") ?? "")?
+            print_line(std.sys.Env.var("HEMVM_INSTANCE") ?? "")?
             if state == "extra" { print_line("private-host")? }
             return 0
         }
@@ -51,15 +51,15 @@ priv fn execute(args: Vec<str>, env: Vec<str>, code: u8) -> std.sys.Output needs
 }
 
 priv fn home_for(root: str, name: str) -> str {
-    if name == "ferritin" { "$root/.ferritin-lima-v2" } else { "$root/.hemlin-lima-$name" }
+    "$root/.hemlin-lima-$name"
 }
 
 priv fn invoke(home: str, op: str, state: str, failure: str, code: u8) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let args: Vec<str> = ["bin/hemvm"]
     for arg in op.split_whitespace() { args.push(arg.clone()) }
-    let name = if op.starts_with("-p beta ") { "beta" } else if op.starts_with("-") { "alpha" } else { "ferritin" }
+    let name = if op.starts_with("-p beta ") { "beta" } else if op.starts_with("-") { "alpha" } else { "hemlin" }
     let lima = home_for(home, name)
-    let env: Vec<str> = ["HOME=$home", "PATH=$home", "LIMA_HOME=$lima", "FERRITIN_INSTANCE=$name",
+    let env: Vec<str> = ["HOME=$home", "PATH=$home", "LIMA_HOME=$lima", "HEMVM_INSTANCE=$name",
                "MOCK_STATE=$state", "MOCK_FAIL=$failure", "MOCK_STATE_ALPHA=Stopped"]
     execute(args, env, code)?
 }
@@ -82,17 +82,17 @@ priv fn doctor(home: str, name: str, state: str, disks: str, code: u8, lines: Ve
     let path = std.sys.Env.var("PATH") ?? ""
     let lima = home_for(home, name)
     let out = execute(["/bin/bash", "cli/doctor.sh"], ["PATH=$home/tools:$path", "HOME=$home",
-        "MOCK_STATE=$state", "DISKS=$disks", "FERRITIN_INSTANCE=$name", "LIMA_HOME=$lima"], code)?
+        "MOCK_STATE=$state", "DISKS=$disks", "HEMVM_INSTANCE=$name", "LIMA_HOME=$lima"], code)?
     let report = out.stdout
     expect(out.stderr.is_empty() && !report.contains("private") && !report.contains("192.0.2.1"), "Doctor leaked private details")?
     for line in lines { expect(report.lines().contains(line), "Missing $line in $report")? }
 }
 
 priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let instance = "$home/.ferritin-lima-v2/ferritin"
+    let instance = "$home/.hemlin-lima-hemlin/hemlin"
     let config = "$instance/lima.yaml"
     let root = std.path.resolve(".")?
-    let mock_path = "$root/bin/ferritin-tests"
+    let mock_path = "$root/bin/hemlin-tests"
     std.sys.Fs.create_dir("$home/tools")?
     for tool in ["limactl", "bash", "tools/limactl", "tools/curl"] {
         std.sys.Fs.symlink(mock_path, "$home/$tool")?
@@ -100,32 +100,32 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     let fresh = execute(["bin/hemvm", "status"], ["HOME=$home", "LIMA_HOME=$home/.hemlin-lima-hemlin"], 0)?
     expect(fresh.stderr.contains("HemVM instance hemlin absent"), "fresh default instance")?
     let conflict = execute(["bin/hemvm", "status"],
-        ["HOME=$home", "HEMVM_INSTANCE=hemlin", "FERRITIN_INSTANCE=ferritin"], 2)?
-    expect(conflict.stderr.contains("HEMVM_INSTANCE and FERRITIN_INSTANCE disagree"), "conflicting instance variables")?
-    let legacy_conflict = execute(["bin/hemvm", "status"],
-        ["HOME=$home", "HEMLIN_INSTANCE=hemlin", "FERRITIN_INSTANCE=ferritin"], 2)?
-    expect(legacy_conflict.stderr.contains("HEMLIN_INSTANCE and FERRITIN_INSTANCE disagree"), "legacy conflicting instance variables")?
-    std.sys.Fs.create_dir("$home/.ferritin-lima-v2")?
+        ["HOME=$home", "HEMVM_INSTANCE=hemlin", "HEMLIN_INSTANCE=alpha"], 2)?
+    expect(conflict.stderr.contains("HEMVM_INSTANCE and HEMLIN_INSTANCE disagree"), "conflicting instance variables")?
+    let alias = execute(["bin/hemvm", "status"],
+        ["HOME=$home", "HEMLIN_INSTANCE=hemlin", "LIMA_HOME=$home/.hemlin-lima-hemlin"], 0)?
+    expect(alias.stderr.contains("HemVM instance hemlin absent"), "HEMLIN_INSTANCE compatibility alias")?
+    std.sys.Fs.create_dir("$home/.hemlin-lima-hemlin")?
     let pre = "bash scripts/guest.sh check"
-    let inspect = "limactl list --format {{.Status}} ferritin"
+    let inspect = "limactl list --format {{.Status}} hemlin"
     let disconnect = "bash scripts/k3s.sh disconnect"
     let ready = "bash scripts/guest.sh ready"
     let connect = "bash scripts/docker.sh connect"
     let deploy = "bash scripts/build-in-guest.sh\nbash scripts/guest.sh deploy\nbash scripts/guest.sh smoke"
     let start = "limactl start -y --timeout=10m"
     let broken = "Cannot manage HemVM in state 'Broken'"
-    check(home, "start", "", [pre.clone(), "$start --name=ferritin vm/lima.yaml", ready.clone(), connect.clone(), deploy.clone()], "", 0)?
-    for op in ["status", "stop", "delete ferritin"] { check(home, op, "", ["HemVM instance ferritin absent"], "", 0)? }
+    check(home, "start", "", [pre.clone(), "$start --name=hemlin vm/lima.yaml", ready.clone(), connect.clone(), deploy.clone()], "", 0)?
+    for op in ["status", "stop", "delete hemlin"] { check(home, op, "", ["HemVM instance hemlin absent"], "", 0)? }
     std.sys.Fs.create_dir(instance)?
     check(home, "start", "", [pre.clone(), "Incomplete HemVM instance: missing lima.yaml. Inspect the instance directory."], "", 1)?
     std.sys.Fs.copy_file("vm/lima.yaml", config)?
-    check(home, "status", "Running", ["limactl list ferritin"], "", 0)?
+    check(home, "status", "Running", ["limactl list hemlin"], "", 0)?
     for op in ["shell", "ssh"] {
-        expect(wrapper(home, op, "Running", 0)? == "$inspect\nlimactl shell --workdir=/ ferritin", op)?
+        expect(wrapper(home, op, "Running", 0)? == "$inspect\nlimactl shell --workdir=/ hemlin", op)?
         expect(!wrapper(home, op, "Stopped", 1)?.contains("limactl shell"), op)?
     }
     if std.sys.Fs.exists("/usr/bin/shlock")? {
-        let lock = "$home/.ferritin-vm.lock"
+        let lock = "$home/.hemlin-vm.lock"
         let pid = std.sys.Process.pid()
         execute(["/usr/bin/shlock", "-p", "$pid", "-f", lock.clone()], [], 0)?
         expect(wrapper(home, "stop", "Running", 1)?.contains("Another HemVM"), "live lock")?
@@ -133,15 +133,15 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
         wrapper(home, "stop", "Broken", 1)?
         expect(!std.sys.Fs.exists(lock)?, "lock leaked")?
     }
-    check(home, "stop", "Running", [inspect.clone(), disconnect.clone(), "limactl stop ferritin"], "", 0)?
+    check(home, "stop", "Running", [inspect.clone(), disconnect.clone(), "limactl stop hemlin"], "", 0)?
     check(home, "stop", "Stopped", [inspect.clone(), disconnect.clone()], "", 0)?
     check(home, "stop", "Running", [inspect.clone(), disconnect.clone()], "disconnect", 1)?
-    check(home, "delete ferritin", "Running", [inspect.clone(), "Stop HemVM before deleting its virtual disk"], "", 1)?
-    check(home, "delete ferritin", "Stopped", [inspect.clone(), disconnect.clone(), "limactl delete -y ferritin"], "", 0)?
-    for op in ["stop", "delete ferritin"] { check(home, op, "Broken", [inspect.clone(), broken.clone()], "", 1)? }
-    for op in ["delete", "delete ferritin --force", "-p Alpha status", "--bogus status", "-p",
+    check(home, "delete hemlin", "Running", [inspect.clone(), "Stop HemVM before deleting its virtual disk"], "", 1)?
+    check(home, "delete hemlin", "Stopped", [inspect.clone(), disconnect.clone(), "limactl delete -y hemlin"], "", 0)?
+    for op in ["stop", "delete hemlin"] { check(home, op, "Broken", [inspect.clone(), broken.clone()], "", 1)? }
+    for op in ["delete", "delete hemlin --force", "-p Alpha status", "--bogus status", "-p",
                "clone", "clone a", "clone a b c"] {
-        expect(invoke(home, op, "", "", 2)?.stderr.starts_with("usage:"), op)?
+        expect(invoke(home, op, "", "", 2)?.stderr.contains("Usage:"), op)?
     }
     check(home, "delete colima", "", ["HemVM instance colima absent"], "", 0)?
     check(home, "doctor", "Running", ["bash cli/doctor.sh"], "", 0)?
@@ -149,14 +149,14 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     let disks = r#"{"disks":[{"name":"private","mounted":true}],"candidates":[{"reason":"system_root"},{"reason":"192.0.2.1"}],"candidates_error":null}"#
     let good: Vec<str> = ["Daemon healthy", "Loop nodes present", "system_root: 1", "unknown: 1",
                 "k3s unavailable (optional)", "exportfs unavailable (optional)"]
-    doctor(home, "ferritin", "Stopped", disks, 1, ["Guest not running or unavailable"])?
-    doctor(home, "ferritin", "extra", disks, 1, ["Unexpected instance inventory in the dedicated Lima home"])?
-    doctor(home, "ferritin", "Running", disks, 0, good)?
-    doctor(home, "ferritin", "Running", disks.replace("true", "false"), 1, ["Unmounted managed disks: 1"])?
-    doctor(home, "ferritin", "Running", disks.replace("null", "\"private\""), 1, ["Disk audit unavailable"])?
-    doctor(home, "ferritin", "Running", "private", 1, ["Disk report unavailable"])?
-    doctor(home, "ferritin", "broken", disks, 1, ["Loop nodes missing or inaccessible", "k3s readiness check failed"])?
-    check(home, "start", "Stopped", [pre.clone(), inspect.clone(), "$start ferritin", ready.clone(), connect.clone(), deploy.clone()], "", 0)?
+    doctor(home, "hemlin", "Stopped", disks, 1, ["Guest not running or unavailable"])?
+    doctor(home, "hemlin", "extra", disks, 1, ["Unexpected instance inventory in the dedicated Lima home"])?
+    doctor(home, "hemlin", "Running", disks, 0, good)?
+    doctor(home, "hemlin", "Running", disks.replace("true", "false"), 1, ["Unmounted managed disks: 1"])?
+    doctor(home, "hemlin", "Running", disks.replace("null", "\"private\""), 1, ["Disk audit unavailable"])?
+    doctor(home, "hemlin", "Running", "private", 1, ["Disk report unavailable"])?
+    doctor(home, "hemlin", "broken", disks, 1, ["Loop nodes missing or inaccessible", "k3s readiness check failed"])?
+    check(home, "start", "Stopped", [pre.clone(), inspect.clone(), "$start hemlin", ready.clone(), connect.clone(), deploy.clone()], "", 0)?
     check(home, "start", "Running", [pre.clone(), inspect.clone(), ready.clone(), connect.clone(), deploy.clone()], "", 0)?
     check(home, "start", "Running", [pre.clone(), inspect.clone(), ready.clone(), connect.clone()], "connect", 1)?
     check(home, "start", "Broken", [pre.clone(), inspect.clone(), broken.clone()], "", 1)?
@@ -176,20 +176,20 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     let template = std.sys.Fs.read("vm/lima.yaml")?
     let alpha = home_for(home, "alpha")
     let beta = home_for(home, "beta")
-    let default_home = home_for(home, "ferritin")
+    let default_home = home_for(home, "hemlin")
     for name in ["alpha", "beta"] {
         let guest = home_for(home, name)
-        let out = invoke(home, "clone ferritin $name", "", "", 0)?
-        expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned HemVM instance ferritin to $name", name)?
+        let out = invoke(home, "clone hemlin $name", "", "", 0)?
+        expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned HemVM instance hemlin to $name", name)?
         expect(std.sys.Fs.read("$guest/$name/lima.yaml")? == template && !std.sys.Fs.exists("$guest/$name/disk")?, name)?
     }
     doctor(home, "alpha", "Running", disks, 0, good)?
     let table = invoke(home, "list", "Running", "", 0)?
-    expect(table.stdout == "NAME      STATUS   LIMA_HOME\nalpha     Stopped  $alpha\nbeta      Running  $beta\nferritin  Running  $default_home\n", table.stdout)?
+    expect(table.stdout == "NAME      STATUS   LIMA_HOME\nalpha     Stopped  $alpha\nbeta      Running  $beta\nhemlin  Running  $default_home\n", table.stdout)?
     let registry = invoke(home, "profiles", "", "", 0)?
     let gap = std.text.repeat(" ", alpha.len() - 7)
     let header = std.text.concat("NAME      LIMA_HOME", gap)
-    let rows = "alpha     $alpha  vm/lima.yaml\nbeta      $beta   vm/lima.yaml\nferritin  $default_home   vm/lima.yaml\n"
+    let rows = "alpha     $alpha  vm/lima.yaml\nbeta      $beta   vm/lima.yaml\nhemlin  $default_home   vm/lima.yaml\n"
     expect(registry.stderr.is_empty() && registry.stdout == std.text.concat(header, "TEMPLATE\n$rows"), registry.stdout)?
     let pre = "bash scripts/guest.sh check"
     let inspect = "limactl list --format {{.Status}} beta"
@@ -206,7 +206,7 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
         check(home, std.text.concat(flag, "alpha status"), "Running", ["limactl list alpha"], "", 0)?
     }
     std.sys.Fs.write("$instance/disk", b"virtual-disk")?
-    let src = "ferritin"
+    let src = "hemlin"
     for name in ["gamma", "epsilon"] {
         let out = invoke(home, "clone $src $name --disk", "", "", 0)?
         expect(out.stderr.is_empty() && out.stdout.trim() == "Cloned HemVM instance $src to $name", name)?
@@ -222,10 +222,10 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     let root = std.path.resolve(".")?
     std.sys.Fs.symlink("$root/README.md", config)?
     expect(wrapper(home, "ssh", "Running", 1)?.contains("Refusing redirected"), "redirected ssh")?
-    doctor(home, "ferritin", "Running", disks, 1, ["Guest configuration missing or changed"])?
+    doctor(home, "hemlin", "Running", disks, 1, ["Guest configuration missing or changed"])?
     check(home, "start", "Running", [pre.clone(), drift.clone()], "", 1)?
-    check(home, "status", "Running", [drift.clone(), "limactl list ferritin"], "", 0)?
-    for op in ["stop", "delete ferritin", "cluster-connect"] { check(home, op, "Stopped", [drift.clone()], "", 1)? }
+    check(home, "status", "Running", [drift.clone(), "limactl list hemlin"], "", 0)?
+    for op in ["stop", "delete hemlin", "cluster-connect"] { check(home, op, "Stopped", [drift.clone()], "", 1)? }
 }
 
 priv fn suite(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -237,7 +237,7 @@ priv fn suite(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     if tool == "limactl" || tool == "bash" || tool == "curl" { return mock(tool, args)? }
     expect(args.len() == 1, "expected cli")?
     let op = args[0]
-    let tmp = execute(["mktemp", "-d", "/tmp/ferritin-tests.XXXXXXXX"], [], 0)?.stdout.trim().clone()
+    let tmp = execute(["mktemp", "-d", "/tmp/hemlin-tests.XXXXXXXX"], [], 0)?.stdout.trim().clone()
     let result: Option<std.sys.IoError> = try {
         if op == "cli" { lifecycle(tmp)? }
         else { fail std.sys.io(.Invalid, "expected cli") }

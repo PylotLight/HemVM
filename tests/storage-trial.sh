@@ -2,14 +2,14 @@
 # Disposable StorageHost backend trial. No caller-supplied devices or mountpoints.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
-cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
-limactl shell --workdir=/ ferritin sudo -n unshare --mount --propagation private bash -seu <<'GUEST'
+export LIMA_HOME="$HOME/.hemlin-lima-hemlin"
+cmp vm/lima.yaml "$LIMA_HOME/hemlin/lima.yaml"
+limactl shell --workdir=/ hemlin sudo -n unshare --mount --propagation private bash -seu <<'GUEST'
 set -o pipefail
 for cmd in mdadm mkfs.btrfs btrfs losetup mount umount truncate; do
     command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
 done
-work=$(mktemp -d /var/tmp/ferritin-storage.XXXXXXXX)
+work=$(mktemp -d /var/tmp/hemlin-storage.XXXXXXXX)
 loops=()
 array=/dev/md/frt-${work##*.}
 mounted=0

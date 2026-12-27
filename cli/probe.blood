@@ -55,7 +55,7 @@ priv fn agent_info() needs { std.sys.Stdio } fails { std.sys.IoError } {
         std.Malformed { .. } => fail invalid("Invalid GetInfo encoding"),
     }
     let n = agent_ports(data)?
-    say("FERRITIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=$n")?
+    say("HEMLIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=$n")?
 }
 
 test "GetInfo requires a complete frame and a port address" {
@@ -91,7 +91,7 @@ priv fn cpu_ms(text: str) -> u64 fails { std.sys.IoError } {
 priv fn benchmark(binary: str, n: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let work = scratch()?
     defer clean(work)
-    let server = spawn("", ["env", "FERRITIN_STATE=$work", binary.clone()], false)?
+    let server = spawn("", ["env", "HEMLIN_STATE=$work", binary.clone()], false)?
     defer std.sys.IoChild.abort(move server)
     let curl = command_at("", ["curl", "-q", "--noproxy", "*", "-sf", "--max-time", "5",
                                "http://127.0.0.1:8199/api/health"])

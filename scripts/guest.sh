@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
-instance=$(ferritin_instance)
-ferritin_valid_name "$instance" || { echo "Invalid HemVM instance name: $instance" >&2; exit 2; }
-export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
+instance=$(hemvm_instance)
+hemvm_valid_name "$instance" || { echo "Invalid HemVM instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(hemvm_home "$instance")}"
 vm="$LIMA_HOME/$instance"
 if [[ ${1:-} != check ]]; then
   cmp vm/lima.yaml "$vm/lima.yaml"
@@ -26,17 +26,17 @@ case "${1:-}" in
     ;;
   deploy)
     PLATFORM=linux/arm64 bash scripts/run.sh --check
-    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/hemlin-nasd.service |
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/hemlin-nasd web/index.html vm/hemlin-nasd.service |
       limactl shell --workdir=/ "$instance" sudo -n sh -ec "$(cat vm/install.sh)"
     ;;
   smoke)
     url=http://127.0.0.1:18199
-    curl -q --noproxy '*' -fsS --max-time 3 --retry 45 --retry-delay 1 --retry-max-time 60 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -E '"name":"(hemlin|ferritin)"'
+    curl -q --noproxy '*' -fsS --max-time 3 --retry 45 --retry-delay 1 --retry-max-time 60 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -E '"name":"hemlin"'
     inventory=$(curl -q --noproxy '*' -fsS --max-time 5 "$url/api/inventory")
     printf '%s\n' "$inventory" | grep -F '"type":"disk"'
     printf '%s\n' "$inventory" | bin/hemvm audit
     curl -q --noproxy '*' -fsS --max-time 5 -H 'Content-Type: application/json' -d '{"verb":"lsblk"}' "$url/api/jobs" | grep -F '"state":"done"'
-    curl -q --noproxy '*' -fsS --max-time 5 "$url/" | grep -E '<title>(Hemlin|Ferritin) — Blood NAS</title>'
+    curl -q --noproxy '*' -fsS --max-time 5 "$url/" | grep -E '<title>Hemlin — Blood NAS</title>'
     ;;
   onboard)
     # First boot inside the guest: user, data disk, share — idempotent,
@@ -44,7 +44,7 @@ case "${1:-}" in
     url=http://127.0.0.1:18199
     get() { curl -q --noproxy '*' -fsS --max-time 5 "$url$1"; }
     post() { curl -q --noproxy '*' -fsS --max-time 30 -H 'content-type: application/json' -d "$2" "$url$1"; }
-    get /api/health | grep -E '"name":"(hemlin|ferritin)"'
+    get /api/health | grep -E '"name":"hemlin"'
     if ! get /api/users | grep -qF '"name":"admin"'; then
       post /api/users '{"name":"admin"}' | grep -F '"state":"done"'
     fi

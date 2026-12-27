@@ -1,7 +1,7 @@
-# Ferritin guest desktop — "Full Linux on Mac" (queue item 10)
+# Hemlin guest desktop — "Full Linux on Mac" (queue item 10)
 
 Status: 2026-12-27 overnight. The question was: can a real Linux
-graphics desktop run inside the ferritin guest (Fedora 45 aarch64,
+graphics desktop run inside the hemlin guest (Fedora 45 aarch64,
 2 CPU / 2GiB, shared with k3s), and what does lima/VZ actually expose
 to the guest? Answer: **yes** — and the path is `video.display: vz`,
 one guest restart, and a software-rendered X session the mac's lima
@@ -35,7 +35,7 @@ headless by default), restart the guest once, then
     display: vz
   ```
 
-  The restart cost ~20 s; k3s, ferritin.service and docker all came back
+  The restart cost ~20 s; k3s, hemlin.service and docker all came back
   via systemd with no manual help.
 
 ## What the guest sees after the restart
@@ -72,7 +72,7 @@ Three permission walls sat on that path, all now scripted in `de.sh`:
 1. `kmsconvt@tty1` (the console compositor) holds DRM master, so
    modesetting's `drmSetMaster` gets `EACCES` until it is stopped.
 2. The VT nodes ship `0600 root:tty` — `udevadm` rule
-   `/etc/udev/rules.d/99-ferritin-de.rules` loosens `tty[0-9]*` to
+   `/etc/udev/rules.d/99-hemlin-de.rules` loosens `tty[0-9]*` to
    `0660` (persisted across boots).
 3. `Xorg.wrap` refuses non-console users — run `/usr/libexec/Xorg`
    directly.

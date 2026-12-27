@@ -7,13 +7,13 @@ unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 unset BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
 active=$(docker context show)
 context=$(kubectl config current-context || true)
-config=$HOME/.ferritin-lima-v2/ferritin/kubeconfig
-cluster() { kubectl --kubeconfig "$config" --context ferritin "$@"; }
-engine() { docker --context ferritin "$@"; }
+config=$HOME/.hemlin-lima-hemlin/hemlin/kubeconfig
+cluster() { kubectl --kubeconfig "$config" --context hemlin "$@"; }
+engine() { docker --context hemlin "$@"; }
 bash scripts/docker.sh connect
 bash scripts/k3s.sh connect
-[[ $(cluster get node ferritin -o jsonpath='{.status.nodeInfo.architecture}') == arm64 ]]
-ns=ferritin-test-$$-$RANDOM
+[[ $(cluster get node hemlin -o jsonpath='{.status.nodeInfo.architecture}') == arm64 ]]
+ns=hemlin-test-$$-$RANDOM
 cluster create namespace "$ns"
 cleanup() {
   local rc=$?

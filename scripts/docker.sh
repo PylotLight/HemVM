@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
-instance=$(ferritin_instance)
-ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
-export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
+instance=$(hemvm_instance)
+hemvm_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(hemvm_home "$instance")}"
 [[ $# == 1 ]] || exit 2
 case "$1" in connect|smoke|benchmark) ;; *) exit 2 ;; esac
 
@@ -47,7 +47,7 @@ case "$1" in
     ;;
   smoke)
     # Build from stdin. No host project files or Docker socket enter the container.
-    token="ferritin-$$-$RANDOM-$RANDOM"
+    token="hemlin-$$-$RANDOM-$RANDOM"
     image=
     container=
     cleanup() {

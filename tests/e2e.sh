@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Full e2e: docker pull -> automatically usable in k3s, like Colima.
 #
-# The ferritin guest runs one k3s node whose cri-dockerd shares the Docker
-# image store, so `docker --context ferritin pull` is the whole distribution
+# The hemlin guest runs one k3s node whose cri-dockerd shares the Docker
+# image store, so `docker --context hemlin pull` is the whole distribution
 # step: no registry, no push. Each proof deploys a pulled (or locally built)
 # image as a Deployment + Service, reaches it through ServiceLB on the Mac
 # loopback AND through cluster DNS, then writes and reads data back.
@@ -16,18 +16,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# == 0 || ( $# == 1 && $1 == --keep ) ]] || exit 2
 keep=${1:-}
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
+export LIMA_HOME="$HOME/.hemlin-lima-hemlin"
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 unset BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
 active=$(docker context show)
 context=$(kubectl config current-context || true)
-vm=$HOME/.ferritin-lima-v2/ferritin
+vm=$HOME/.hemlin-lima-hemlin/hemlin
 config=$vm/kubeconfig
-cluster() { kubectl --kubeconfig "$config" --context ferritin "$@"; }
-engine() { docker --context ferritin "$@"; }
+cluster() { kubectl --kubeconfig "$config" --context hemlin "$@"; }
+engine() { docker --context hemlin "$@"; }
 guest_ip() {
   local address
-  address=$(limactl shell --workdir=/ ferritin ip -4 -o addr show dev eth0 scope global |
+  address=$(limactl shell --workdir=/ hemlin ip -4 -o addr show dev eth0 scope global |
     awk '{split($4,a,"/"); print a[1]}')
   [[ $address =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   echo "$address"
@@ -37,7 +37,7 @@ bash scripts/docker.sh connect
 bash scripts/k3s.sh connect
 node_ip=$(guest_ip)
 
-ns=ferritin-e2e-$$-$RANDOM
+ns=hemlin-e2e-$$-$RANDOM
 cluster create namespace "$ns"
 here() { cluster -n "$ns" "$@"; }
 
@@ -50,7 +50,7 @@ tunnel_up() { # name guest_port host_port
   ssh -F "$vm/ssh.config" -S "$vm/sock/e2e-$name.sock" \
     -o ControlMaster=yes -o ControlPersist=no -o ExitOnForwardFailure=yes \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -fNT \
-    -L "127.0.0.1:$host:$node_ip:$guest" lima-ferritin
+    -L "127.0.0.1:$host:$node_ip:$guest" lima-hemlin
   for _ in {1..20}; do
     nc -z -w 1 127.0.0.1 "$host" 2>/dev/null && return 0
     sleep 0.5
@@ -60,7 +60,7 @@ tunnel_up() { # name guest_port host_port
 }
 tunnel_down() { # name
   # -O needs the destination even on macOS ssh (same pattern as scripts/k3s.sh).
-  ssh -F "$vm/ssh.config" -S "$vm/sock/e2e-$1.sock" -O exit lima-ferritin >/dev/null 2>&1 || true
+  ssh -F "$vm/ssh.config" -S "$vm/sock/e2e-$1.sock" -O exit lima-hemlin >/dev/null 2>&1 || true
   rm -f "$vm/sock/e2e-$1.sock"
 }
 
@@ -115,8 +115,26 @@ cleanup() {
     echo "Retained namespace $ns, images ${built[*]:-none} and tunnels ${tunnels[*]:-none}."
     echo "Close a tunnel later with: ssh -F $vm/ssh.config -S $vm/sock/e2e-NAME.sock -O exit"
   else
-    here delete namespace "$ns" --timeout=120s || rc=1
+    here delete namespace "$ns" --wait=false || rc=1
+    local gone=0
+    for _ in {1..20}; do
+      if ! here get namespace "$ns" >/dev/null 2>&1; then gone=1; break; fi
+      sleep 0.5
+    done
+    if (( ! gone )); then
+      echo "Retained namespace $ns; k3s teardown is still running."
+      echo "Retry cleanup with: bash tests/e2e-cleanup.sh"
+    fi
     for t in ${built[@]+"${built[@]}"}; do
+      # The pod's container can still reference the image while the
+      # namespace tears down; wait the container out instead of failing
+      # the run on the delete conflict.
+      local waited=0
+      while engine ps -a -q --filter "ancestor=$t" 2>/dev/null | grep -q . &&
+            (( waited < 60 )); do
+        sleep 1
+        waited=$((waited + 1))
+      done
       engine image inspect "$t" >/dev/null 2>&1 && engine image rm "$t" >/dev/null || rc=1
     done
   fi
@@ -242,11 +260,11 @@ tunnel_up postgres 5432 15432
 tunnels+=("postgres:15432")
 client_pod pg-client "$postgres_image" sh -ec "psql -U postgres -h postgres -v ON_ERROR_STOP=1 -tA <<SQL
 CREATE TABLE e2e (k text primary key, v int);
-INSERT INTO e2e VALUES ('ferritin', 6);
+INSERT INTO e2e VALUES ('hemlin', 6);
 SELECT k || '=' || v FROM e2e;
 SQL"
 pod_finished pg-client 90 || { here logs pg-client --tail=10 || true; exit 1; }
-pg_line=$(expect_log pg-client "ferritin=6") || exit 1
+pg_line=$(expect_log pg-client "hemlin=6") || exit 1
 echo "postgres DNS: $pg_line"
 here delete pod pg-client --wait=false
 # A protocol-3.0 startup message for user/database postgres; the first reply
@@ -302,13 +320,13 @@ here wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' service/valkey -
 tunnel_up valkey 6379 16379
 tunnels+=("valkey:16379")
 client_pod vk-client busybox:1.37.0-musl sh -ec \
-  'printf "SET ferritin-e2e dns-ok\r\nGET ferritin-e2e\r\n" | nc -w 5 valkey 6379;
-   printf "DEL ferritin-e2e\r\n" | nc -w 5 valkey 6379'
+  'printf "SET hemlin-e2e dns-ok\r\nGET hemlin-e2e\r\n" | nc -w 5 valkey 6379;
+   printf "DEL hemlin-e2e\r\n" | nc -w 5 valkey 6379'
 pod_finished vk-client 90 || { here logs vk-client --tail=10 || true; exit 1; }
 vk_line=$(expect_log vk-client "dns-ok") || exit 1
 echo "valkey DNS: $(tail -1 <<<"$vk_line")"
 here delete pod vk-client --wait=false
-valkey_local=$(printf 'SET ferritin-e2e mac-ok\r\nGET ferritin-e2e\r\n' |
+valkey_local=$(printf 'SET hemlin-e2e mac-ok\r\nGET hemlin-e2e\r\n' |
   nc -w 3 127.0.0.1 16379 | tr -d '\r')
 [[ $valkey_local == *mac-ok* ]] || { echo "valkey ServiceLB round trip failed: $valkey_local" >&2; exit 1; }
 echo "valkey ServiceLB on 127.0.0.1:16379: SET/GET from the Mac returned mac-ok"
@@ -316,7 +334,7 @@ echo "valkey ServiceLB on 127.0.0.1:16379: SET/GET from the Mac returned mac-ok"
 # ------------------------------------------- local build, no registry ----
 # The litellm pattern: docker build inside the guest, deploy straight from the
 # shared store with imagePullPolicy Never. Nothing is pushed anywhere.
-app_tag=ferritin-e2e-app:$RANDOM
+app_tag=hemlin-e2e-app:$RANDOM
 echo "== local build: $app_tag (registry-free, litellm pattern)"
 engine build --quiet --platform linux/arm64 --provenance=false -t "$app_tag" - <<EOF
 FROM busybox:1.37.0-musl
@@ -373,7 +391,7 @@ echo "local build: ServiceLB on 127.0.0.1:18090 served '$app_body' (imagePullPol
 # CLICKHOUSE_USER/CLICKHOUSE_PASSWORD are set — so set them and use the
 # http://user:password@host form (busybox wget understands it).
 clickhouse_image=clickhouse/clickhouse-server:26.8.36.3
-ch_pass=ferritin-e2e
+ch_pass=hemlin-e2e
 echo "== clickhouse: pulling $clickhouse_image into the shared store"
 engine pull "$clickhouse_image"
 here apply -f - <<EOF
@@ -432,16 +450,16 @@ sql_pod() { # name sql
 }
 sql_pod ch-ddl "CREATE TABLE IF NOT EXISTS e2e (k String, v UInt32) ENGINE = MergeTree ORDER BY k" >/dev/null
 here delete pod ch-ddl --wait=false
-sql_pod ch-insert 'INSERT INTO e2e FORMAT JSONEachRow {"k":"ferritin","v":7}' >/dev/null
+sql_pod ch-insert 'INSERT INTO e2e FORMAT JSONEachRow {"k":"hemlin","v":7}' >/dev/null
 here delete pod ch-insert --wait=false
 ch_select=$(sql_pod ch-select "SELECT concat(k, toString(v)) FROM e2e")
-[[ $ch_select == ferritin7 ]] || { echo "clickhouse select returned: $ch_select" >&2; exit 1; }
-echo "clickhouse DNS: HTTP SQL created, inserted and selected ferritin7"
+[[ $ch_select == hemlin7 ]] || { echo "clickhouse select returned: $ch_select" >&2; exit 1; }
+echo "clickhouse DNS: HTTP SQL created, inserted and selected hemlin7"
 here delete pod ch-select --wait=false
 ch_mac=$(curl -q --noproxy '*' -fsS --max-time 5 -u "default:$ch_pass" --data-binary \
   "SELECT concat(k, toString(v)) FROM e2e" http://127.0.0.1:18123/)
-[[ $ch_mac == ferritin7 ]] || { echo "clickhouse ServiceLB returned: $ch_mac" >&2; exit 1; }
-echo "clickhouse ServiceLB on 127.0.0.1:18123 read the same row back: ferritin7"
+[[ $ch_mac == hemlin7 ]] || { echo "clickhouse ServiceLB returned: $ch_mac" >&2; exit 1; }
+echo "clickhouse ServiceLB on 127.0.0.1:18123 read the same row back: hemlin7"
 clickhouse_mem=$(top_mem app=clickhouse || echo "n/a")
 echo "clickhouse working set: $clickhouse_mem (metrics-server)"
 

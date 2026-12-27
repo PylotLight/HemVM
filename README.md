@@ -68,21 +68,25 @@ artifact is missing (no live guest, no OS image); `--strict` makes
 skips fatal. The mocked suites never connect to a Docker engine or a
 real transport.
 
-## Compatibility (rename discipline)
+## Identity and home scheme
 
-A rename is not a reset. HemVM keeps reading pre-rename interfaces:
-
-- **Env:** `HEMVM_INSTANCE` is primary; `HEMLIN_INSTANCE` and
-  `FERRITIN_INSTANCE` are still read, and disagreeing keys are
-  reported (exit 2), never guessed. Same for the other VM-side keys
+- **Env:** `HEMVM_INSTANCE` is primary; `HEMLIN_INSTANCE` is its single
+  compatibility alias. Disagreeing keys are reported (exit 2), never
+  guessed. The same rule applies to the other VM-side keys
   (`HEMVM_SEED`, `HEMVM_BLOOD_BUILD_FLAGS`, …).
-- **State roots keep their values:** `~/.ferritin-vm`,
-  `~/.hemlin-vm`, `~/.ferritin-lima-v2`, `~/.hemlin-lima-<name>`.
-  Existing homes are discovered, never moved or recreated.
-- **Docker contexts keep their names:** `ferritin`,
-  `ferritin-native`, and `hemlin-native` for fresh native endpoints.
-- **Sentinels keep their values:** boot/ready markers and the
-  `ferritin-host-v1` seed format are wire/state contracts.
+- **Lima homes:** every instance, including the default `hemlin` guest,
+  uses `~/.hemlin-lima-<name>`; the default is
+  `~/.hemlin-lima-hemlin`.
+- **Native state:** the VZ instance tree is `~/.hemlin-vm`, and the
+  lifecycle lock is `~/.hemlin-vm.lock`.
+- **Docker contexts:** the instance context is `hemlin`; the native VZ
+  endpoint context is `hemlin-native`.
+- **Sentinels:** boot/ready markers use `HEMLIN_*`, and the seed format
+  is `hemlin-host-v1`.
+
+The former `~/.ferritin-lima-v2/ferritin` reference guest is not
+discovered or moved by the CLI. Live stages that still target it report
+that state until the separate on-disk runtime migration runs.
 
 ## License
 

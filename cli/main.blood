@@ -5,15 +5,10 @@ const CLI_VERSION: str = "0.2.1"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
-const USAGE: str = "HemVM — macOS VM manager running Hemlin OS.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  check               Validate the template + host prerequisites\n  start               Start the managed ARM64 VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  smoke               Run the guest + Docker smoke tests\n  benchmark           Run the Docker benchmark\n  cluster-up          Bring up the k3s cluster\n  cluster-status      Show the k3s cluster status\n  cluster-connect     Point the host at the cluster (kubeconfig)\n  onboard             Run guest onboarding\n  doctor              Host + guest health checks\n  stop                Stop the instance (disconnects k3s)\n  delete NAME         Delete the instance + its disk (stop it first)\n  list                List instances and their dedicated homes\n  profiles            List instance profiles\n  clone SRC DST       Clone an instance configuration\n                      (--disk also copies the guest disk)\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the legacy HEMLIN_/FERRITIN_ keys are read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  --disk              clone: copy the source guest's disk too\n\nUse hemvm load --help or hemvm start --help for per-verb detail.\nFrom a source checkout, bash scripts/vm.sh adds the lifecycle lock\nand a rebuild around these same verbs.\n"
+const USAGE: str = "HemVM — macOS VM manager running Hemlin OS.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  check               Validate the template + host prerequisites\n  start               Start the managed ARM64 VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  smoke               Run the guest + Docker smoke tests\n  benchmark           Run the Docker benchmark\n  cluster-up          Bring up the k3s cluster\n  cluster-status      Show the k3s cluster status\n  cluster-connect     Point the host at the cluster (kubeconfig)\n  onboard             Run guest onboarding\n  doctor              Host + guest health checks\n  stop                Stop the instance (disconnects k3s)\n  delete NAME         Delete the instance + its disk (stop it first)\n  list                List instances and their dedicated homes\n  profiles            List instance profiles\n  clone SRC DST       Clone an instance configuration\n                      (--disk also copies the guest disk)\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  --disk              clone: copy the source guest's disk too\n\nUse hemvm load --help or hemvm start --help for per-verb detail.\nFrom a source checkout, bash scripts/vm.sh adds the lifecycle lock\nand a rebuild around these same verbs.\n"
 const START_USAGE: str = "usage: hemvm [-p NAME] start\nStart a managed ARM64 VM and connect Docker. The template sets 2 CPUs, 2 GiB RAM and a 32 GiB disk.\n  -p, --profile NAME   select a named instance\n  -h, --help           show this help\nRun cluster-up separately for Kubernetes (k3s).\nFrom source, use bash scripts/vm.sh -p dev start, then bash scripts/vm.sh -p dev cluster-up.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
-const LEGACY_INSTANCE: str = "ferritin"
 const HOME_PREFIX: str = ".hemlin-lima-"
-const LEGACY_HOME_PREFIX: str = ".ferritin-lima-"
-// Reserved: it names the default instance's historical home, so no named
-// guest may claim it.
-const DEFAULT_HOME_SUFFIX: str = "v2"
 
 // One named guest per invocation. Every child process sees exactly this
 // guest's identity and dedicated Lima home.
@@ -29,13 +24,12 @@ fn scoped_env(scope: Scope) -> Vec<str> needs { std.sys.Env } {
     for pair in std.sys.Env.vars() {
         let key = pair.0
         let value = pair.1
-        if key != "LIMA_HOME" && key != "HEMVM_INSTANCE" && key != "HEMLIN_INSTANCE" && key != "FERRITIN_INSTANCE" {
+        if key != "LIMA_HOME" && key != "HEMVM_INSTANCE" && key != "HEMLIN_INSTANCE" {
             words.push("$key=$value")
         }
     }
     words.push("HEMVM_INSTANCE=$instance")
     words.push("HEMLIN_INSTANCE=$instance")
-    words.push("FERRITIN_INSTANCE=$instance")
     words.push("LIMA_HOME=$home")
     words
 }
@@ -97,7 +91,6 @@ priv fn action(exists: bool, matches: bool, status: str) -> Action {
 // alphanumeric. scripts/lib-instance.sh enforces the same shape.
 fn valid_name(name: str) -> bool {
     if name.len() == 0u64 || name.len() > 32u64 { return false }
-    if name == DEFAULT_HOME_SUFFIX { return false }
     for i in 0..name.len() {
         let c = name.byte(i)
         if i == 0u64 {
@@ -109,36 +102,21 @@ fn valid_name(name: str) -> bool {
     true
 }
 
-fn legacy_home(root: str, name: str) -> str {
-    let suffix = if name == LEGACY_INSTANCE { DEFAULT_HOME_SUFFIX } else { name.clone() }
-    std.path.join(root, std.text.concat(LEGACY_HOME_PREFIX, suffix))
-}
-
-fn home_for(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let old = legacy_home(root, name)
-    if name == LEGACY_INSTANCE || std.sys.Fs.exists(old)? {
-        return old
-    }
+fn home_for(root: str, name: str) -> str {
     std.path.join(root, std.text.concat(HOME_PREFIX, name))
 }
 
 fn mapped_name(leaf: str) -> Option<str> {
-    if leaf.starts_with(LEGACY_HOME_PREFIX) {
-        let suffix = leaf.strip_prefix(LEGACY_HOME_PREFIX) ?? ""
-        if suffix == DEFAULT_HOME_SUFFIX { return .Some(LEGACY_INSTANCE) }
-        if suffix != LEGACY_INSTANCE && valid_name(suffix) { return .Some(suffix) }
-    }
     if leaf.starts_with(HOME_PREFIX) {
         let name = leaf.strip_prefix(HOME_PREFIX) ?? ""
-        if name != LEGACY_INSTANCE && valid_name(name) { return .Some(name) }
+        if valid_name(name) { return .Some(name) }
     }
     .None
 }
 
 struct Instance { name: str, home: str, present: bool }
 
-// Every dedicated home under root that maps to a valid guest name. The
-// default guest is included whenever its historical home exists.
+// Every dedicated home under root that maps to a valid guest name.
 fn discover(root: str) -> Vec<Instance> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<Instance> = Vec.new()
     if !std.sys.Fs.exists(root)? { return out }
@@ -147,7 +125,7 @@ fn discover(root: str) -> Vec<Instance> needs { std.sys.Fs } fails { std.sys.IoE
         match mapped_name(entry.name) {
             .Some(name) => {
                 let home = std.path.join(root, entry.name)
-                if home_for(root, name)? != home { continue }
+                if home_for(root, name) != home { continue }
                 let present = std.sys.Fs.exists(std.path.join(home, name))?
                 out.push(Instance { name, home, present })
             },
@@ -310,13 +288,13 @@ fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails {
 // guest starts like any clone: `start -p <dst>` boots it through the same
 // drift-refused state machine.
 fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let src_dir = std.path.join(home_for(root, src)?, src)
+    let src_dir = std.path.join(home_for(root, src), src)
     let src_config = std.path.join(src_dir, "lima.yaml")
     if !std.sys.Fs.exists(src_config)? {
         std.sys.Stdio.eprintln("HemVM instance $src absent")
         return false
     }
-    let dst_dir = std.path.join(home_for(root, dst)?, dst)
+    let dst_dir = std.path.join(home_for(root, dst), dst)
     let dst_config = std.path.join(dst_dir, "lima.yaml")
     if std.sys.Fs.exists(dst_config)? {
         std.sys.Stdio.eprintln("HemVM instance $dst already exists")
@@ -341,7 +319,7 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(USAGE)
 }
 
-fn resolve_instance(flagged: Option<str>, root: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+fn resolve_instance(flagged: Option<str>) -> str needs { std.sys.Env } {
     match flagged {
         .Some(name) => name.clone(),
         .None => {
@@ -349,10 +327,7 @@ fn resolve_instance(flagged: Option<str>, root: str) -> str needs { std.sys.Env,
                 .Some(name) => name,
                 .None => match std.sys.Env.var("HEMLIN_INSTANCE") {
                     .Some(name) => name,
-                    .None => match std.sys.Env.var("FERRITIN_INSTANCE") {
-                        .Some(name) => name,
-                        .None => if std.sys.Fs.exists(legacy_home(root, LEGACY_INSTANCE))? { LEGACY_INSTANCE } else { DEFAULT_INSTANCE },
-                    },
+                    .None => DEFAULT_INSTANCE,
                 },
             }
         },
@@ -375,7 +350,7 @@ fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Proces
         usage()
         return 2u8
     }
-    let home = home_for(root, instance)?
+    let home = home_for(root, instance)
     // `delete NAME` selects NAME itself: the scoped env carries the
     // target's home to every child, so the ambient LIMA_HOME does not gate
     // it. An exported LIMA_HOME must agree (the leak guard); when it is
@@ -463,19 +438,10 @@ pub fn main() -> u8 {
         }
         let verb = pos[0]
         if verb == "audit" && pos.len() == 1 { return audit_stdin() }
-        let vm_instance = std.sys.Env.var("HEMVM_INSTANCE")
-        let canonical = std.sys.Env.var("HEMLIN_INSTANCE")
-        let legacy = std.sys.Env.var("FERRITIN_INSTANCE")
-        if vm_instance is .Some && canonical is .Some && vm_instance != canonical {
+        let primary = std.sys.Env.var("HEMVM_INSTANCE")
+        let alias = std.sys.Env.var("HEMLIN_INSTANCE")
+        if primary is .Some && alias is .Some && primary != alias {
             std.sys.Stdio.eprintln("HEMVM_INSTANCE and HEMLIN_INSTANCE disagree")
-            return 2u8
-        }
-        if vm_instance is .Some && legacy is .Some && vm_instance != legacy {
-            std.sys.Stdio.eprintln("HEMVM_INSTANCE and FERRITIN_INSTANCE disagree")
-            return 2u8
-        }
-        if canonical is .Some && legacy is .Some && canonical != legacy {
-            std.sys.Stdio.eprintln("HEMLIN_INSTANCE and FERRITIN_INSTANCE disagree")
             return 2u8
         }
         let root = std.sys.Env.var("HOME").unwrap_or("")
@@ -506,7 +472,7 @@ pub fn main() -> u8 {
                     scoped_manage("delete", root, pos[1].clone())?
                 }
             } else if verbs.contains(verb) {
-                let instance = resolve_instance(flagged, root)?
+                let instance = resolve_instance(flagged)
                 let status = scoped_manage(verb, root, instance)?
                 if valid_name(instance) {
                     let _ = diagnostic("lifecycle", "verb=$verb profile=$instance exit=$status")
@@ -534,27 +500,24 @@ test "only provision known instances" {
 
 test "instance names and homes" {
     assert valid_name("alpha")
-    assert valid_name("ferritin")
+    assert valid_name("hemlin")
+    assert valid_name("v2")
     assert valid_name("a1-b2")
     assert !valid_name("")
     assert !valid_name("Alpha")
     assert !valid_name("-x")
-    assert !valid_name("v2")
     assert !valid_name("too-many-characters-here-0123456789")
-    assert legacy_home("/root", "ferritin") == "/root/.ferritin-lima-v2"
-    assert legacy_home("/root", "alpha") == "/root/.ferritin-lima-alpha"
+    assert home_for("/root", "hemlin") == "/root/.hemlin-lima-hemlin"
+    assert home_for("/root", "alpha") == "/root/.hemlin-lima-alpha"
 }
 
 test "discovery maps homes back to guest names" {
-    assert mapped_name(".ferritin-lima-v2") == .Some("ferritin")
-    assert mapped_name(".ferritin-lima-alpha") == .Some("alpha")
     assert mapped_name(".hemlin-lima-hemlin") == .Some("hemlin")
     assert mapped_name(".hemlin-lima-alpha") == .Some("alpha")
-    assert mapped_name(".ferritin-lima") == .None
+    assert mapped_name(".hemlin-lima-dev") == .Some("dev")
+    assert mapped_name(".hemlin-lima") == .None
     assert mapped_name(".colima") == .None
-    assert mapped_name(".ferritin-lima-Alpha") == .None
-    assert mapped_name(".ferritin-lima-v2x") == .Some("v2x")
-    assert mapped_name(".ferritin-lima-ferritin") == .None
+    assert mapped_name(".hemlin-lima-Alpha") == .None
 }
 
 test "scoped env carries the instance and its home" {
@@ -565,9 +528,8 @@ test "scoped env carries the instance and its home" {
             if word.starts_with("LIMA_HOME=") { count += 1u64 }
         }
         assert count == 1u64
-        assert words[words.len() - 4u64] == "HEMVM_INSTANCE=alpha"
-        assert words[words.len() - 3u64] == "HEMLIN_INSTANCE=alpha"
-        assert words[words.len() - 2u64] == "FERRITIN_INSTANCE=alpha"
+        assert words[words.len() - 3u64] == "HEMVM_INSTANCE=alpha"
+        assert words[words.len() - 2u64] == "HEMLIN_INSTANCE=alpha"
         assert words[words.len() - 1u64] == "LIMA_HOME=/h/alpha"
     }
 }

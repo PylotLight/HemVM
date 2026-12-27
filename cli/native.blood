@@ -25,7 +25,7 @@ priv fn prepare_state(work: str, size: str) needs { std.sys.Process, std.sys.Fs,
         new_client(tmp)?
         std.sys.Fs.create_dir("$tmp/seed")?
         std.sys.Fs.rename("$tmp/client.pub", "$tmp/seed/client.pub")?
-        save("$tmp/seed/format", "ferritin-host-v1\n")?
+        save("$tmp/seed/format", "hemlin-host-v1\n")?
         capture([e2tool("mke2fs"), "-q", "-t", "ext4", "-d", "$tmp/seed", "-F", "$tmp/state", size.clone()])?
         std.sys.Fs.rename("$tmp/client", key)?
         std.sys.Fs.rename("$tmp/state", state)?
@@ -53,18 +53,18 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
     let daemon = "/usr/bin/${product}-nasd"
     let portal = "/usr/share/$product/web/index.html"
     if !runtime && manifest.contains("variant=base") {
-        arm_daemon("bin/ferritin-nasd")?
+        arm_daemon("bin/hemlin-nasd")?
         for dir in ["/usr/share/$product", "/usr/share/$product/web"] {
             if !debug(work, "stat $dir", false)?.contains("Type: directory") {
                 debug(work, "mkdir $dir", true)?
             }
         }
-        inject(work, "bin/ferritin-nasd", daemon.clone(), "0100755")?
+        inject(work, "bin/hemlin-nasd", daemon.clone(), "0100755")?
         inject(work, "web/index.html", portal.clone(), "0100644")?
     }
     let files: Vec<str> = [daemon, portal, "/etc/init.d/S96host"]
     if runtime {
-        for file in ["/usr/bin/dockerd", "/usr/bin/docker", "/usr/bin/k3s", "/usr/libexec/ferritin-workloads"] {
+        for file in ["/usr/bin/dockerd", "/usr/bin/docker", "/usr/bin/k3s", "/usr/libexec/hemlin-workloads"] {
             files.push(file.clone())
         }
     } else { inject(work, "os/board/virt/S96host", "/etc/init.d/S96host", "0100755")? }
@@ -78,24 +78,22 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
 // Launcher discovery: an explicit HEMVM_VM_LAUNCHER (the brew formula
 // points it at libexec/hemvm-vm) wins; otherwise the newest in-tree
 // binary, with the pre-N1b names still recognised.
-priv fn pick_launcher(override: str, hemvm: bool, hemlin: bool, ferritin: bool) -> str {
+priv fn pick_launcher(override: str, hemvm: bool, hemlin: bool) -> str {
     if !override.is_empty() { return override.clone() }
     if hemvm { return "bin/hemvm-vm" }
     if hemlin { return "bin/hemlin-vm" }
-    if ferritin { return "bin/ferritin-vm" }
     "bin/hemvm-vm"
 }
 
 priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if mode != "test-qemu" {
         let launcher = pick_launcher(std.sys.Env.var("HEMVM_VM_LAUNCHER") ?? "",
-            std.sys.Fs.exists("bin/hemvm-vm")?, std.sys.Fs.exists("bin/hemlin-vm")?,
-            std.sys.Fs.exists("bin/ferritin-vm")?)
+            std.sys.Fs.exists("bin/hemvm-vm")?, std.sys.Fs.exists("bin/hemlin-vm")?)
         return [std.path.resolve(launcher)?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
     }
     ["qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-accel", "tcg", "-m", "768",
      "-display", "none", "-monitor", "none", "-no-reboot", "-kernel", "Image", "-append",
-     "console=hvc0 root=/dev/vda rootwait ro panic=1 ferritin_host ferritin_selftest",
+     "console=hvc0 root=/dev/vda rootwait ro panic=1 hemlin_host hemlin_selftest",
      "-device", "virtio-serial-pci", "-chardev", "stdio,id=console", "-device", "virtconsole,chardev=console",
      "-drive", "if=none,id=os,file=rootfs.ext2,format=raw,readonly=on", "-device", "virtio-blk-pci,drive=os",
      "-drive", "if=none,id=data,file=state.ext4,format=raw", "-device", "virtio-blk-pci,drive=data",
@@ -104,8 +102,8 @@ priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sy
 
 priv fn guest_ip(log: str) -> str fails { std.sys.IoError } {
     for line in log.lines() {
-        if !line.starts_with("FERRITIN_HOST_READY ") { continue }
-        let ip = line.strip_prefix("FERRITIN_HOST_READY ") ?? ""
+        if !line.starts_with("HEMLIN_HOST_READY ") { continue }
+        let ip = line.strip_prefix("HEMLIN_HOST_READY ") ?? ""
         let parts = ip.split(".")
         require(parts.len() == 4, "Invalid guest IP")?
         for part in parts {
@@ -161,7 +159,7 @@ priv fn healthy(text: str) -> bool {
         let bytes = std.bytes.of_str(text)
         let doc = std.json.Cursor.new(bytes)
         let name = doc.field("name")?.as_str()?
-        doc.field("ok")?.as_bool()? && (name == "hemlin" || name == "ferritin")
+        doc.field("ok")?.as_bool()? && name == "hemlin"
     } catch { std.json.Bad { .. } => false }
 }
 
@@ -242,7 +240,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     let local = if probe { sock.clone() } else { "" }
     require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
     let page = request(work, "$base/", local)?.ascii_lower_str()
-    require(page.contains("hemlin") || page.contains("ferritin"), "Missing portal page")?
+    require(page.contains("hemlin"), "Missing portal page")?
     let ping = if runtime { request(work, "http://localhost/_ping", sock)? } else { "" }
     require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
     if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
@@ -358,7 +356,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     require(running || mode == "test" || mode == "test-qemu", "Unknown native VM mode")?
     let images = if running { "bin/runtime" } else { "bin/os" }
     let home = std.sys.Env.var("HOME") ?? ""
-    let dir = "$home/.ferritin-vm/native"
+    let dir = "$home/.hemlin-vm/native"
     let i = 2u64
     while i < args.len() {
         require(i + 1 < args.len(), "Missing native option value")?
@@ -384,7 +382,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
         let work = scratch()?
         defer clean(work)
         let _ = prepare_vm(images, work, "64M")?
-        for marker in ["FERRITIN_STATE_WRITTEN", "FERRITIN_STATE_VERIFIED"] {
+        for marker in ["HEMLIN_STATE_WRITTEN", "HEMLIN_STATE_VERIFIED"] {
             native_boot(work, mode, false, marker, "")?
         }
         say("$mode passed: portal healthy, state and SSH identity persisted across two boots")?
@@ -393,7 +391,6 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
 
 test "portal rejects missing fields, errors and malformed JSON" {
     assert healthy(r#"{"name":"hemlin","ok":true}"#)
-    assert healthy(r#"{"name":"ferritin","ok":true}"#)
     assert !healthy("{}")
     assert !healthy("not JSON")
     assert !healthy(r#"{"name":"hemlin","ok":false}"#)
@@ -409,17 +406,16 @@ test "runtime forwards are local and scoped to the new VM" {
 }
 
 test "launcher discovery prefers the env override, then the newest in-tree binary" {
-    assert pick_launcher("/opt/libexec/hemvm-vm", true, true, true) == "/opt/libexec/hemvm-vm"
-    assert pick_launcher("", true, true, true) == "bin/hemvm-vm"
-    assert pick_launcher("", false, true, true) == "bin/hemlin-vm"
-    assert pick_launcher("", false, false, true) == "bin/ferritin-vm"
-    assert pick_launcher("", false, false, false) == "bin/hemvm-vm"
+    assert pick_launcher("/opt/libexec/hemvm-vm", true, true) == "/opt/libexec/hemvm-vm"
+    assert pick_launcher("", true, true) == "bin/hemvm-vm"
+    assert pick_launcher("", false, true) == "bin/hemlin-vm"
+    assert pick_launcher("", false, false) == "bin/hemvm-vm"
 }
 
 test "runtime boot refuses missing and out-of-order markers" {
-    let log = "FERRITIN_DOCKER_READY\nFERRITIN_K3S_READY\nFERRITIN_ABI_OK\nFERRITIN_INVENTORY_OK\nFERRITIN_BLOOD_OK\nFERRITIN_BOOT_OK\n"
-    for bad in [log.replace("FERRITIN_K3S_READY", ""), log.replace("FERRITIN_BLOOD_OK", ""),
-                log.replace("FERRITIN_ABI_OK\nFERRITIN_INVENTORY_OK", "FERRITIN_INVENTORY_OK\nFERRITIN_ABI_OK")] {
+    let log = "HEMLIN_DOCKER_READY\nHEMLIN_K3S_READY\nHEMLIN_ABI_OK\nHEMLIN_INVENTORY_OK\nHEMLIN_BLOOD_OK\nHEMLIN_BOOT_OK\n"
+    for bad in [log.replace("HEMLIN_K3S_READY", ""), log.replace("HEMLIN_BLOOD_OK", ""),
+                log.replace("HEMLIN_ABI_OK\nHEMLIN_INVENTORY_OK", "HEMLIN_INVENTORY_OK\nHEMLIN_ABI_OK")] {
         let refused = try { let _ = ready(bad, BOOT_OK, true, true)?; false } catch { std.sys.IoError { .. } => true }
         assert refused
     }
@@ -429,7 +425,7 @@ test "guest IP may change while the enrolled host key stays fixed" {
     provide { std.sys.Host } {
         let work = scratch()?
         defer clean(work)
-        let log = "FERRITIN_HOSTKEY ssh-ed25519 AAAB\nFERRITIN_HOST_READY 192.0.2.5\n"
+        let log = "HEMLIN_HOSTKEY ssh-ed25519 AAAB\nHEMLIN_HOST_READY 192.0.2.5\n"
         assert guest_ip(log)? == "192.0.2.5"
         enroll(work, log)?
         let moved = log.replace("192.0.2.5", "192.0.2.6")
@@ -439,7 +435,7 @@ test "guest IP may change while the enrolled host key stays fixed" {
             let refused = try { enroll(work, bad)?; false } catch { std.sys.IoError { .. } => true }
             assert refused
         }
-        assert load("$work/hosts")? == "ferritin-native ssh-ed25519 AAAB\n"
+        assert load("$work/hosts")? == "hemlin-native ssh-ed25519 AAAB\n"
     }
 }
 

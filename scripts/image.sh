@@ -8,7 +8,7 @@ if [[ $# != 3 || ! $1 =~ ^(arm64|amd64)$ || ! $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9._/@:-
   exit 2
 fi
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_DEFAULT_PLATFORM
-engine() { docker --context ferritin "$@"; }
+engine() { docker --context hemlin "$@"; }
 bash scripts/docker.sh connect
 platform=linux/$1
 source=$2

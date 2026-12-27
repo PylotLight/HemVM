@@ -3,7 +3,7 @@
 set -uo pipefail
 # The controller (or scripts/vm.sh) exports LIMA_HOME and the instance.
 source scripts/lib-instance.sh
-instance=$(ferritin_instance) || exit "$?"
+instance=$(hemvm_instance) || exit "$?"
 exec 2>/dev/null
 if ! cmp -s vm/lima.yaml "$LIMA_HOME/$instance/lima.yaml"; then
   echo "Guest configuration missing or changed"
@@ -36,7 +36,7 @@ if ! command -v jq >/dev/null; then
   echo "Doctor requires jq on the host"
   exit 1
 fi
-if get health | jq -e '.ok == true and (.name == "hemlin" or .name == "ferritin")' >/dev/null; then
+if get health | jq -e '.ok == true and .name == "hemlin"' >/dev/null; then
   echo "Daemon healthy"
 else
   echo "Daemon health check failed"

@@ -5,15 +5,15 @@ cd "$(dirname "$0")/.."
 export HOME
 HOME=$(mktemp -d)
 trap 'rm -rf -- "$HOME"' EXIT
-vm="$HOME/.ferritin-lima-v2/ferritin"
+vm="$HOME/.hemlin-lima-hemlin/hemlin"
 mkdir -p "$vm/sock"
 cp vm/lima.yaml "$vm/lima.yaml"
 export log="$HOME/calls"
 limactl() {
   case "$*" in
-    'shell --workdir=/ ferritin ip -4 -o addr show dev eth0 scope global')
+    'shell --workdir=/ hemlin ip -4 -o addr show dev eth0 scope global')
       echo '2: eth0 inet 192.0.2.12/24 scope global eth0' ;;
-    'shell --workdir=/ ferritin sudo -n cat /etc/rancher/k3s/k3s.yaml')
+    'shell --workdir=/ hemlin sudo -n cat /etc/rancher/k3s/k3s.yaml')
       echo '    server: https://127.0.0.1:6443'
       if [[ $mode == duplicate ]]; then echo '    server: https://example.invalid'; fi ;;
     *) return 91 ;;

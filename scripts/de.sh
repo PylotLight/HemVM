@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ferritin guest desktop — queue item 10 ("Full Linux on Mac").
+# Hemlin guest desktop — queue item 10 ("Full Linux on Mac").
 #
 # A light graphics session inside the Fedora guest, on the lima VZ
 # virtio-gpu display — opt-in: set `video.display: vz` in vm/lima.yaml
@@ -23,8 +23,8 @@
 #   de.sh status               session pids, guest memory, DRM devices
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
-guest() { limactl shell --workdir=/ ferritin "$@"; }
+export LIMA_HOME="$HOME/.hemlin-lima-hemlin"
+guest() { limactl shell --workdir=/ hemlin "$@"; }
 
 case "${1:-status}" in
   install)
@@ -34,7 +34,7 @@ case "${1:-status}" in
       # The VT nodes ship 0600 root:tty; the X server must open the
       # active virtual console. Persist the loosening across boots.
       printf "KERNEL==\"tty[0-9]*\", GROUP==\"tty\", MODE==\"0660\"\n" \
-        > /etc/udev/rules.d/99-ferritin-de.rules
+        > /etc/udev/rules.d/99-hemlin-de.rules
       udevadm control --reload || true
       udevadm trigger --subsystem-match=tty || true
     '
@@ -52,7 +52,7 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 # kmsconvt@tty1 holds DRM master; modesetting needs it for the shadow fb.
 sudo -n systemctl stop kmsconvt@tty1 2>/dev/null || true
 if [[ ! -e /tmp/.X11-unix/X0 ]]; then
-  cat > /tmp/ferritin-de-xorg.conf <<'CFG'
+  cat > /tmp/hemlin-de-xorg.conf <<'CFG'
 Section "ServerLayout"
   Identifier "layout"
   Screen "screen"
@@ -83,21 +83,21 @@ Section "InputClass"
 EndSection
 CFG
   # Xorg.wrap refuses non-console users; the real binary is fine.
-  setsid /usr/libexec/Xorg :0 -config /tmp/ferritin-de-xorg.conf \
-    >/tmp/ferritin-de-xorg.log 2>&1 </dev/null &
+  setsid /usr/libexec/Xorg :0 -config /tmp/hemlin-de-xorg.conf \
+    >/tmp/hemlin-de-xorg.log 2>&1 </dev/null &
   fi
   for _ in $(seq 30); do [[ -e /tmp/.X11-unix/X0 ]] && break; sleep 1; done
-  [[ -e /tmp/.X11-unix/X0 ]] || { tail -5 /tmp/ferritin-de-xorg.log >&2; exit 1; }
+  [[ -e /tmp/.X11-unix/X0 ]] || { tail -5 /tmp/hemlin-de-xorg.log >&2; exit 1; }
   export DISPLAY=:0
   # Plain backgrounded setsid, never `pgrep || setsid &`: the OR-list
   # form leaves a subshell waiting on the child while holding this
   # channel's pipes open, and limactl shell never sees EOF.
   if ! pgrep -x openbox >/dev/null 2>&1; then
-    setsid openbox >/tmp/ferritin-de-openbox.log 2>&1 </dev/null &
+    setsid openbox >/tmp/hemlin-de-openbox.log 2>&1 </dev/null &
   fi
   if ! pgrep -x xterm >/dev/null 2>&1; then
-    setsid xterm -T ferritin-de -fa monospace -fs 12 \
-      >/tmp/ferritin-de-xterm.log 2>&1 </dev/null &
+    setsid xterm -T hemlin-de -fa monospace -fs 12 \
+      >/tmp/hemlin-de-xterm.log 2>&1 </dev/null &
   fi
   sleep 2
   ps -o pid,rss,comm -C Xorg,openbox,xterm
@@ -109,7 +109,7 @@ set -euo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 if ! pgrep -x labwc >/dev/null; then
   setsid env WLR_BACKENDS=headless labwc \
-    >/tmp/ferritin-de-labwc.log 2>&1 </dev/null &
+    >/tmp/hemlin-de-labwc.log 2>&1 </dev/null &
 fi
 for _ in $(seq 30); do
   ls "$XDG_RUNTIME_DIR"/wayland-* >/dev/null 2>&1 && break; sleep 1
@@ -117,7 +117,7 @@ done
 wd=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | head -1)")
 export WAYLAND_DISPLAY=$wd
 if ! pgrep -x foot >/dev/null; then
-  setsid foot -T ferritin-de >/tmp/ferritin-de-foot.log 2>&1 </dev/null &
+  setsid foot -T hemlin-de >/tmp/hemlin-de-foot.log 2>&1 </dev/null &
 fi
 sleep 2
 ps -o pid,rss,comm -C labwc,foot
@@ -145,21 +145,21 @@ EOS
 set -euo pipefail
 export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/$(id -u)
 if [[ -e /tmp/.X11-unix/X0 ]]; then
-  scrot /tmp/ferritin-de-shot.png
+  scrot /tmp/hemlin-de-shot.png
 elif ls "$XDG_RUNTIME_DIR"/wayland-* >/dev/null 2>&1; then
   WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | head -1)") \
-    grim /tmp/ferritin-de-shot.png
+    grim /tmp/hemlin-de-shot.png
 else
   echo "no session running: de.sh start first" >&2; exit 1
 fi
 EOS
-    scp -q -F "$LIMA_HOME/ferritin/ssh.config" \
-      "lima-ferritin:/tmp/ferritin-de-shot.png" "docs/assets/de-$name.png"
+    scp -q -F "$LIMA_HOME/hemlin/ssh.config" \
+      "lima-hemlin:/tmp/hemlin-de-shot.png" "docs/assets/de-$name.png"
     echo "docs/assets/de-$name.png"
     ;;
 
   window)
-    limactl screenshot ferritin -o docs/assets/de-lima-window.png
+    limactl screenshot hemlin -o docs/assets/de-lima-window.png
     ;;
 
   status)

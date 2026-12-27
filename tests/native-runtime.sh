@@ -3,7 +3,7 @@
 # implicit Docker or Kubernetes contexts, or take over an existing namespace.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-instance=${1:-"$HOME/.ferritin-vm/native"}
+instance=${1:-"$HOME/.hemlin-vm/native"}
 phase=${2:-once}
 token=${3:-}
 case $phase in
@@ -41,13 +41,13 @@ if [[ $stable -lt 3 ]]; then
     exit 1
 fi
 case $(engine info --format '{{.Name}}') in
-    hemlin|ferritin) ;;
+    hemlin) ;;
     *) echo "Unexpected native Docker engine hostname" >&2; exit 1 ;;
 esac
 [[ $(engine run --rm --network none busybox:1.37.0-musl uname -m) == aarch64 ]]
-cluster wait --for=condition=Ready node/ferritin --timeout=60s
-curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:28199/api/health | grep -E '"name":"(hemlin|ferritin)"'
-ns="ferritin-native-${token:-$$-$RANDOM}"
+cluster wait --for=condition=Ready node/hemlin --timeout=60s
+curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:28199/api/health | grep -E '"name":"hemlin"'
+ns="hemlin-native-${token:-$$-$RANDOM}"
 volume="$ns-data"
 if [[ $phase == verify ]]; then
     # Verify existing resources before running anything that might create them.

@@ -36,19 +36,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 if [[ ${#rest[@]} -gt 0 ]]; then set -- "${rest[@]}"; else set --; fi
-configured_instance=$(ferritin_instance)
+configured_instance=$(hemvm_instance)
 instance=${instance_arg:-$configured_instance}
 # `delete NAME` selects NAME itself: mirror that into the dedicated-home
 # resolution so the symlink guard covers the target (the CLI scopes the
 # verb to the named guest either way).
-if [[ -z $instance_arg && ${pos[0]:-} == delete && ${#pos[@]} -ge 2 ]] && ferritin_valid_name "${pos[1]}"; then
+if [[ -z $instance_arg && ${pos[0]:-} == delete && ${#pos[@]} -ge 2 ]] && hemvm_valid_name "${pos[1]}"; then
   instance=${pos[1]}
 fi
-ferritin_valid_name "$instance" || { echo "Invalid HemVM instance name: $instance" >&2; exit 2; }
-export LIMA_HOME="$(ferritin_home "$instance")"
+hemvm_valid_name "$instance" || { echo "Invalid HemVM instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="$(hemvm_home "$instance")"
 export HEMVM_INSTANCE="$instance"
 export HEMLIN_INSTANCE="$instance"
-export FERRITIN_INSTANCE="$instance"
 unset LIMA_INSTANCE
 vm="$LIMA_HOME/$instance"
 for path in "$LIMA_HOME" "$vm" "$vm/lima.yaml" "$vm/sock" "$vm/ssh.config"; do
@@ -68,7 +67,7 @@ case ${pos[0]:-} in
   start|stop|delete|cluster-connect|cluster-up|onboard)
     # macOS shlock reclaims dead owners. Keep the owner alive until the
     # Blood controller exits, including deployment after limactl start.
-    lock="$HOME/.ferritin-vm.lock"
+    lock="$HOME/.hemlin-vm.lock"
     [[ ! -L $lock ]] || exit 1
     command -v shlock >/dev/null || { echo 'HemVM lifecycle requires macOS shlock' >&2; exit 1; }
     shlock -f "$lock" -p "$$" || { echo "Another HemVM operation is active" >&2; exit 1; }

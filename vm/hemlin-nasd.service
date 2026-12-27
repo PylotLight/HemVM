@@ -1,18 +1,18 @@
 [Unit]
 # Phase 2: the daemon is a writer — users, loop-file disks, shares. The
-# ferritin system user requests account changes over a local socket. CAP_SYS_ADMIN
+# hemlin system user requests account changes over a local socket. CAP_SYS_ADMIN
 # (ambient) plus the loop device allowlist are what losetup/mount need, and
 # CAP_MKNOD lets losetup recover a missing /dev/loopN node inside the
 # service's own /dev (DevicePolicy=closed gives it a fresh tmpfs there).
 #
 # CAP_CHOWN: mkfs.ext4 leaves a fresh filesystem's root directory and
-# lost+found root-owned; the disk writer hands both to the ferritin
+# lost+found root-owned; the disk writer hands both to the hemlin
 # user before labelling them, because the security xattr is otherwise
 # settable only by the owner or a privileged process.
 #
 # CAP_SYS_PTRACE + CAP_SYS_CHROOT: /proc/<pid>/ns/* carries a ptrace
 # access check, and setns into a mount namespace checks CAP_SYS_ADMIN and
-# CAP_SYS_CHROOT (mntns_install) — the ferritin user has neither without
+# CAP_SYS_CHROOT (mntns_install) — the hemlin user has neither without
 # these. The disk writer mounts through `nsenter --mount=/proc/1/ns/mnt`:
 # the service's own namespace is private (ProtectSystem + ReadWritePaths),
 # and a mount made inside it stays invisible to NFS/SMB clients and never
@@ -20,15 +20,15 @@
 # service namespace is a slave of it, so the mount propagates back in too.
 #
 Description=Hemlin management daemon (users, loop-file disks, shares)
-Requires=ferritin-helper.socket
-After=local-fs.target ferritin-helper.socket
+Requires=hemlin-helper.socket
+After=local-fs.target hemlin-helper.socket
 
 [Service]
-User=ferritin
-Group=ferritin
-StateDirectory=ferritin
-WorkingDirectory=/opt/ferritin
-ExecStart=/opt/ferritin/bin/hemlin-nasd
+User=hemlin
+Group=hemlin
+StateDirectory=hemlin
+WorkingDirectory=/opt/hemlin
+ExecStart=/opt/hemlin/bin/hemlin-nasd
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -41,8 +41,8 @@ DevicePolicy=closed
 # exist at daemon-reload, and loop nodes are created on demand.
 DeviceAllow=/dev/loop-control
 DeviceAllow=block-loop
-Environment=PATH=/opt/ferritin/helpers:/usr/sbin:/usr/bin:/sbin:/bin
-Environment=FERRITIN_STATE=/var/lib/ferritin
+Environment=PATH=/opt/hemlin/helpers:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HEMLIN_STATE=/var/lib/hemlin
 
 [Install]
 WantedBy=multi-user.target

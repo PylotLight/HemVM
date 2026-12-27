@@ -2,13 +2,13 @@
 # Run a registry-sourced AMD64 database with an ARM64 client over cluster DNS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export KUBECONFIG="$HOME/.ferritin-lima-v2/ferritin/kubeconfig"
+export KUBECONFIG="$HOME/.hemlin-lima-hemlin/hemlin/kubeconfig"
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_DEFAULT_PLATFORM
 bash scripts/k3s.sh connect
-ns=ferritin-valkey-$$-$RANDOM
-cluster() { kubectl --context ferritin "$@"; }
+ns=hemlin-valkey-$$-$RANDOM
+cluster() { kubectl --context hemlin "$@"; }
 here() { cluster -n "$ns" "$@"; }
-engine() { docker --context ferritin "$@"; }
+engine() { docker --context hemlin "$@"; }
 cluster create namespace "$ns"
 cleanup() {
   local rc=$?
@@ -40,6 +40,6 @@ for attempt in {1..15}; do
   if [[ $(here exec cache -- valkey-cli ping) == PONG ]]; then break; fi
   sleep 1
 done
-response=$(here exec client -- sh -ec 'printf "SET ferritin %s\r\nGET ferritin\r\nQUIT\r\n" "$1" | nc -w 5 cache 6379' sh "$ns")
+response=$(here exec client -- sh -ec 'printf "SET hemlin %s\r\nGET hemlin\r\nQUIT\r\n" "$1" | nc -w 5 cache 6379' sh "$ns")
 printf '%s\n' "$response" | tr -d '\r' | grep -Fx "$ns"
 echo "ARM64 client read back its key from AMD64 Valkey via Kubernetes DNS"

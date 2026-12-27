@@ -2,7 +2,7 @@
 # Mock both programs in a subshell. No Docker daemon, VM or socket needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-expected='unix:///mock-home/.ferritin-lima-v2/ferritin/sock/docker.sock'
+expected='unix:///mock-home/.hemlin-lima-hemlin/hemlin/sock/docker.sock'
 digest=$(printf '%064d' 1)
 cid=$(printf '%064d' 2)
 
@@ -12,28 +12,28 @@ docker() {
   case "$*" in
     'context ls --format {{.Name}}')
       echo colima
-      if [[ $mode != missing ]]; then echo ferritin; fi ;;
-    "context create ferritin --docker host=$expected") ;;
-    'context inspect ferritin --format {{.Endpoints.docker.Host}}')
+      if [[ $mode != missing ]]; then echo hemlin; fi ;;
+    "context create hemlin --docker host=$expected") ;;
+    'context inspect hemlin --format {{.Endpoints.docker.Host}}')
       if [[ $mode == collision ]]; then echo unix:///other; else echo "$expected"; fi ;;
-    '--context ferritin info --format {{.ID}}') echo ferritin-id ;;
-    '--context ferritin version --format '*|'--context ferritin info --format '*) ;;
-    '--context ferritin build --quiet -')
+    '--context hemlin info --format {{.ID}}') echo hemlin-id ;;
+    '--context hemlin version --format '*|'--context hemlin info --format '*) ;;
+    '--context hemlin build --quiet -')
       definition=$(cat)
       [[ $definition == *"echo $token > /www/index.html"* ]] || exit 32
       echo "sha256:$digest" ;;
-    '--context ferritin run --detach '*'--publish 127.0.0.1:8080:8080 sha256:'"$digest")
+    '--context hemlin run --detach '*'--publish 127.0.0.1:8080:8080 sha256:'"$digest")
       if [[ $mode == busy ]]; then exit 19; fi
       echo "$cid" ;;
-    "--context ferritin container rm --force $cid"|"--context ferritin image rm sha256:$digest") ;;
+    "--context hemlin container rm --force $cid"|"--context hemlin image rm sha256:$digest") ;;
     *) exit 31 ;;
   esac
 }
 
 limactl() {
-  [[ $LIMA_HOME == /mock-home/.ferritin-lima-v2 &&
-     $* == 'shell --workdir=/ ferritin docker --host unix:///var/run/docker.sock info --format {{.ID}}' ]] || exit 35
-  if [[ $mode == wrongengine ]]; then echo wrong-id; else echo ferritin-id; fi
+  [[ $LIMA_HOME == /mock-home/.hemlin-lima-hemlin &&
+     $* == 'shell --workdir=/ hemlin docker --host unix:///var/run/docker.sock info --format {{.ID}}' ]] || exit 35
+  if [[ $mode == wrongengine ]]; then echo wrong-id; else echo hemlin-id; fi
 }
 
 curl() {
@@ -53,7 +53,7 @@ exercise() {
   set +e
   trace=$(
     exec 3>&1 2>&1
-    export HOME=/mock-home DOCKER_CONTEXT=colima DOCKER_HOST=unix:///wrong FERRITIN_INSTANCE=ferritin
+    export HOME=/mock-home DOCKER_CONTEXT=colima DOCKER_HOST=unix:///wrong HEMLIN_INSTANCE=hemlin
     unset HEMVM_INSTANCE HEMLIN_INSTANCE
     export BUILDX_BUILDER=elsewhere BUILDKIT_HOST=tcp://wrong
     source scripts/docker.sh "$op"
@@ -64,17 +64,17 @@ exercise() {
 }
 
 exercise missing connect 0
-[[ $trace == *"context create ferritin --docker host=$expected"* ]]
+[[ $trace == *"context create hemlin --docker host=$expected"* ]]
 exercise ready connect 0
-[[ $trace != *"context create"* && $trace == *"--context ferritin version"* ]]
+[[ $trace != *"context create"* && $trace == *"--context hemlin version"* ]]
 exercise unavailable connect 1
 [[ $trace != *"context create"* ]]
 exercise collision connect 1
-[[ $trace != *"--context ferritin"* && $trace != *"context create"* ]]
+[[ $trace != *"--context hemlin"* && $trace != *"context create"* ]]
 exercise collision smoke 1
-[[ $trace != *"--context ferritin"* ]]
+[[ $trace != *"--context hemlin"* ]]
 exercise wrongengine smoke 1
-[[ $trace != *"--context ferritin build"* ]]
+[[ $trace != *"--context hemlin build"* ]]
 exercise ready smoke 0
 [[ $trace == *"container rm --force $cid"*"image rm sha256:$digest"* ]]
 exercise stale smoke 1
@@ -85,18 +85,10 @@ exercise ready benchmark 0
 [[ $(grep -c 'ping_seconds' <<<"$trace") == 5 ]]
 exercise ready unknown 2
 
-# Context selection is read-only. Reuse the old context only for its own socket.
+# The native endpoint has one canonical context name.
 (
   source scripts/lib-instance.sh
-  docker() {
-    [[ $* == 'context inspect ferritin-native --format {{.Endpoints.docker.Host}}' ]] || return 31
-    [[ $mode != missing ]] || return 1
-    printf '%s\n' "$expected"
-  }
-  mode=ready
-  [[ $(hemlin_native_context "$expected") == ferritin-native ]]
-  [[ $(hemlin_native_context unix:///other) == hemlin-native ]]
-  mode=missing
-  [[ $(hemlin_native_context "$expected") == hemlin-native ]]
+  [[ $(hemvm_native_context "$expected") == hemlin-native ]]
+  [[ $(hemvm_native_context unix:///other) == hemlin-native ]]
 )
 echo "Docker context, isolation, smoke cleanup and benchmark tests passed"

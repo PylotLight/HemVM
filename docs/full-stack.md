@@ -5,16 +5,16 @@ every layer of the fleet, so any layer breakage shows up as a visible
 failure instead of a guess.
 
 ```
-Mac (ferritin-host layer)
+Mac (HemVM host layer)
   curl http://127.0.0.1:18081
     │  SSH mux tunnel — scripts/k3s.sh connect
     │  -L 18081:GUEST_IP:8081   (tunnel also carries 16443->6443, 18082->8082)
     ▼
-ferritin VM (ferritin-vm layer — lima 2.3.2 + VZ today)
+HemVM (VM manager layer — lima 2.3.2 + VZ today)
   guest networking, eth0 = 192.168.5.15 at write time
     ▼
-guest OS (the OS layer — Fedora 45 reference today, ferritin-os in production)
-  k3s node "ferritin" (v1.37.4+k3s1)
+guest OS (the OS layer — Fedora 45 reference today, hemlin-os in production)
+  k3s node "hemlin" (v1.37.4+k3s1)
     ▼
 k3s ServiceLB (svclb-nginx pod, kube-system)
   binds hostPort 8081 on the node via NETFILTER
@@ -46,14 +46,14 @@ directly as a hostPort.
 bash scripts/k3s.sh connect
 
 # 2. deploy
-limactl copy deploy/nginx.yaml ferritin:/tmp/nginx.yaml
-limactl shell ferritin -- sudo k3s kubectl apply -f /tmp/nginx.yaml
+limactl copy deploy/nginx.yaml hemlin:/tmp/nginx.yaml
+limactl shell hemlin -- sudo k3s kubectl apply -f /tmp/nginx.yaml
 
 # 3. reach it
 curl http://127.0.0.1:18081        # Welcome to nginx!
 ```
 
-Tear down with `limactl shell ferritin -- sudo k3s kubectl delete -f
+Tear down with `limactl shell hemlin -- sudo k3s kubectl delete -f
 /tmp/nginx.yaml`. For other ServiceLB TCP ports while the showcase lives:
 `bash scripts/k3s.sh forward GUEST_PORT HOST_PORT` (lasts until Ctrl-C).
 
@@ -70,7 +70,7 @@ Tear down with `limactl shell ferritin -- sudo k3s kubectl delete -f
    for the SSH port — go through limactl/`k3s.sh`, never a pinned number.
 3. **svclb hostPort contention.** Two LoadBalancer services wanting the same
    port collide on the node's hostPorts; the CI k3s stage prunes stray
-   `ferritin-test-*` namespaces for exactly this reason. The CI per-arch
+   `hemlin-test-*` namespaces for exactly this reason. The CI per-arch
    workloads run on 8083 (arm64) and 8082 (amd64) — forwards 18083/18082 —
    so 8081/18081 stays free for the nginx showcase. Before the demo
    deployments were pruned, `curl 127.0.0.1:18081/18082` returned 000 —
@@ -85,11 +85,11 @@ Tear down with `limactl shell ferritin -- sudo k3s kubectl delete -f
    with fixed forwards; `k3s.sh disconnect` unwinds it, and `connect`
    refuses to double-open (only the invocation that created the master
    unwinds it on failure).
-7. **Layer naming** (docs/stack-map.md): Mac side = ferritin-host
-   (k3s.sh + limactl); VM engine = ferritin-vm (lima consumed today, native
-   VZ manager the north star); guest = the OS layer (Fedora 45 reference
-   today, ferritin-os the production target); management plane = Blood /
-   ferritin-nasd. The showcase exercises the first four; nasd governs
+7. **Layer naming** (docs/stack-map.md): Mac side = HemVM host
+   (k3s.sh + limactl); VM engine = HemVM (lima consumed today, native
+   `hemvm-vm` the north star); guest = the OS layer (Fedora 45 reference
+   today, hemlin-os the production target); management plane = Blood /
+   hemlin-nasd. The showcase exercises the first four; nasd governs
    disks/shares/users underneath.
 8. **Display note** (P1): the lima display window is aspect-locked to the
    guest scanout — run `scripts/display-fit.sh` after each guest start.

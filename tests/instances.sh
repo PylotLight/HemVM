@@ -6,16 +6,16 @@
 # the overnight evidence in docs/instances.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ -f "$HOME/.ferritin-lima-v2/ferritin/lima.yaml" ]] ||
-  { echo "No ferritin guest to clone" >&2; exit 1; }
+[[ -f "$HOME/.hemlin-lima-hemlin/hemlin/lima.yaml" ]] ||
+  { echo "No hemlin guest to clone" >&2; exit 1; }
 name=citest
 source scripts/lib-instance.sh
-home=$(ferritin_home "$name")
+home=$(hemvm_home "$name")
 # Idempotent pre-clean: an absent guest deletes with a message, rc 0.
 bash scripts/vm.sh delete "$name" >/dev/null
 rm -rf -- "$home"
-home=$(ferritin_home "$name")
-bash scripts/vm.sh clone ferritin "$name"
+home=$(hemvm_home "$name")
+bash scripts/vm.sh clone hemlin "$name"
 [[ -f "$home/$name/lima.yaml" ]] ||
   { echo "Clone left no config behind" >&2; exit 1; }
 cmp vm/lima.yaml "$home/$name/lima.yaml"
