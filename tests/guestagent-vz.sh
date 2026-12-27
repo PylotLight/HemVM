@@ -74,12 +74,7 @@ printf '\000\000\000\000\000' | curl -q --noproxy '*' --http2-prior-knowledge \
   -D "$tmp/headers" -o "$tmp/body" -H 'Content-Type: application/grpc' \
   -H 'te: trailers' --data-binary @- http://localhost/GuestService/GetInfo
 tr -d '\r' < "$tmp/headers" | grep -Ei '^HTTP/2 200( |$)' >/dev/null
-tr -d '\r' < "$tmp/headers" | grep -Ei '^grpc-status:[[:space:]]*0[[:space:]]*OUTER
-) || rc=$?
-sed '/^FERRITIN_GUESTAGENT_FRAME /d' <<< "$output"
-(( rc == 0 )) || exit "$rc"
-grep -q '^FERRITIN_GUESTAGENT_VSOCK_CONNECTED ' <<< "$output"
-grep -Eq '^FERRITIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=[1-9][0-9]*$' <<< "$output" >/dev/null
+tr -d '\r' < "$tmp/headers" | grep -Ei '^grpc-status:[[:space:]]*0[[:space:]]*$' >/dev/null
 printf 'FERRITIN_GUESTAGENT_FRAME '
 od -An -v -tx1 "$tmp/body" | tr -d ' \n'
 echo
