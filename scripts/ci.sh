@@ -95,7 +95,7 @@ record() { # record <result> <name> <seconds> <detail>
 
 checked_stage() {
   case $1 in
-    cli-lifecycle|guestagent-vz|lima-offline|native-qemu|ferritin-in-ferritin)
+    cli-lifecycle|guestagent-vz|lima-offline|native-qemu|ferritin-in-ferritin|blood-console)
       bash scripts/build-cli.sh || return 1 ;;
   esac
   case $1 in
@@ -170,6 +170,14 @@ if want blood-cli; then
       blood build --release ${blood_flags} -o ../bin/hemvm"
   else
     skip blood-cli "no blood or toolchain 0.0.25, or no lifecycle CLI here"
+  fi
+fi
+if want blood-console; then
+  if blood_ok && [[ -d vm/console ]]; then
+    run blood-console bash -c "cd vm/console && blood check && blood test && blood lint &&
+      blood build --release ${blood_flags} -o ../../bin/HemVM.app/Contents/MacOS/HemVM"
+  else
+    skip blood-console "no blood or toolchain 0.0.25, or no Mac console here"
   fi
 fi
 if want blood-boot; then
