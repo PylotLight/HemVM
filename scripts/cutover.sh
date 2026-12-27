@@ -96,7 +96,9 @@ require_native() {
   [[ -S $NSOCK && -f $NKUBE ]] || fail "native docker.sock/kubeconfig missing"
 }
 require_backup() {
-  [[ -f $BACKUP/MANIFEST ]] || fail "no backup at $BACKUP — run 'cutover.sh backup'"
+  [[ -s $BACKUP/MANIFEST ]] || fail "no complete backup at $BACKUP — run 'cutover.sh backup'"
+  (cd "$BACKUP" && shasum -a 256 --strict --quiet -c MANIFEST) ||
+    fail "backup checksum verification failed at $BACKUP"
 }
 
 # wait_ready <console-offset> — the boot marker, the portal, the Docker
@@ -125,7 +127,7 @@ wait_ready() {
   [[ $ok == OK ]] || fail "Docker never answered on $NSOCK"
   while (( attempt < 45 )); do
     attempt=$((attempt + 1))
-    if nkubectl get --raw=/healthz >/dev/null 2>&1; then
+    if nkubectl --request-timeout=5s get --raw=/healthz >/dev/null 2>&1; then
       stable=$((stable + 1))
       (( stable >= 3 )) && break
     else
@@ -160,7 +162,7 @@ cmd_start() {
   # process group (a completing background command TERMs its stragglers,
   # and nohup only covers SIGHUP).
   python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-    bin/ferritin native run >>"$SUPERVISOR_LOG" 2>&1 &
+    bin/ferritin native run --instance "$NATIVE" >>"$SUPERVISOR_LOG" 2>&1 &
   echo $! >"$SUPERVISOR_PID"
   wait_ready "$offset"
   echo "Reference instance ready: pid $(cat "$SUPERVISOR_PID"), guest $(native_ip)"
@@ -186,7 +188,7 @@ rootfs_has() {
 # failures: the profile documents what the legacy guest still supplies.
 cmd_gates() {
   require_native
-  local ip; ip=$(native_ip)
+  rootfs_has / || fail "cannot inspect $ROOTFS with $DEBUGFS"
   echo "== Gate 4 — cutover gates (reference instance $(cat "$SUPERVISOR_PID" 2>/dev/null)) =="
 
   echo "-- A1 AMD64 execution"
@@ -196,36 +198,36 @@ cmd_gates() {
     echo "A1 profile: no qemu-x86_64 in the runtime rootfs"
   fi
   local binfmt
-  binfmt=$(nssh 'ls /proc/sys/fs/binfmt_misc/ 2>/dev/null | grep -v "^status$\|^register$\|^-" | tr "\n" " "' || true)
+  binfmt=$(nssh 'if [ -d /proc/sys/fs/binfmt_misc ]; then ls /proc/sys/fs/binfmt_misc/; fi' |
+    awk '$0 != "status" && $0 != "register" {printf "%s ", $0}')
   if [[ -n ${binfmt// /} ]]; then
     echo "A1 runtime: binfmt handlers: $binfmt"
   else
     echo "A1 runtime: no binfmt handlers registered"
   fi
   local amd64
-  amd64=$(ndocker run --rm --platform linux/amd64 busybox:1.37.0-musl uname -m 2>&1 | tail -1) || true
-  if [[ $amd64 == aarch64 || $amd64 == x86_64 ]]; then
-    echo "A1 runtime: AMD64 container executed as $amd64"
+  if amd64=$(ndocker run --rm --platform linux/amd64 busybox:1.37.0-musl uname -m 2>&1); then
+    [[ $(tail -1 <<<"$amd64") == x86_64 ]] || fail "unexpected AMD64 uname result ($amd64)"
+    echo "A1 verdict: PASS — AMD64 container executed as x86_64"
+  elif [[ $amd64 == *'exec format error'* ]]; then
+    echo "A1 verdict: ABSENT — AMD64 container refused ($(tail -1 <<<"$amd64"))"
   else
-    echo "A1 runtime: AMD64 container refused ($amd64)"
+    fail "AMD64 probe could not run ($amd64)"
   fi
   local legacy_binfmt
   legacy_binfmt=$(legacy 'ls /proc/sys/fs/binfmt_misc/ 2>/dev/null | grep -c qemu' || true)
   echo "A1 legacy contrast: $legacy_binfmt qemu binfmt handlers on the Fedora guest"
-  echo "A1 verdict: ABSENT — AMD64 execution rides qemu-user on the legacy guest only"
 
   echo "-- A2 mounts"
   local state_mount
-  state_mount=$(nssh 'grep " /run/state " /proc/mounts' || true)
-  if [[ $state_mount == *"/run/state"* && $state_mount == *" rw"* ]]; then
-    echo "A2 state disk: $state_mount"
-  else
-    echo "A2 state disk: UNEXPECTED ($state_mount)"
-  fi
+  state_mount=$(nssh 'cat /proc/mounts') || fail "cannot read native mounts"
   local host_mounts
-  host_mounts=$(nssh 'grep -cE "virtiofs|9p|fuse" /proc/mounts' || true)
-  echo "A2 host/project mounts: $host_mounts (lima virtiofs workspace only — ferritin-vm has no directory mounts)"
-  echo "A2 verdict: PASS state disk (rw, persisted by gate 3); host mounts ABSENT by design"
+  host_mounts=$(awk '$3 ~ /^(virtiofs|9p|fuse($|\.))/ {count++} END {print count+0}' <<<"$state_mount")
+  state_mount=$(awk '$1 == "/dev/vdb" && $2 == "/run/state" && $3 == "ext4" && $4 ~ /(^|,)rw(,|$)/' <<<"$state_mount")
+  [[ -n $state_mount ]] || fail "A2 requires a read-write /dev/vdb ext4 mount at /run/state"
+  echo "A2 state disk: $state_mount"
+  echo "A2 host/project mounts: $host_mounts"
+  echo "A2 verdict: PASS — state disk mounted read-write"
 
   echo "-- A3 NAS accounts + storage privileges"
   local tools="useradd:"
@@ -238,12 +240,14 @@ cmd_gates() {
   rootfs_has /sbin/mkfs.ext4 && tools+="present" || tools+="absent"
   echo "A3 image tools: $tools"
   local nasd_user
-  nasd_user=$(nssh 'ps | grep "[f]erritin-nasd"' || true)
-  echo "A3 daemon: ${nasd_user:-not running} — no privileged socket helper in the profile"
+  nasd_user=$(nssh 'ps' | awk '$0 ~ /[f]erritin-nasd/')
+  [[ -n $nasd_user ]] || fail "A3 NAS daemon is missing from the process list"
+  echo "A3 daemon: $nasd_user"
   local api
-  api=$(curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users 2>/dev/null) || true
-  echo "A3 portal: /api/users answered${api:+ (${#api} bytes)}"
-  echo "A3 verdict: PARTIAL — portal + state serve; accounts/mkfs/share services need the legacy helper"
+  api=$(curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users) ||
+    fail "A3 portal /api/users did not answer"
+  echo "A3 portal: /api/users answered (${#api} bytes)"
+  echo "A3 verdict: PARTIAL — portal answers; privileged NAS operations require separate qualification"
 
   echo "-- A4 NFS/Samba clients"
   local srv="nfsd:"
@@ -258,32 +262,40 @@ cmd_gates() {
   # busybox has no netstat/ss — /proc/net/tcp is the kernel truth (the
   # listening sockets: 0801=2049 NFS, 01BB=445 and 008B=139 SMB).
   local listeners
-  listeners=$(nssh 'grep -cE ":(0801|01BB|008B) " /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -F: "{s+=\$NF} END {print s+0}"' || true)
+  listeners=$(nssh 'cat /proc/net/tcp /proc/net/tcp6' |
+    awk '$2 ~ /:(0801|01BB|008B)$/ && $4 == "0A" {count++} END {print count+0}')
   echo "A4 runtime: $listeners share listeners in the guest"
   local legacy_share
   legacy_share=$(legacy 'ss -tln 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
   echo "A4 legacy contrast: $legacy_share share listeners on the Fedora guest"
-  echo "A4 verdict: ABSENT — NFS/Samba server+client land with the share services"
+  if (( listeners == 0 )); then
+    echo "A4 verdict: ABSENT — no native NFS/Samba listeners"
+  else
+    echo "A4 verdict: PARTIAL — listeners observed; client access requires separate qualification"
+  fi
   echo "== gates recorded =="
 }
 
 # Verb B — inventory + backup of the legacy state.
 cmd_backup() {
   legacy 'docker info --format "{{.Name}}"' >/dev/null || fail "legacy Docker is down"
-  bash scripts/k3s.sh connect >/dev/null
   echo "== Backup of the legacy guest state -> $BACKUP =="
 
   # Quiesce: only k3s-served containers may run, and no share client may
   # hold an established write session. The database probes are the writers
   # to check.
   local writers
-  writers=$(ldocker ps --format '{{.Names}}' | grep -vc '^k8s_' || true)
+  writers=$(ldocker ps --format '{{.Names}}' | awk '!/^k8s_/ {count++} END {print count+0}')
   local sessions
-  sessions=$(legacy 'ss -tn state established 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
+  sessions=$(legacy 'ss -Htn state established' |
+    awk '/:(2049|445|139)([[:space:]]|$)/ {count++} END {print count+0}')
   echo "B quiesce: $writers non-k3s containers running, $sessions share sessions"
-  (( writers == 0 )) || echo "B quiesce: WARNING — non-k3s containers are writing"
+  (( writers == 0 && sessions == 0 )) || fail "quiesce legacy containers and share clients before taking the backup"
 
-  mkdir -p "$BACKUP"/{volumes,images,cluster,nas}
+  mkdir -p "$(dirname "$BACKUP")"
+  mkdir "$BACKUP" || fail "choose a fresh FERRITIN_CUTOVER_BACKUP directory"
+  mkdir "$BACKUP"/{volumes,images,cluster,nas}
+  bash scripts/k3s.sh connect >/dev/null
 
   echo "B images"
   ldocker images --format '{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' |
@@ -294,14 +306,17 @@ cmd_backup() {
   local refs dangling
   refs=$(awk -F'\t' '$1 !~ /:<none>$/ {print $1}' "$BACKUP/images/list.txt" | sort -u)
   dangling=$(awk -F'\t' '$1 ~ /:<none>$/ {print $2}' "$BACKUP/images/list.txt" | sort -u)
-  ldocker save $refs $dangling >"$BACKUP/images/all.tar"
+  if [[ -n $refs || -n $dangling ]]; then
+    ldocker save $refs $dangling >"$BACKUP/images/all.tar"
+  fi
 
   echo "B volumes"
   ldocker volume ls -q | sort >"$BACKUP/volumes/list.txt"
   wc -l <"$BACKUP/volumes/list.txt" | tr -d ' ' | xargs echo "B   volumes:"
   local v
   while read -r v; do
-    ldocker run --rm -v "$v":/v busybox:latest tar cf - -C /v . >"$BACKUP/volumes/$v.tar"
+    ldocker volume inspect "$v" >/dev/null
+    ldocker run --rm -v "$v":/v:ro busybox:latest tar cf - -C /v . >"$BACKUP/volumes/$v.tar"
   done <"$BACKUP/volumes/list.txt"
 
   echo "B cluster"
@@ -316,8 +331,9 @@ cmd_backup() {
   # reloads keep them that way, so read them through sudo.
   legacy 'sudo -n tar cf - -C /var/lib/ferritin state.json disks exports' >"$BACKUP/nas/nas.tar"
 
-  ( cd "$BACKUP" && find . -type f ! -name MANIFEST -print0 | sort -z |
-    xargs -0 shasum -a 256 ) >"$BACKUP/MANIFEST"
+  ( cd "$BACKUP" && find volumes images cluster nas -type f -print0 | sort -z |
+    xargs -0 shasum -a 256 ) >"$BACKUP/MANIFEST.pending"
+  mv "$BACKUP/MANIFEST.pending" "$BACKUP/MANIFEST"
   echo "B done: $(find "$BACKUP" -type f | wc -l | tr -d ' ') files, $(du -sh "$BACKUP" | cut -f1)"
 }
 
@@ -328,14 +344,15 @@ cmd_replay() {
   echo "== Replay $BACKUP -> $NATIVE =="
 
   echo "C images"
-  ndocker load <"$BACKUP/images/all.tar"
+  if [[ -s $BACKUP/images/list.txt ]]; then
+    ndocker load <"$BACKUP/images/all.tar"
+  fi
 
   echo "C volumes"
   local v
   while read -r v; do
     ndocker volume inspect "$v" >/dev/null 2>&1 || ndocker volume create "$v" >/dev/null
-    ldocker run --rm -v "$v":/v busybox:latest tar cf - -C /v . |
-      ndocker run --rm -i -v "$v":/v busybox:1.37.0-musl tar xf - -C /v
+    ndocker run --rm -i -v "$v":/v busybox:1.37.0-musl tar xf - -C /v <"$BACKUP/volumes/$v.tar"
     echo "C   $v restored"
   done <"$BACKUP/volumes/list.txt"
 
@@ -343,16 +360,9 @@ cmd_replay() {
   nkubectl apply -f deploy/nginx.yaml
   # The export carries the legacy resourceVersion/status — strip the
   # volatile metadata so the restore cannot race the live objects.
-  python3 -c '
-import json, sys
-doc = json.load(sys.stdin)
-for item in doc.get("items", []):
-    md = item.setdefault("metadata", {})
-    for key in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
-        md.pop(key, None)
-    item.pop("status", None)
-json.dump(doc, sys.stdout)
-' <"$BACKUP/cluster/crds.json" | nkubectl apply -f -
+  jq '.items |= map(del(.metadata.resourceVersion, .metadata.uid,
+    .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields,
+    .status))' "$BACKUP/cluster/crds.json" | nkubectl apply -f -
   nkubectl -n default rollout status deployment/nginx --timeout=180s
 
   echo "C NAS state"
@@ -369,7 +379,8 @@ json.dump(doc, sys.stdout)
 
 digest_list() { # digest_list <docker-host-argv...> <volume>
   local host=$1 v=$2
-  docker --host "$host" run --rm -v "$v":/v busybox:1.37.0-musl \
+  docker --host "$host" volume inspect "$v" >/dev/null || return 1
+  docker --host "$host" run --rm -v "$v":/v:ro busybox:1.37.0-musl \
     sh -ec 'find /v -type f -exec sha256sum {} + | sort'
 }
 
@@ -431,15 +442,19 @@ cmd_verify() {
   (( bad == 0 )) || fail "$bad volumes differ"
 
   echo "E images"
-  # -a: the dangling refs restore untagged, exactly as they are on the
-  # legacy guest.
-  ndocker images -a --format '{{.ID}}' | sort -u >"$NATIVE/.verify-image-ids"
-  local missing=0 repo id
+  local images image_ids missing=0 repo id
+  images=$(ndocker images -a --format '{{.Repository}}:{{.Tag}}\t{{.ID}}' |
+    awk 'BEGIN {FS = OFS = "\t"} {sub(/^sha256:/, "", $2); print}')
+  image_ids=$(cut -f2 <<<"$images")
   while IFS=$'\t' read -r repo id _; do
-    id=${id#sha256:}
-    grep -qx "$id" "$NATIVE/.verify-image-ids" || { echo "E   MISSING $repo"; missing=$((missing + 1)); }
+    if [[ $repo == *':<none>' ]]; then
+      grep -Fxq "${id#sha256:}" <<<"$image_ids" && continue
+    else
+      grep -Fxq "$repo"$'\t'"${id#sha256:}" <<<"$images" && continue
+    fi
+    echo "E   MISSING $repo ($id)"
+    missing=$((missing + 1))
   done <"$BACKUP/images/list.txt"
-  rm -f "$NATIVE/.verify-image-ids"
   (( missing == 0 )) || fail "$missing backup images are missing on the native instance"
 
   echo "E readiness: docker, k3s, ServiceLB, portal, NAS state, volumes, images — all green"
@@ -451,6 +466,8 @@ cmd_switch() {
   local ok
   ok=$(curl -q --noproxy '*' -fsS --max-time 3 --unix-socket "$NSOCK" http://localhost/_ping) || true
   [[ $ok == OK ]] || fail "Docker socket not answering"
+  ndocker info --format 'engine={{.Name}}' | grep -qx 'engine=ferritin' ||
+    fail "wrong engine behind the new context"
   local names
   names=$(docker context ls --format '{{.Name}}')
   if ! grep -Fxq ferritin-native <<<"$names"; then
@@ -460,8 +477,6 @@ cmd_switch() {
   host=$(docker context inspect ferritin-native --format '{{.Endpoints.docker.Host}}')
   [[ $host == "unix://$NSOCK" ]] || fail "the ferritin-native context points elsewhere ($host)"
   docker context use ferritin-native >/dev/null
-  ndocker info --format 'engine={{.Name}}' | grep -qx 'engine=ferritin' ||
-    fail "wrong engine behind the new context"
   cat <<EOF
 == Clients switched ==
 Portal        http://127.0.0.1:28199        (reference; legacy 18199 stays for rollback)
