@@ -1,0 +1,648 @@
+#include "../nasd/hemlin_host.c"
+#include <assert.h>
+
+/* The test binary also stands in for lsblk and the Phase-2 write verbs on
+ * a private PATH (symlinked per tool name by scripts/test-host.sh). */
+static int fixture(int argc, char **argv) {
+    assert(argc == 6 && !strcmp(argv[1], "-P") && !strcmp(argv[2], "-b"));
+    assert(!strcmp(argv[5], "NAME,SIZE,TYPE,MOUNTPOINT,TRAN,MODEL,PKNAME,RO"));
+    const char *mode = getenv("FIXTURE");
+    if (mode && !strcmp(mode, "replay")) {
+        int ch;
+        while ((ch = getchar()) != EOF) putchar(ch);
+        return ferror(stdin) || ferror(stdout);
+    }
+    if (!strcmp(mode, "fail")) return 2;
+    if (!strcmp(mode, "empty")) return 0;
+    if (!strcmp(mode, "freedisk")) {
+        /* Two unmounted whole disks: one writable, one read-only. Neither
+         * is "free" on evidence alone — that is the point. */
+        puts("NAME=\"vdb\" SIZE=\"1099511627776\" TYPE=\"disk\" MOUNTPOINT=\"\" TRAN=\"sata\" MODEL=\"Spinny\" PKNAME=\"\" RO=\"0\"");
+        puts("NAME=\"vdc\" SIZE=\"549755813888\" TYPE=\"disk\" MOUNTPOINT=\"\" TRAN=\"usb\" MODEL=\"Stick\" PKNAME=\"\" RO=\"1\"");
+        return 0;
+    }
+    puts("NAME=\"vda\" SIZE=\"8589934592\" TYPE=\"disk\" MOUNTPOINT=\"\" TRAN=\"\" MODEL=\"VM disk\" PKNAME=\"\" RO=\"0\"");
+    if (!strcmp(mode, "nul")) putchar(0);
+    if (!strcmp(mode, "blank")) puts("");
+    const char *size = !strcmp(mode, "invalid") ? "bad" :
+                       !strcmp(mode, "overflow") ? "18446744073709551616" : "4096";
+    printf("NAME=\"vda1\" SIZE=\"%s\" TYPE=\"part\" ", size);
+    if (strcmp(mode, "missing")) printf("MOUNTPOINT=\"/\" ");
+    printf("TRAN=\"\" MODEL=\"\" PKNAME=\"vda\" RO=\"%s", !strcmp(mode, "unknown") ? "?" : "1");
+    if (strcmp(mode, "quote")) putchar('"');
+    if (!strcmp(mode, "extra")) printf(" RO=\"0\"");
+    if (strcmp(mode, "truncated")) putchar('\n');
+    return 0;
+}
+
+static const char *tool_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+/* Write-verb stand-ins record their argv array so tests assert exactly what
+ * the allowlist executed. losetup --show answers with a loop device. */
+static void record(const char *tool, int argc, char **argv) {
+    const char *log = getenv("HEMLIN_FIXTURE_LOG");
+    if (!log || !*log) return;
+    FILE *f = fopen(log, "a");
+    if (!f) return;
+    fprintf(f, "%s", tool);
+    for (int i = 1; i < argc; i++) fprintf(f, " %s", argv[i]);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void reset_log(void) {
+    const char *log = getenv("HEMLIN_FIXTURE_LOG");
+    if (log && *log) {
+        FILE *f = fopen(log, "w");
+        if (f) fclose(f);
+    }
+}
+
+static char *read_log(void) {
+    const char *log = getenv("HEMLIN_FIXTURE_LOG");
+    if (!log || !*log) return strdup("");
+    FILE *f = fopen(log, "r");
+    if (!f) return strdup("");
+    static char buf[65536];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return buf;
+}
+
+static int count_in_log(const char *needle) {
+    char *log = read_log();
+    int n = 0;
+    for (const char *p = log; (p = strstr(p, needle)) != NULL; p += strlen(needle)) n++;
+    return n;
+}
+
+static void check(const char *request, const char *status, const char *body) {
+    int fds[2];
+    assert(pipe(fds) == 0);
+    handle_client(fds[1], request, strlen(request));
+    char buf[4096];
+    ssize_t n = read(fds[0], buf, sizeof(buf)-1);
+    assert(n > 0);
+    buf[n] = 0;
+    close(fds[0]);
+    if (!strstr(buf, status) || !strstr(buf, body)) {
+        fprintf(stderr, "check failed for %.60s\nexpected: %s / %s\ngot:\n%s\n",
+                request, status, body, buf);
+    }
+    assert(strstr(buf, status) && strstr(buf, body));
+    if (!strcmp(status, "503")) assert(!strstr(buf, "\"devices\""));
+}
+
+#define JOB(v) "POST /api/jobs HTTP/1.1\r\n\r\n{\"verb\":\"" v "\"}"
+#define USERS_GET "GET /api/users HTTP/1.1\r\n\r\n"
+int main(int argc, char **argv) {
+    const char *tool = tool_name(argv[0]);
+    if (argc > 1) {
+        if (!strcmp(tool, "lsblk")) return fixture(argc, argv);
+        record(tool, argc, argv);
+        if (getenv("FAIL_TOOL") && !strcmp(tool, getenv("FAIL_TOOL"))) return 1;
+        if (!strcmp(tool, "userdel") && getenv("TEST_USERDEL_EXIT"))
+            return atoi(getenv("TEST_USERDEL_EXIT"));
+        if (!strcmp(tool, "losetup")) {
+            if (argc == 3 && !strcmp(argv[1], "/dev/loop9") &&
+                getenv("HEMLIN_LOSETUP_BACKING")) return 1; /* busy */
+            if (argc == 6 && !strcmp(argv[1], "--list") &&
+                !strcmp(argv[2], "--noheadings") && !strcmp(argv[3], "--output") &&
+                !strcmp(argv[4], "NAME,BACK-MAJ,BACK-MIN,BACK-INO") &&
+                !strcmp(argv[5], "/dev/loop9")) {
+                const char *backing = getenv("HEMLIN_LOSETUP_BACKING");
+                if (backing && *backing && strchr(backing, '\n')) {
+                    puts("/dev/loop9 0 0 0");
+                    puts("/dev/loop9 0 0 0");
+                    return 0;
+                }
+                struct stat st;
+                if (backing && *backing && !stat(backing, &st))
+                    printf("/dev/loop9 %llu %llu %llu\n",
+                           (unsigned long long)major(st.st_dev),
+                           (unsigned long long)minor(st.st_dev),
+                           (unsigned long long)st.st_ino);
+                else
+                    puts("/dev/loop9 0 0 0");
+                return 0;
+            }
+            for (int i = 1; i < argc; i++)
+                if (!strcmp(argv[i], "--show") || !strcmp(argv[i], "-s")) {
+                    puts("/dev/loop9");
+                    if (getenv("TEST_ATTACH_FAIL")) return 1;
+                    break;
+                }
+        }
+        return 0;
+    }
+    const char *inventory = "GET /api/inventory HTTP/1.1\r\n\r\n";
+    setenv("FIXTURE", "ok", 1);
+    check(inventory, "200 OK", "\"size\":8589934592");
+    check(inventory, "200 OK", "\"parent\":\"\",\"read_only\":false},{\"name\":\"vda1\"");
+    check(inventory, "200 OK", "\"mountpoint\":\"/\",\"tran\":\"\",\"model\":\"\",\"parent\":\"vda\",\"read_only\":true");
+    check(JOB("lsblk"), "200 OK", "\"state\":\"done\"");
+    check(JOB("unknown"), "404", "unknown verb");
+    check("POST /api/jobs-extra HTTP/1.1\r\n\r\n", "404", "error");
+    setenv("FIXTURE", "fail", 1);
+    check(inventory, "503", "unavailable");
+    check(JOB("lsblk"), "200 OK", "\"state\":\"error\"");
+    check("GET /api/jobs HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"error\"");
+    setenv("FIXTURE", "empty", 1);
+    check(inventory, "200 OK", "{\"devices\":[]}");
+    setenv("FIXTURE", "nul", 1);
+    check(inventory, "503", "unavailable");
+    const char *invalid[] = {"invalid", "overflow", "blank", "missing", "quote", "extra", "truncated", "unknown", NULL};
+    for (int i = 0; invalid[i]; i++) {
+        setenv("FIXTURE", invalid[i], 1);
+        check(inventory, "503", "invalid disk inventory");
+    }
+
+    /* users: desired state, allowlisted argv, passwd facts, drift, refusal */
+    char tpl[] = "/tmp/hemlin-test.XXXXXX";
+    char *dir = mkdtemp(tpl);
+    assert(dir);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/passwd", dir);
+    FILE *pf = fopen(path, "w");
+    assert(pf);
+    fputs("root:x:0:0:root:/root:/bin/sh\n", pf);
+    fclose(pf);
+    setenv("HEMLIN_STATE", dir, 1);
+    setenv("HEMLIN_PASSWD", path, 1);
+    snprintf(path, sizeof(path), "%s/log", dir);
+    setenv("HEMLIN_FIXTURE_LOG", path, 1);
+    reset_log();
+    /* alice: not yet on the system — useradd creates her, then passwd knows her */
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"alice\"}", "200 OK", "\"state\":\"done\"");
+    assert(strstr(read_log(), "useradd -m alice\n"));
+    snprintf(path, sizeof(path), "%s/passwd", dir);
+    pf = fopen(path, "a");
+    assert(pf);
+    fputs("alice:x:1001:1001:Alice:/home/alice:/bin/bash\n", pf);
+    fclose(pf);
+    check(USERS_GET, "200 OK", "\"name\":\"alice\",\"uid\":1001");
+    check(USERS_GET, "200 OK", "\"home\":\"/home/alice\",\"shell\":\"/bin/bash\",\"exists\":true}");
+    /* bob: managed but never created — drift shows as exists:false */
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"bob\"}", "200 OK", "\"state\":\"done\"");
+    check(USERS_GET, "200 OK", "{\"users\":[{\"name\":\"alice\",\"uid\":1001");
+    check(USERS_GET, "200 OK", "{\"name\":\"bob\",\"exists\":false}]}");
+    check("GET /api/jobs HTTP/1.1\r\n\r\n", "200 OK", "\"verb\":\"user-add\"");
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"bob\"}", "409", "already managed");
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"root\"}", "409", "exists on the system");
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"Al ice\"}", "400", "invalid user name");
+    check("POST /api/users HTTP/1.1\r\n\r\n{}", "400", "name required");
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"9x\"}", "400", "invalid user name");
+    check("DELETE /api/users/ghost HTTP/1.1\r\n\r\n", "404", "unknown user");
+    check("DELETE /api/users/Alice HTTP/1.1\r\n\r\n", "400", "invalid user name");
+    setenv("TEST_USERDEL_EXIT", "12", 1);
+    check("DELETE /api/users/alice HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"error\"");
+    check("DELETE /api/users/bob HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    unsetenv("TEST_USERDEL_EXIT");
+    assert(strstr(read_log(), "userdel -r bob\n"));
+    check(USERS_GET, "200 OK", "{\"users\":[{\"name\":\"alice\",\"uid\":1001");
+    check("DELETE /api/users/alice HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    assert(strstr(read_log(), "userdel -r alice\n"));
+    check(USERS_GET, "200 OK", "{\"users\":[]}");
+    snprintf(path, sizeof(path), "%s/state.json", dir);
+    FILE *sf = fopen(path, "r");
+    assert(sf);
+    char state[4096];
+    size_t sn = fread(state, 1, sizeof(state) - 1, sf);
+    state[sn] = 0;
+    fclose(sf);
+    assert(strstr(state, "\"users\":[]"));
+    assert(strstr(state, "\"disks\":[]"));
+
+    /* disks: candidates carry reasons (never a free disk from one
+     * mountpoint); loop-file disks are the only writers; the kernel mount
+     * table is the mounted truth. */
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fputs("/dev/sda1 / ext4 rw 0 0\n", pf);
+    fclose(pf);
+    setenv("HEMLIN_MOUNTS", path, 1);
+    snprintf(path, sizeof(path), "%s/dev", dir);
+    assert(mkdir(path, 0755) == 0);
+    snprintf(path, sizeof(path), "%s/dev/loop9", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fclose(pf);
+    setenv("HEMLIN_DEVS", dir, 1);
+    /* The fixtures never let the mount stand-in change the mount table;
+     * reconcile must not burn its retry budget sleeping between passes. */
+    setenv("HEMLIN_RECONCILE_ATTEMPTS", "1", 1);
+    setenv("HEMLIN_RECONCILE_DELAY_US", "0", 1);
+    reset_log();
+    setenv("FIXTURE", "ok", 1);
+    const char *disks_get = "GET /api/disks HTTP/1.1\r\n\r\n";
+    check(disks_get, "200 OK", "{\"disks\":[]");
+    check(disks_get, "200 OK", "\"name\":\"vda1\"");
+    check(disks_get, "200 OK", "\"reason\":\"system_root\"");
+    check(disks_get, "200 OK", "\"name\":\"vda\",\"size\"");
+    check(disks_get, "200 OK", "\"reason\":\"has_dependents\"}");
+    setenv("FIXTURE", "freedisk", 1);
+    check(disks_get, "200 OK", "\"name\":\"vdb\"");
+    check(disks_get, "200 OK", "\"reason\":\"unverified_ownership\"}");
+    check(disks_get, "200 OK", "\"name\":\"vdc\"");
+    check(disks_get, "200 OK", "\"reason\":\"read_only\"}");
+    setenv("FIXTURE", "fail", 1);
+    check(disks_get, "200 OK", "\"candidates_error\":\"disk inventory unavailable\"");
+    setenv("FIXTURE", "ok", 1);
+    char expect[700];
+    /* A plausible device printed by a failed attach is not ours. */
+    reset_log();
+    setenv("TEST_ATTACH_FAIL", "1", 1);
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":64}",
+          "200 OK", "failed at losetup");
+    unsetenv("TEST_ATTACH_FAIL");
+    assert(!strstr(read_log(), "mkfs.ext4"));
+    assert(!strstr(read_log(), "losetup -d"));
+    assert(!strstr(read_log(), "nsenter"));
+    assert(STATE.n_disks == 0);
+
+    /* An unsuccessful rollback must leave the mounted image attached. */
+    DiskCreate txn = {0};
+    char *output = NULL;
+    assert(storage_host.create(&txn, "partial", 64, &output));
+    free(output);
+    assert(STATE.n_disks == 0 && txn.mounted);
+    pf = fopen(txn.disk.file, "w"); /* fixture truncate only logs */
+    assert(pf);
+    fclose(pf);
+    reset_log();
+    setenv("FAIL_TOOL", "nsenter", 1);
+    storage_host.rollback(&txn);
+    unsetenv("FAIL_TOOL");
+    assert(strstr(read_log(), " umount "));
+    assert(!strstr(read_log(), "losetup -d"));
+    assert(access(txn.disk.file, F_OK) == 0);
+    setenv("FAIL_TOOL", "losetup", 1);
+    storage_host.rollback(&txn);
+    unsetenv("FAIL_TOOL");
+    assert(!txn.mounted && access(txn.disk.file, F_OK) == 0);
+    storage_host.rollback(&txn);
+    assert(strstr(read_log(), "losetup -d /dev/loop9"));
+    assert(access(txn.disk.file, F_OK) != 0);
+    assert(rmdir(txn.disk.mountpoint) == 0);
+    reset_log();
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":64}",
+          "200 OK", "\"state\":\"done\"");
+    struct stat image;
+    assert(!stat(STATE.disk[0].file, &image) && image.st_size == 67108864);
+    DiskCreate collision = {0};
+    assert(!storage_host.create(&collision, "data0", 1, &output));
+    free(output);
+    storage_host.rollback(&collision);
+    assert(!stat(STATE.disk[0].file, &image) && image.st_size == 67108864);
+    snprintf(expect, sizeof(expect), "losetup --find --show %s/disks/data0.img\n", dir);
+    assert(strstr(read_log(), expect));
+    assert(strstr(read_log(), "mkfs.ext4 -q /dev/loop9\n"));
+    snprintf(expect, sizeof(expect),
+             "nsenter --mount=/proc/1/ns/mnt mount /dev/loop9 %s/mnt/data0\n", dir);
+    assert(strstr(read_log(), expect));
+    check(disks_get, "200 OK", "\"name\":\"data0\"");
+    check(disks_get, "200 OK", "\"loop\":\"/dev/loop9\"");
+    check(disks_get, "200 OK", "\"mounted\":false");
+    snprintf(path, sizeof(path), "%s/state.json", dir);
+    sf = fopen(path, "r");
+    assert(sf);
+    sn = fread(state, 1, sizeof(state) - 1, sf);
+    state[sn] = 0;
+    fclose(sf);
+    assert(strstr(state, "\"name\":\"data0\""));
+    assert(strstr(state, "\"loop\":\"/dev/loop9\""));
+    /* the kernel records the mount: desired state meets reality */
+    setenv("HEMLIN_LOSETUP_BACKING", STATE.disk[0].file, 1);
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "a");
+    assert(pf);
+    fprintf(pf, "/dev/loop9 %s/mnt/data0 ext4 rw 0 0\n", dir);
+    fclose(pf);
+    check(disks_get, "200 OK", "\"name\":\"data0\"");
+    check(disks_get, "200 OK", "\"mounted\":true");
+    /* refusals */
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"vda\",\"size_mb\":1}", "409", "inventory device");
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":1}", "409", "already managed");
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"Data0\",\"size_mb\":1}", "400", "invalid disk name");
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data1\",\"size_mb\":0}", "400", "size_mb");
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data1\",\"size_mb\":1.5}", "400", "size_mb");
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data1\"}", "400", "size_mb");
+    check("DELETE /api/disks/ghost HTTP/1.1\r\n\r\n", "404", "unknown disk");
+    check("DELETE /api/disks/Data0 HTTP/1.1\r\n\r\n", "400", "invalid disk name");
+    /* removal: unmount, detach, drop from state */
+    snprintf(path, sizeof(path), "%s/state.json.tmp", dir);
+    assert(!mkdir(path, 0700));
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "200 OK", "failed at state");
+    assert(STATE.n_disks == 1 && !access(STATE.disk[0].file, F_OK));
+    assert(!rmdir(path));
+    reset_log();
+    setenv("HEMLIN_LOSETUP_BACKING", STATE.disk[0].file, 1);
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    snprintf(expect, sizeof(expect),
+             "nsenter --mount=/proc/1/ns/mnt umount %s/mnt/data0\n", dir);
+    assert(strstr(read_log(), expect));
+    assert(strstr(read_log(), "losetup -d /dev/loop9\n"));
+    check(disks_get, "200 OK", "{\"disks\":[]");
+    /* drift: a rebooted guest loses the loop node — removal still succeeds
+     * and runs no detach; only data0's detach is in the log. */
+    snprintf(path, sizeof(path), "%s/dev/loop9", dir);
+    remove(path);
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data1\",\"size_mb\":8}",
+          "200 OK", "\"state\":\"done\"");
+    check("DELETE /api/disks/data1 HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    assert(count_in_log("losetup -d") == 1);
+
+    /* reconcile: a reboot clears the mount table while udev recreates the
+     * loop nodes. Startup must re-attach the image to the named device —
+     * device first, the order util-linux accepts — and mount it. A device
+     * already backing the right file is not re-attached (that would be
+     * EBUSY); a foreign backing must never be mounted. */
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":64}",
+          "200 OK", "\"state\":\"done\"");
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fclose(pf);
+    /* the earlier drift test removed the node; udev recreates it on reboot */
+    snprintf(path, sizeof(path), "%s/dev/loop9", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fclose(pf);
+    char data0img[600], data0mnt[600], attach[700], mounted[700], ghostimg[600];
+    snprintf(data0img, sizeof(data0img), "%s/disks/data0.img", dir);
+    snprintf(data0mnt, sizeof(data0mnt), "%s/mnt/data0", dir);
+    snprintf(ghostimg, sizeof(ghostimg), "%s/disks/ghost.img", dir);
+    /* backing identity is device+inode: parentheses in the name are data,
+     * a different file with the same spelling habits is not the backing */
+    snprintf(path, sizeof(path), "%s/a(b).img", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fclose(pf);
+    char parenimg[600];
+    snprintf(parenimg, sizeof(parenimg), "%s", path);
+    setenv("HEMLIN_LOSETUP_BACKING", parenimg, 1);
+    assert(loop_attached("/dev/loop9", parenimg));
+    snprintf(path, sizeof(path), "%s/other.img", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fclose(pf);
+    assert(!loop_attached("/dev/loop9", path));
+    setenv("HEMLIN_LOSETUP_BACKING", "/tmp/a.img\n/tmp/b.img", 1);
+    assert(!loop_attached("/dev/loop9", parenimg));
+    snprintf(attach, sizeof(attach), "losetup /dev/loop9 %s\n", data0img);
+    snprintf(mounted, sizeof(mounted),
+             "nsenter --mount=/proc/1/ns/mnt mount /dev/loop9 %s\n", data0mnt);
+    unsetenv("HEMLIN_LOSETUP_BACKING");
+    reset_log();
+    state_reconcile();
+    assert(strstr(read_log(), attach));
+    assert(strstr(read_log(), mounted));
+    reset_log();
+    setenv("HEMLIN_LOSETUP_BACKING", data0img, 1);
+    state_reconcile();
+    assert(!strstr(read_log(), attach)); /* already backing: no re-attach */
+    assert(strstr(read_log(), mounted));
+    setenv("HEMLIN_LOSETUP_BACKING", ghostimg, 1);
+    reset_log();
+    state_reconcile();
+    assert(strstr(read_log(), attach));
+    assert(!strstr(read_log(), mounted));
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "200 OK", "failed at loop ownership");
+    assert(!strstr(read_log(), "losetup -d"));
+    setenv("HEMLIN_LOSETUP_BACKING", data0img, 1);
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    unsetenv("HEMLIN_LOSETUP_BACKING");
+
+    /* shares: a directory exported on a managed disk */
+    unsetenv("HEMLIN_NFS_DIR");
+    unsetenv("HEMLIN_SAMBA_DIR");
+    unsetenv("HEMLIN_ACL_GROUP");
+    unsetenv("HEMLIN_SELINUX_CONTEXT");
+    unsetenv("FAIL_TOOL");
+    reset_log();
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":64}",
+          "200 OK", "\"state\":\"done\"");
+    const char *shares_get = "GET /api/shares HTTP/1.1\r\n\r\n";
+    check(shares_get, "200 OK", "{\"shares\":[]}");
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\"}", "400", "disk required");
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"Data\",\"disk\":\"data0\"}", "400", "invalid share name");
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"ghost\"}", "404", "unknown disk");
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"global\",\"disk\":\"data0\"}", "400", "reserved share name");
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"data0\"}", "409", "mount unavailable");
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    /* a propagated identical duplicate row (service namespace) is ready */
+    fprintf(pf, "/dev/loop9 %s ext4 rw 0 0\n/dev/loop9 %s ext4 rw 0 0\n",
+            data0mnt, data0mnt);
+    fclose(pf);
+    setenv("HEMLIN_LOSETUP_BACKING", ghostimg, 1);
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"data0\"}", "409", "mount unavailable");
+    setenv("HEMLIN_LOSETUP_BACKING", data0img, 1);
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"data0\"}", "200 OK", "\"state\":\"done\"");
+    assert(!strstr(read_log(), "exportfs") && !strstr(read_log(), "smbcontrol"));
+    check(shares_get, "200 OK", "\"name\":\"data\",\"disk\":\"data0\"");
+    snprintf(expect, sizeof(expect), "\"path\":\"%s/mnt/data0/data\"", dir);
+    check(shares_get, "200 OK", expect);
+    snprintf(path, sizeof(path), "%s/exports/hemlin.exports", dir);
+    sf = fopen(path, "r");
+    assert(sf);
+    sn = fread(state, 1, sizeof(state) - 1, sf);
+    state[sn] = 0;
+    fclose(sf);
+    snprintf(expect, sizeof(expect), "%s/mnt/data0/data *(rw,sync,no_subtree_check)\n", dir);
+    assert(strstr(state, expect));
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"data0\"}", "409", "share already exists");
+    /* a conflicting duplicate row for the same target stays ambiguous */
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fprintf(pf, "/dev/loop9 %s ext4 rw 0 0\n/dev/loop8 %s ext4 rw 0 0\n",
+            data0mnt, data0mnt);
+    fclose(pf);
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data2\",\"disk\":\"data0\"}", "409", "mount unavailable");
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "w");
+    assert(pf);
+    fprintf(pf, "/dev/loop9 %s ext4 rw 0 0\n", data0mnt);
+    fclose(pf);
+    /* the disk cannot leave while a share points at it */
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "409", "still has shares");
+    check("DELETE /api/shares/data HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    check(shares_get, "200 OK", "{\"shares\":[]}");
+    sf = fopen(path, "r");
+    assert(sf);
+    sn = fread(state, 1, sizeof(state) - 1, sf);
+    state[sn] = 0;
+    fclose(sf);
+    assert(!strstr(state, "mnt/data0/data *(rw"));
+    assert(!strstr(read_log(), "exportfs"));
+    snprintf(path, sizeof(path), "%s/smbcontrol", dir);
+    assert(!symlink(argv[0], path));
+    snprintf(path, sizeof(path), "%s/setfacl", dir);
+    assert(!symlink(argv[0], path));
+    snprintf(expect, sizeof(expect), "%s:%s", dir, getenv("PATH"));
+    setenv("PATH", expect, 1);
+    setenv("HEMLIN_NFS_DIR", dir, 1);
+    setenv("HEMLIN_SAMBA_DIR", dir, 1);
+    setenv("HEMLIN_ACL_GROUP", "staff", 1);
+    const char *add = "POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"data0\"}";
+    setenv("FAIL_TOOL", "setfacl", 1);
+    check(add, "200 OK", "failed at setfacl");
+    check(shares_get, "200 OK", "{\"shares\":[]}");
+    setenv("FAIL_TOOL", "exportfs", 1);
+    check(add, "200 OK", "failed at NFS");
+    check("GET /api/onboarding HTTP/1.1\r\n\r\n", "200 OK", "\"publication\":\"error\"");
+    unsetenv("FAIL_TOOL");
+    assert(!exports_apply(true));
+    check("GET /api/onboarding HTTP/1.1\r\n\r\n", "200 OK", "\"publication\":\"ready\"");
+    assert(count_in_log("setfacl -m") == 3);
+    snprintf(expect, sizeof(expect), "setfacl -m g:staff:rwx,d:g:staff:rwx -- %s/mnt/data0/data\n", dir);
+    assert(strstr(read_log(), expect));
+    /* published fragments are world-readable (the srvsvc pipe reads them
+     * without dac_override); the private state copies stay owner-only */
+    struct stat fst;
+    snprintf(path, sizeof(path), "%s/exports/hemlin.exports", dir);
+    assert(!stat(path, &fst) && (fst.st_mode & 0777) == 0600);
+    snprintf(path, sizeof(path), "%s/exports/hemlin.conf", dir);
+    assert(!stat(path, &fst) && (fst.st_mode & 0777) == 0600);
+    snprintf(path, sizeof(path), "%s/hemlin.exports", dir);
+    assert(!stat(path, &fst) && (fst.st_mode & 0777) == 0644);
+    snprintf(path, sizeof(path), "%s/hemlin.conf", dir);
+    assert(!stat(path, &fst) && (fst.st_mode & 0777) == 0644);
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) check("DELETE /api/shares/data HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+        assert(count_in_log("exportfs -r\n") == pass + 2);
+        assert(count_in_log("smbcontrol smbd reload-config\n") == pass + 2);
+        for (int smb = 0; smb < 2; smb++) {
+            snprintf(path, sizeof(path), "%s/hemlin.%s", dir, smb ? "conf" : "exports");
+            sf = fopen(path, "r");
+            assert(sf);
+            state[fread(state, 1, sizeof(state)-1, sf)] = 0;
+            fclose(sf);
+            assert((strstr(state, "mnt/data0/data") != NULL) == !pass);
+            if (smb && !pass) assert(strstr(state, "[data]\n    path = ") && strstr(state, "guest ok = no"));
+            if (pass) remove(path);
+        }
+    }
+    /* HEMLIN_SELINUX_CONTEXT labels new share dirs and fresh mounts;
+     * reconcile re-labels the managed disks on start. */
+    setenv("HEMLIN_SELINUX_CONTEXT", "samba_share_t", 1);
+    snprintf(path, sizeof(path), "%s/chcon", dir);
+    assert(!symlink(argv[0], path));
+    reset_log();
+    check(add, "200 OK", "\"state\":\"done\"");
+    snprintf(expect, sizeof(expect), "chcon -R -t samba_share_t -- %s/mnt/data0/data\n", dir);
+    assert(strstr(read_log(), expect));
+    setenv("FAIL_TOOL", "chcon", 1);
+    check("DELETE /api/shares/data HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    check(add, "200 OK", "failed at label");
+    check(shares_get, "200 OK", "{\"shares\":[]}");
+    unsetenv("FAIL_TOOL");
+    setenv("HEMLIN_LOSETUP_BACKING", data0img, 1);
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+    unsetenv("HEMLIN_LOSETUP_BACKING");
+    reset_log();
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":64}",
+          "200 OK", "\"state\":\"done\"");
+    snprintf(expect, sizeof(expect), "chcon -R -t samba_share_t -- %s/mnt/data0\n", dir);
+    assert(strstr(read_log(), expect));
+    /* cold-boot retry: an unmounted disk re-enters the mount pass until
+     * the attempts budget is spent — device registration settles late */
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    assert(!truncate(path, 0));
+    setenv("HEMLIN_RECONCILE_ATTEMPTS", "3", 1);
+    setenv("HEMLIN_RECONCILE_DELAY_US", "1000", 1);
+    setenv("FAIL_TOOL", "mount", 1);
+    reset_log();
+    state_reconcile();
+    assert(count_in_log(attach) == 3);
+    assert(count_in_log(mounted) == 3);
+    unsetenv("FAIL_TOOL");
+    setenv("HEMLIN_RECONCILE_ATTEMPTS", "1", 1);
+    setenv("HEMLIN_RECONCILE_DELAY_US", "0", 1);
+    /* reconcile re-labels the mounted disk at start */
+    setenv("HEMLIN_LOSETUP_BACKING", data0img, 1);
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    pf = fopen(path, "a");
+    assert(pf);
+    fprintf(pf, "/dev/loop9 %s/mnt/data0 ext4 rw 0 0\n", dir);
+    fclose(pf);
+    reset_log();
+    state_reconcile();
+    assert(strstr(read_log(), expect));
+    unsetenv("HEMLIN_SELINUX_CONTEXT");
+    snprintf(path, sizeof(path), "%s/chcon", dir);
+    unlink(path);
+    unsetenv("HEMLIN_NFS_DIR");
+    unsetenv("HEMLIN_SAMBA_DIR");
+    unsetenv("HEMLIN_ACL_GROUP");
+    snprintf(path, sizeof(path), "%s/smbcontrol", dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%s/setfacl", dir);
+    unlink(path);
+    setenv("HEMLIN_LOSETUP_BACKING", data0img, 1);
+    check("DELETE /api/disks/data0 HTTP/1.1\r\n\r\n", "200 OK", "\"state\":\"done\"");
+
+    /* onboarding: derived from state, drives the first boot */
+    const char *onb = "GET /api/onboarding HTTP/1.1\r\n\r\n";
+    check(onb, "200 OK", "\"complete\":false");
+    check(onb, "200 OK", "\"next\":\"user\"");
+    check(onb, "200 OK", "{\"name\":\"user\",\"done\":false");
+    check("POST /api/users HTTP/1.1\r\n\r\n{\"name\":\"ferrit\"}", "200 OK", "\"state\":\"done\"");
+    check(onb, "200 OK", "\"next\":\"user\"");
+    pf = fopen(getenv("HEMLIN_PASSWD"), "a");
+    assert(pf);
+    fputs("ferrit:x:1002:1002::/home/ferrit:/bin/sh\n", pf);
+    fclose(pf);
+    check(onb, "200 OK", "\"next\":\"disk\"");
+    check("POST /api/disks HTTP/1.1\r\n\r\n{\"name\":\"data0\",\"size_mb\":64}",
+          "200 OK", "\"state\":\"done\"");
+    check(onb, "200 OK", "\"next\":\"share\"");
+    check("POST /api/shares HTTP/1.1\r\n\r\n{\"name\":\"data\",\"disk\":\"data0\"}",
+          "200 OK", "\"state\":\"done\"");
+    check(onb, "200 OK", "\"complete\":true");
+    check(onb, "200 OK", "\"next\":null");
+    check(onb, "200 OK", "\"publication\":\"disabled\"");
+    setenv("HEMLIN_LOSETUP_BACKING", ghostimg, 1);
+    check(onb, "200 OK", "\"next\":\"disk\"");
+    unlink(data0img);
+
+    check("GET /api/health HTTP/1.1\r\n\r\n", "200 OK", "\"ok\":true");
+    check("GET /api/health HTTP/1.1\r\n\r\n", "200 OK", "\"name\":\"hemlin\"");
+    snprintf(path, sizeof(path), "%s/state.json", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/state.json.tmp", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/passwd", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/mounts", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/log", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/dev/loop9", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/dev", dir);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/exports/hemlin.exports", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/exports/hemlin.conf", dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/exports", dir);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/mnt/data0/data", dir);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/mnt/data0", dir);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/mnt", dir);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/disks", dir);
+    rmdir(path);
+    rmdir(dir);
+    puts("host tests passed");
+}
