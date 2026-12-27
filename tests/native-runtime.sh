@@ -19,6 +19,18 @@ unset KUBECONFIG DOCKER_DEFAULT_PLATFORM
 engine() { docker --host "unix://$socket" "$@"; }
 cluster() { kubectl --kubeconfig "$config" "$@"; }
 [[ $(cluster config view --minify -o 'jsonpath={.clusters[0].cluster.server}') == https://127.0.0.1:26443 ]]
+# A warm boot converges through transient k3s restarts: every boot
+# brings a new VZ NAT address, the node record goes stale, and k3s
+# exits once per stale-address update before settling. Wait for the
+# API to accept requests before asserting anything.
+for attempt in $(seq 1 30); do
+    if cluster get --raw=/healthz >/dev/null 2>&1; then break; fi
+    if [[ $attempt == 30 ]]; then
+        echo "Kubernetes API never became reachable"
+        exit 1
+    fi
+    sleep 2
+done
 [[ $(engine info --format '{{.Name}}') == ferritin ]]
 [[ $(engine run --rm --network none busybox:1.37.0-musl uname -m) == aarch64 ]]
 cluster wait --for=condition=Ready node/ferritin --timeout=60s
