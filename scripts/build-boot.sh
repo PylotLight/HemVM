@@ -7,13 +7,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -d boot ]] || exit 0
+bash scripts/thorn-sdk.sh >&2
 source scripts/lib-env.sh
 flags=$(hemvm_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 [[ -f workspace.blood ]] || export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.25}"
 for input in boot/*.blood boot/package.lock; do
   if [[ ! -x bin/hemlin-boot || $input -nt bin/hemlin-boot ]]; then
     mkdir -p bin
-    (cd boot && blood build --release $flags -o ../bin/hemvm-boot) >&2
+    (cd boot && blood build --release $flags -o ../bin/hemlin-boot) >&2
     break
   fi
 done

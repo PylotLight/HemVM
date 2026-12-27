@@ -94,6 +94,12 @@ record() { # record <result> <name> <seconds> <detail>
 }
 
 checked_stage() {
+  # Blood resolves every workspace member even for a boot-only test.
+  # A fresh checkout has no generated thorn/sdk until this runs.
+  case $1 in
+    blood-cli|blood-boot|native-vm)
+      bash scripts/thorn-sdk.sh || return 1 ;;
+  esac
   case $1 in
     cli-lifecycle|guestagent-vz|lima-offline|native-qemu|hemlin-in-hemlin|blood-console)
       bash scripts/build-cli.sh || return 1 ;;
@@ -185,8 +191,8 @@ if want blood-console; then
 fi
 if want blood-boot; then
   if blood_ok; then
-    run blood-boot bash -c "cd boot && blood build --release ${blood_flags} -o ../bin/hemvm-boot &&
-      blood test hemlin.boot && blood lint"
+    run blood-boot bash -c "cd boot && blood build --release ${blood_flags} -o ../bin/hemlin-boot &&
+      blood test hemlin.boot --skip-tag slots && blood lint"
   else
     skip blood-boot "no blood or toolchain 0.0.25 not installed"
   fi
@@ -346,7 +352,7 @@ if want slots; then
   if have qemu-system-aarch64 && [[ -n $(debugfs_path) ]] && images_ok bin/os-daemon; then
     # The slots suite lives in the boot package's test batch (it drives
     # bin/hemlin-boot against the daemon images).
-    run slots bash -c "cd boot && blood test hemlin.boot"
+    run slots bash -c "cd boot && BLOOD_NO_VERDICT_CACHE=1 blood test hemlin.boot --tag slots"
   else
     skip slots "need qemu + debugfs + bin/os-daemon images"
   fi
