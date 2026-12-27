@@ -95,7 +95,7 @@ record() { # record <result> <name> <seconds> <detail>
 
 checked_stage() {
   case $1 in
-    cli-lifecycle|guestagent|guestagent-vz|lima-offline|native-qemu|ferritin-in-ferritin)
+    cli-lifecycle|guestagent-vz|lima-offline|native-qemu|ferritin-in-ferritin)
       bash scripts/build-cli.sh || return 1 ;;
   esac
   case $1 in
@@ -107,7 +107,7 @@ checked_stage() {
       (cd tests && blood lint && blood build --release ${blood_flags} -o ../bin/ferritin-tests) || return 1 ;;
   esac
   case $1 in
-    boot-image|guestagent)
+    boot-image)
       bin/hemlin-boot boot --check-kernel bin/os || return 1 ;;
     boot-image-daemon|efi|slots|ferritin-in-ferritin)
       bin/hemlin-boot boot --check-kernel bin/os-daemon || return 1 ;;
@@ -120,7 +120,7 @@ run() { # run <name> <command...>
   local name=$1 t0=$SECONDS rc=0
   shift
   case $name in
-    blood-boot|cli-lifecycle|boot-*|efi|slots|guestagent|guestagent-vz|lima-offline|native-vm|native-qemu|ferritin-in-ferritin)
+    blood-boot|cli-lifecycle|boot-*|efi|slots|guestagent-vz|lima-offline|native-vm|native-qemu|ferritin-in-ferritin)
       if ! blood_ok; then skip "$name" "need Blood 0.0.25"; return; fi ;;
   esac
   printf '==> %-26s ' "$name"
@@ -341,17 +341,9 @@ if want slots; then
   fi
 fi
 
-if want guestagent; then
-  # tests/guestagent.ts is the os repo's copy (the guest agent is an
-  # os-side package); a vm clone without it degrades like any other
-  # missing dependency instead of failing on a missing module.
-  if have bun && have qemu-system-aarch64 && [[ -n $(debugfs_path) && -f $agent_archive ]] &&
-     [[ -f tests/guestagent.ts ]] && images_ok bin/os; then
-    run guestagent bun run tests/guestagent.ts "$agent_archive"
-  else
-    skip guestagent "need bun + qemu + debugfs + bin/os images + Lima guest agent archive + tests/guestagent.ts"
-  fi
-fi
+# The guestagent stage (tests/guestagent.ts + os/board/virt/S97guestagent)
+# is an os/umbrella-matrix stage: a vm clone has neither input, and
+# --strict makes the degradation fatal. The vm CI seed never ran it.
 
 # Nested x86-64 init check inside the Fedora guest (needs a built image there).
 if want x86_64; then
