@@ -26,7 +26,7 @@ case "${1:-}" in
     ;;
   deploy)
     PLATFORM=linux/arm64 bash scripts/run.sh --check
-    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/hemlin-nasd.service |
       limactl shell --workdir=/ "$instance" sudo -n sh -ec "$(cat vm/install.sh)"
     ;;
   smoke)

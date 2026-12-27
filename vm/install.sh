@@ -10,8 +10,17 @@ command -v useradd
 command -v losetup
 command -v mkfs.ext4
 command -v awk
+unit=hemlin-nasd.service
+if [ -e /etc/systemd/system/ferritin.service ]; then
+  if [ -e "/etc/systemd/system/$unit" ]; then
+    echo "Both Hemlin and legacy daemon units exist; resolve the duplicate before deploying." >&2
+    exit 1
+  fi
+  # Keep the installed unit name and its drop-ins on an existing guest.
+  unit=ferritin.service
+fi
 # Repair older deployments before starting any account tools.
-if systemctl is-active --quiet ferritin.service; then systemctl stop ferritin.service; fi
+if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
 chown root:root /etc /home
 chmod 0755 /etc /home
 for file in /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/subuid /etc/subgid /etc/.pwd.lock; do
@@ -65,9 +74,9 @@ if [ -n "${sub_max:-}" ]; then
   done
 fi
 tar --no-same-owner -xf - -C "$stage"
-install -D -m 755 "$stage/bin/ferritin-nasd" /opt/ferritin/bin/ferritin-nasd
+install -D -m 755 "$stage/bin/ferritin-nasd" /opt/ferritin/bin/hemlin-nasd
 install -D -m 644 "$stage/web/index.html" /opt/ferritin/web/index.html
-install -m 644 "$stage/vm/ferritin.service" /etc/systemd/system/
+install -m 644 "$stage/vm/hemlin-nasd.service" "/etc/systemd/system/$unit"
 
 # Keep the deployment archive unchanged. Only the daemon sees these PATH
 # adapters. The root side independently validates every socket request.
@@ -120,7 +129,8 @@ perform() {
       return "$status"
     fi
   else
-    [[ -f /etc/systemd/system/ferritin.service.d/share-publish.conf ]] || return 1
+    [[ -f /etc/systemd/system/hemlin-nasd.service.d/share-publish.conf ||
+       -f /etc/systemd/system/ferritin.service.d/share-publish.conf ]] || return 1
     case "$request" in
       'GET /nfs HTTP/1.1'$'\r') /usr/sbin/exportfs -r ;;
       'GET /smb HTTP/1.1'$'\r') /usr/bin/smbcontrol smbd reload-config ;;
@@ -152,9 +162,9 @@ StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=60
 SERVICE
-restorecon -RF /opt/ferritin /etc/systemd/system/ferritin.service /etc/systemd/system/ferritin-helper.socket /etc/systemd/system/ferritin-helper@.service
-systemd-analyze verify /etc/systemd/system/ferritin.service /etc/systemd/system/ferritin-helper.socket
+restorecon -RF /opt/ferritin "/etc/systemd/system/$unit" /etc/systemd/system/ferritin-helper.socket /etc/systemd/system/ferritin-helper@.service
+systemd-analyze verify "/etc/systemd/system/$unit" /etc/systemd/system/ferritin-helper.socket
 systemctl daemon-reload
-systemctl enable ferritin.service
-systemctl restart ferritin.service
-systemctl is-active ferritin.service
+systemctl enable "$unit"
+systemctl restart "$unit"
+systemctl is-active "$unit"

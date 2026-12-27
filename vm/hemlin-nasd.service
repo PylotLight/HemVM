@@ -19,7 +19,7 @@
 # propagates out. The host namespace is the only one clients see; the
 # service namespace is a slave of it, so the mount propagates back in too.
 #
-Description=Ferritin management daemon (users, loop-file disks, shares)
+Description=Hemlin management daemon (users, loop-file disks, shares)
 Requires=ferritin-helper.socket
 After=local-fs.target ferritin-helper.socket
 
@@ -28,7 +28,7 @@ User=ferritin
 Group=ferritin
 StateDirectory=ferritin
 WorkingDirectory=/opt/ferritin
-ExecStart=/opt/ferritin/bin/ferritin-nasd
+ExecStart=/opt/ferritin/bin/hemlin-nasd
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict

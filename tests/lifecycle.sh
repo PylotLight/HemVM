@@ -22,7 +22,7 @@ case "${1:-}" in
     trap cleanup EXIT
     limactl start -y --timeout=10m --name=ferritin \
       --set '.portForwards[1].hostPort = 18299 | .portForwards[2].hostPort = 18280' vm/lima.yaml
-    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/hemlin-nasd.service |
       guest sudo -n sh -ec "$(cat vm/install.sh)"
     ;;
   *) echo "usage: bash tests/lifecycle.sh --disposable|--restart" >&2; exit 2 ;;
@@ -31,8 +31,12 @@ esac
 guest bash -ec '
   [[ -z $(docker ps -q) ]]
   ! pgrep -x make >/dev/null || exit 1
-  systemctl is-active ferritin.service
 '
+unit=hemlin-nasd.service
+if [[ $1 == --restart ]] && guest test -f /etc/systemd/system/ferritin.service; then
+  unit=ferritin.service
+fi
+guest systemctl is-active "$unit"
 boot=$(guest cat /proc/sys/kernel/random/boot_id)
 probe=$(guest mktemp -d /var/tmp/ferritin-probe.XXXXXXXX)
 [[ $probe =~ ^/var/tmp/ferritin-probe\.[a-zA-Z0-9]{8}$ ]]
@@ -41,7 +45,7 @@ limactl stop ferritin
 # Boot without redeploying. A reinstall would mask a disabled service.
 limactl start -y --timeout=10m ferritin
 [[ $(guest cat /proc/sys/kernel/random/boot_id) != "$boot" ]]
-guest systemctl is-active ferritin.service
+guest systemctl is-active "$unit"
 guest bash -ec '
   [[ $(cat "$1/token") == "$2" ]]
   # SELinux relabel applies solely to the fresh guest-only directory.

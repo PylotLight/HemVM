@@ -34,6 +34,15 @@ units_changed=0
 systemctl is-active --quiet ferritin-helper.socket
 exec 9>/run/ferritin-publish.lock
 flock -x 9
+nasd_unit=hemlin-nasd.service
+if [[ -f /etc/systemd/system/ferritin.service ]]; then
+  if [[ -f /etc/systemd/system/hemlin-nasd.service ]]; then
+    echo "Both Hemlin and legacy daemon units exist." >&2
+    exit 1
+  fi
+  nasd_unit=ferritin.service
+fi
+nasd_dropins=/etc/systemd/system/$nasd_unit.d
 
 # --- shareteam: the ACL group the drop-in grants ----------------------
 if getent group shareteam >/dev/null 2>&1; then
@@ -69,8 +78,8 @@ write_unit_fragment() { # write_unit_fragment <path> — new content on stdin
   units_changed=1
   echo "wrote $path"
 }
-mkdir -p /etc/systemd/system/ferritin.service.d
-write_unit_fragment /etc/systemd/system/ferritin.service.d/share-publish.conf <<'DROPIN_FERRITIN'
+mkdir -p "$nasd_dropins"
+write_unit_fragment "$nasd_dropins/share-publish.conf" <<'DROPIN_FERRITIN'
 [Unit]
 Wants=smb.service nfs-server.service
 After=smb.service nfs-server.service
@@ -122,10 +131,10 @@ else
   echo "added the smb.conf include"
 fi
 
-restorecon -RF /etc/systemd/system/ferritin.service.d /etc/samba/smb.conf \
+restorecon -RF "$nasd_dropins" /etc/samba/smb.conf \
   /etc/exports.d /etc/samba/ferritin
 systemctl daemon-reload
-systemd-analyze verify ferritin.service smb.service nfs-server.service
+systemd-analyze verify "$nasd_unit" smb.service nfs-server.service
 for unit in nfs-server.service smb.service; do
   if ! systemctl is-enabled --quiet "$unit"; then
     systemctl enable "$unit"
@@ -147,8 +156,8 @@ publication_ready() {
 }
 # Startup regenerates both managed copies and reloads both servers.
 # Retry even when a previous attempt installed the drop-in before failing.
-if ((units_changed)) || ! systemctl is-active --quiet ferritin.service || ! publication_ready; then
-  systemctl restart ferritin.service
+if ((units_changed)) || ! systemctl is-active --quiet "$nasd_unit" || ! publication_ready; then
+  systemctl restart "$nasd_unit"
   changed=1
   for attempt in {1..60}; do
     if publication_ready 2>/dev/null; then break; fi
@@ -167,7 +176,7 @@ if ! systemctl is-active --quiet nfs-mountd; then
   systemctl restart nfs-mountd
   changed=1
 fi
-for unit in ferritin.service nfs-server.service nfs-mountd.service smb.service; do
+for unit in "$nasd_unit" nfs-server.service nfs-mountd.service smb.service; do
   state=""
   for attempt in {1..60}; do
     state=$(systemctl is-active "$unit") || true

@@ -31,7 +31,7 @@ trap cleanup EXIT
 limactl start -y --timeout=10m --name="$inst" vm/lima.yaml
 
 # guest.sh deploy's transport, against the disposable instance.
-COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/hemlin-nasd.service |
   guest sudo -n sh -ec "$(cat vm/install.sh)"
 
 # The scripted publication path (packages + drop-ins + services) before
