@@ -239,6 +239,29 @@ version (root `VERSION` stays 0.2.1 as the release boundary):
   and the man page (`cli/man/hemvm.1`) ride with the new verbs —
   the review's "completion is shipped, not generated" note holds.
 
+**The live restart trace — and one pre-existing scar it exposed.**
+The first live `hemvm restart -v` against the reference instance
+proves the stop leg on the wire (`queue31-restart-live.log`): the
+verbose echo emits every scoped child's argv (`limactl list …`,
+`scripts/k3s.sh disconnect`, `limactl stop hemlin`), the stop leg
+completes (VZ state → stopped), and one lifecycle diagnostic covers
+the pair. The start leg then dies at its pre step — `scripts/guest.sh
+check` → `scripts/build-in-guest.sh --check` → `scripts/build.sh` —
+a file this checkout never carried. Not a queue-31 regression: the
+pre step's inputs (`scripts/build.sh`, `nasd/`) are cross-repo (they
+live in the hemlin-os/umbrella checkout), `build-in-guest.sh` is
+unchanged since `6e74397` (pre-queue 31), and the lifecycle fixture
+in `tests/integration.blood` mocks bash/limactl/curl by design ("a
+lifecycle fixture must never invoke the host's transports") — the
+clone's real check/start deploy path was never complete here. The
+reference guest recovers with a direct `limactl start` (Boot path:
+the guest exists, the daemon is deployed in-guest): portal
+`/api/health` green, k3s node `hemlin` Ready via
+`scripts/k3s.sh connect`, every pod Running
+(`queue31-restart-recovery.log`). Follow-up: wire the clone's start
+path at the os-side inputs (or restore them at extraction time) —
+recorded here, not hidden.
+
 Recorded **N/A**, with reasons, rather than decorative:
 
 - **`prune`** — colima prunes cached downloaded assets. Hemvm owns
