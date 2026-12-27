@@ -112,7 +112,7 @@ wait_ready() {
   tail -c +"$((offset + 1))" "$SUPERVISOR_LOG" 2>/dev/null |
     grep -q 'FERRITIN_HOST_READY ' || fail "guest never reported ready"
   curl -q --noproxy '*' -fsS --max-time 4 --retry 30 --retry-delay 2 \
-    --retry-all-errors http://127.0.0.1:28199/api/health |
+    --retry-all-errors http://127.0.0.1:28199/api/health 2>/dev/null |
     grep -F '"name":"ferritin"' >/dev/null
   local ok=
   for i in $(seq 1 90); do
@@ -139,6 +139,9 @@ wait_ready() {
 
 cmd_start() {
   mkdir -p -m 700 "$NATIVE"
+  # Claim the directory before the first run: a nonempty instance needs
+  # its lock, and the supervisor log + pid live beside it.
+  : >"$NATIVE/lock"
   if portal_up && pid_alive "$(cat "$SUPERVISOR_PID" 2>/dev/null || true)"; then
     echo "Reference instance already running (pid $(cat "$SUPERVISOR_PID"), guest $(native_ip))"
     return 0
@@ -210,7 +213,7 @@ cmd_gates() {
   echo "-- A2 mounts"
   local state_mount
   state_mount=$(nssh 'grep " /run/state " /proc/mounts' || true)
-  if [[ $state_mount == *"/run/state"*" rw "* ]]; then
+  if [[ $state_mount == *"/run/state"* && $state_mount == *" rw"* ]]; then
     echo "A2 state disk: $state_mount"
   else
     echo "A2 state disk: UNEXPECTED ($state_mount)"
