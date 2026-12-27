@@ -1,9 +1,11 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.2.0"
-const USAGE: str = "usage: hemvm [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemvm logs | list | profiles | clone [--disk] SRC DST\n       hemvm boot|efi|native|slots|perf|agent-info|audit|load [options]
-       hemvm load iso [--media ide-cd|usb-storage] [--iso PATH] [--check]\n       hemvm --help | --version\n       From a source checkout, use bash scripts/vm.sh for guest lifecycle and SSH."
+const CLI_VERSION: str = "0.2.1"
+// The --help block: grouped sections with a one-line description per
+// verb and per flag (the brew/colima shape), printed verbatim on
+// --help and on a malformed invocation.
+const USAGE: str = "HemVM — macOS VM manager running Hemlin OS.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  check               Validate the template + host prerequisites\n  start               Start the managed ARM64 VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  smoke               Run the guest + Docker smoke tests\n  benchmark           Run the Docker benchmark\n  cluster-up          Bring up the k3s cluster\n  cluster-status      Show the k3s cluster status\n  cluster-connect     Point the host at the cluster (kubeconfig)\n  onboard             Run guest onboarding\n  doctor              Host + guest health checks\n  stop                Stop the instance (disconnects k3s)\n  delete NAME         Delete the instance + its disk (stop it first)\n  list                List instances and their dedicated homes\n  profiles            List instance profiles\n  clone SRC DST       Clone an instance configuration\n                      (--disk also copies the guest disk)\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the legacy HEMLIN_/FERRITIN_ keys are read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  --disk              clone: copy the source guest's disk too\n\nUse hemvm load --help or hemvm start --help for per-verb detail.\nFrom a source checkout, bash scripts/vm.sh adds the lifecycle lock\nand a rebuild around these same verbs.\n"
 const START_USAGE: str = "usage: hemvm [-p NAME] start\nStart a managed ARM64 VM and connect Docker. The template sets 2 CPUs, 2 GiB RAM and a 32 GiB disk.\n  -p, --profile NAME   select a named instance\n  -h, --help           show this help\nRun cluster-up separately for Kubernetes (k3s).\nFrom source, use bash scripts/vm.sh -p dev start, then bash scripts/vm.sh -p dev cluster-up.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 const LEGACY_INSTANCE: str = "ferritin"
@@ -55,6 +57,29 @@ fn step(program: str, args: Vec<str>, scope: Scope) -> bool needs { std.sys.Proc
     let out = run(program, args, scope)?
     if !out.stdout.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(out.stdout))? }
     ok(out)
+}
+
+// The interactive variant of run/step: stdin, stdout and stderr all
+// inherit the terminal, so `hemvm shell` / `hemvm ssh` hand the tty to
+// limactl exactly like vm.sh's exec path does (run_status's captured
+// stdout would starve the session; Command carries no stdin field, so
+// this goes through spawn_io + SpawnOptions and waits on the child).
+fn run_attached(program: str, args: Vec<str>, scope: Scope) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    cmd.env = .Some(scoped_env(scope))
+    cmd.timeout_ns = 0u64
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Inherit
+    opts.stdout = .Inherit
+    opts.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, opts)?
+    let code = child.wait()?
+    std.sys.Output { stdout: "", stderr: "", status: code, timed_out: false }
+}
+
+fn step_attached(program: str, args: Vec<str>, scope: Scope) -> bool needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    ok(run_attached(program, args, scope)?)
 }
 
 @derive(Eq, Copy)
@@ -185,6 +210,12 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         if next != .Deploy {
             std.sys.Stdio.eprintln("Start the Hemlin guest first")
             return false
+        }
+        // shell/ssh are the interactive verbs: the terminal passes
+        // through (vm.sh execs limactl shell the same way), and the
+        // Deploy gate above already requires a running guest.
+        if op == "shell" || op == "ssh" {
+            return step_attached("limactl", ["shell", "--workdir=/", instance.clone()], scope)?
         }
         if op == "benchmark" { return step("bash", ["scripts/docker.sh", "benchmark"], scope)? }
         if op == "cluster-up" { return step("bash", ["scripts/k3s.sh", "up"], scope)? }
@@ -347,10 +378,15 @@ fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Proces
     let home = home_for(root, instance)?
     // `delete NAME` selects NAME itself: the scoped env carries the
     // target's home to every child, so the ambient LIMA_HOME does not gate
-    // it. Every other verb still requires the dedicated home exported.
-    if op != "delete" && std.sys.Env.var("LIMA_HOME").unwrap_or("") != home {
-        std.sys.Stdio.eprintln("Run via bash scripts/vm.sh for a dedicated Lima home")
-        return 2u8
+    // it. An exported LIMA_HOME must agree (the leak guard); when it is
+    // unset the binary derives the dedicated home itself, so the formula
+    // install needs no wrapper script — scoped_env carries it to children.
+    if op != "delete" {
+        let ambient = std.sys.Env.var("LIMA_HOME").unwrap_or("")
+        if ambient.len() > 0u64 && ambient != home {
+            std.sys.Stdio.eprintln("Run via bash scripts/vm.sh for a dedicated Lima home")
+            return 2u8
+        }
     }
     let scope = Scope { instance: instance.clone(), home }
     if manage(op, scope)? { 0u8 } else { 1u8 }
@@ -448,7 +484,8 @@ pub fn main() -> u8 {
             return 2u8
         }
         let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark",
-                               "cluster-up", "cluster-status", "cluster-connect", "onboard", "doctor"]
+                               "cluster-up", "cluster-status", "cluster-connect", "onboard",
+                               "doctor", "shell", "ssh"]
         try {
             if verb == "list" {
                 table_list(root)?

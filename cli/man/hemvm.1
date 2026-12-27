@@ -12,7 +12,7 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .RB [ \-\-disk ]
 .IR SRC DST
 .br
-.B hemvm boot|efi|native|slots|perf|agent\-info|audit|load
+.B hemvm boot|efi|native|slots|perf|agent\-info|audit|logs|load
 .RI [ options ]
 .br
 .B hemvm load iso
@@ -58,7 +58,7 @@ copy the source guest's virtual disk as well as its configuration.
 check, start, status, shell, ssh, smoke, benchmark, cluster-up,
 cluster-status, cluster-connect, onboard, doctor, stop, delete,
 list, profiles, clone, boot, efi, native, slots, perf, agent-info,
-audit, load.
+audit, logs, load.
 .B load iso
 loads the x86_64 live ISO under QEMU (q35/TCG, read-only edk2 pflash,
 VGA + qemu-xhci + usb-kbd, loopback hostfwd to guest :22) after
