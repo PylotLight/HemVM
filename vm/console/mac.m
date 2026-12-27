@@ -308,9 +308,15 @@ int32_t hm_run(void) {
         if (!probe) {
             // In a non-Aqua session, NSApplication can abort in
             // _RegisterApplication before it returns a usable object.
-            CFDictionaryRef session=CGSessionCopyCurrentDictionary();
-            BOOL available=session && CGMainDisplayID() && CGDisplayPixelsWide(CGMainDisplayID());
-            if (session) CFRelease(session);
+            // The test-only override exercises this guard from an
+            // interactive desktop session without stealing its window.
+            const char *forced = getenv("HEMVM_TEST_NO_DISPLAY");
+            BOOL available=!(forced && *forced);
+            if (available) {
+                CFDictionaryRef session=CGSessionCopyCurrentDictionary();
+                available=session && CGMainDisplayID() && CGDisplayPixelsWide(CGMainDisplayID());
+                if (session) CFRelease(session);
+            }
             if (!available) {
                 fprintf(stderr,"HemVM: no local Mac display session. Use --headless or run from Terminal on the Mac.\n");
                 return 1;
