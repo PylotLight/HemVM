@@ -16,8 +16,10 @@ if [[ -n $imported ]]; then
   commit=$(<"$imported/THORN_COMMIT")
   blood_version="imported $(<"$imported/BLOOD_VERSION")"
 else
-  commit=$(git rev-parse HEAD)
-  [[ -z $(git status --porcelain) ]] || commit+=-dirty
+  # Vendored (M2): a release tarball carries no .git — the stamp falls
+  # back to the recorded version rather than failing the build.
+  commit=$(git rev-parse HEAD 2>/dev/null || echo "v$(<VERSION)")
+  [[ -z $(git status --porcelain 2>/dev/null) ]] || commit+=-dirty
 fi
 checkout() {
   local name=$1 pin=$2 local_repo=$3
