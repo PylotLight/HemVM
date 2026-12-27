@@ -409,7 +409,8 @@ cmd_verify() {
   echo "D portal + NAS state"
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/health |
     grep -F '"name":"ferritin"' >/dev/null
-  curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/ | grep -i ferritin >/dev/null
+  curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/ |
+    grep -E '<title>(Hemlin|Ferritin) — Blood NAS</title>' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users | grep -F '"name":"admin"' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/shares | grep -F '"name":"data"' >/dev/null
   curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/shares | grep -F '"name":"team"' >/dev/null
