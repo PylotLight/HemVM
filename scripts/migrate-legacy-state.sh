@@ -13,6 +13,9 @@
 #                    retire the ferritin units/paths/account, then verify.
 #   recreate-fresh   docker contexts hemlin / hemlin-native;
 #                    .hemlin-vm.lock (created on demand)
+#   refresh-native   refresh the runtime artifacts, rewrite the native
+#                    state disk and hosts alias, reset k3s/kubelet state,
+#                    then restart and verify the native instance
 #   keep-as-cache    bin/ferritin-*, ~/ferritin-build, out*/ — untouched
 #                    until the next rebuild regenerates them
 #   keep             third-party names; dated evidence
@@ -30,6 +33,49 @@ report() { printf '%s\n' "$*"; }
 guest() {
   LIMA_HOME="$root/.hemlin-lima-hemlin" \
     limactl shell --workdir=/ hemlin sudo -n bash -ec "${1:?}"
+}
+
+native_dir="$fresh_native/native"
+DEBUGFS=${HEMVM_DEBUGFS:-${HEMLIN_DEBUGFS:-}}
+if [[ -z $DEBUGFS ]]; then
+  DEBUGFS=$(command -v debugfs || echo /opt/homebrew/opt/e2fsprogs/sbin/debugfs)
+fi
+native() {
+  local ip
+  ip=$(grep 'HEMLIN_HOST_READY ' "$native_dir/supervisor.log" 2>/dev/null |
+    tail -1 | awk '{print $2}')
+  [[ -n $ip ]] || { report "native guest IP unknown"; return 1; }
+  ssh -F /dev/null -i "$native_dir/client" \
+    -o HostKeyAlias=hemlin-native -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$native_dir/hosts" \
+    -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes \
+    -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=5 \
+    "probe@$ip" "${1:?}"
+}
+debugfs_exists() {
+  "$DEBUGFS" -R "stat $1" "$native_dir/state.ext4" 2>/dev/null |
+    grep -q 'Inode:'
+}
+debugfs_delete_tree() { # path
+  local path=$1 entries line word mode name n=0 i
+  entries=$("$DEBUGFS" -R "ls -l $path" "$native_dir/state.ext4" 2>/dev/null)
+  while read -r line; do
+    n=$((n + 1))
+    (( n <= 2 )) && continue
+    mode=""; name=""; i=0
+    for word in $line; do
+      i=$((i + 1))
+      (( i == 2 )) && mode=$word
+      name=$word
+    done
+    [[ -z $name || $name == . || $name == .. ]] && continue
+    if [[ $mode == 4* ]]; then
+      debugfs_delete_tree "$path/$name"
+    else
+      "$DEBUGFS" -w -R "rm $path/$name" "$native_dir/state.ext4" >/dev/null
+    fi
+  done <<<"$entries"
+  "$DEBUGFS" -w -R "rmdir $path" "$native_dir/state.ext4" >/dev/null
 }
 
 # 1. The running reference guest — precious state.
@@ -77,6 +123,174 @@ for old in ferritin ferritin-native; do
     report "recreated: context $old under its Hemlin name"
   fi
 done
+
+# 4a. The native instance — refresh its release artifacts, migrate the
+# state disk and reset only k3s/kubelet state. Docker volumes and the NAS
+# data disk survive; the k3s datastore does not, so the node rejoins as
+# hemlin rather than keeping its ferritin identity.
+if [[ ! -d $native_dir ]]; then
+  report "native refresh skipped: $native_dir is absent"
+elif [[ ! -x $DEBUGFS ]]; then
+  report "native refresh skipped: no debugfs at $DEBUGFS"
+else
+  runtime_images=bin/runtime
+  sibling_images=../os/bin/runtime
+  if [[ ! -x bin/hemlin-nasd && -f $sibling_images/hemlin-nasd ]]; then
+    mkdir -p bin
+    cp "$sibling_images/hemlin-nasd" bin/hemlin-nasd
+    chmod 755 bin/hemlin-nasd
+    report "seeded: $sibling_images/hemlin-nasd -> bin/hemlin-nasd"
+  fi
+  if [[ ! -f $runtime_images/MANIFEST ]] ||
+    ! grep -qx 'profile=runtime' "$runtime_images/MANIFEST"; then
+    [[ -f $sibling_images/MANIFEST ]] || {
+      report "native refresh failed: build or fetch bin/runtime first"
+      exit 1
+    }
+    mkdir -p "$runtime_images"
+    cp "$sibling_images"/{Image,rootfs.ext2,MANIFEST} "$runtime_images/"
+    report "seeded: $sibling_images -> $runtime_images"
+  fi
+  if [[ -f $sibling_images/Image ]]; then
+    current_image_hash=$(shasum -a 256 -- "$runtime_images/Image" | awk '{print $1}')
+    sibling_image_hash=$(shasum -a 256 -- "$sibling_images/Image" | awk '{print $1}')
+    if [[ $current_image_hash != "$sibling_image_hash" ]]; then
+      cp "$sibling_images/Image" "$runtime_images/Image"
+      report "refreshed runtime kernel from $sibling_images/Image"
+    fi
+  fi
+
+  inject() { # source image-path mode
+    local src=$1 dst=$2 mode=$3
+    {
+      printf 'rm %s\n' "$dst"
+      printf 'write %s %s\n' "$src" "$dst"
+      printf 'set_inode_field %s mode %s\n' "$dst" "$mode"
+    } | "$DEBUGFS" -w "$runtime_images/rootfs.ext2" >/dev/null
+  }
+  s99=../os/os/board/virt/S99hemlin
+  if [[ ! -f $s99 ]]; then
+    s99=$(mktemp -d "$root/.hemlin-s99.XXXXXXXX")/S99hemlin
+    "$DEBUGFS" -R 'rdump /etc/init.d' \
+      "$(dirname "$s99")" "$runtime_images/rootfs.ext2" >/dev/null 2>&1 || true
+    cp "$(dirname "$s99")/etc/init.d/S99hemlin" "$s99"
+    perl -pi -e 's/FERRITIN_/HEMLIN_/g' "$s99"
+  fi
+  inject os/board/virt/S96host /etc/init.d/S96host 0100755
+  inject os/board/virt/S98qualify /etc/init.d/S98qualify 0100755
+  inject "$s99" /etc/init.d/S99hemlin 0100755
+  inject os/board/virt/workloads /usr/libexec/hemlin-workloads 0100755
+  inject bin/hemlin-nasd /usr/bin/hemlin-nasd 0100755
+  inject web/index.html /usr/share/hemlin/web/index.html 0100644
+  "$DEBUGFS" -w -R 'rm /usr/libexec/ferritin-workloads' \
+    "$runtime_images/rootfs.ext2" >/dev/null 2>&1 || true
+  image_hash=$(shasum -a 256 -- "$runtime_images/Image" | awk '{print $1}')
+  rootfs_hash=$(shasum -a 256 -- "$runtime_images/rootfs.ext2" | awk '{print $1}')
+  perl -pi -e \
+    "s/^sha256 Image .*/sha256 Image $image_hash/; s/^sha256 rootfs\\.ext2 .*/sha256 rootfs.ext2 $rootfs_hash/" \
+    "$runtime_images/MANIFEST"
+  report "runtime artifacts refreshed: $runtime_images"
+
+  mkdir -p "$native_dir"
+  for name in Image rootfs.ext2; do
+    cp "$runtime_images/$name" "$native_dir/$name.new"
+    expected=$(awk -v n="$name" '$1 == "sha256" && $2 == n {print $3}' \
+      "$runtime_images/MANIFEST")
+    actual=$(shasum -a 256 -- "$native_dir/$name.new" | awk '{print $1}')
+    [[ $actual == "$expected" ]] || {
+      report "native manifest mismatch: $name"
+      exit 1
+    }
+    chmod 644 "$native_dir/$name.new"
+    mv -f "$native_dir/$name.new" "$native_dir/$name"
+  done
+  cp "$runtime_images/MANIFEST" "$native_dir/MANIFEST"
+  chmod 644 "$native_dir/MANIFEST"
+  report "native artifacts copied and manifest-verified: $native_dir"
+
+  if [[ -f $native_dir/hosts ]]; then
+    perl -pi -e 's/^ferritin-native /hemlin-native /' "$native_dir/hosts"
+    report "native hosts alias rewritten, if it was legacy"
+  fi
+
+  if debugfs_exists /lib/ferritin; then
+    tmp=$(mktemp -d "$root/.hemlin-native-state.XXXXXXXX")
+    mkdir "$tmp/ferritin"
+    "$DEBUGFS" -R "rdump /lib/ferritin $tmp/ferritin" \
+      "$native_dir/state.ext4" >/dev/null 2>&1 || true
+    debugfs_delete_tree /lib/ferritin
+    {
+      printf 'mkdir /lib/hemlin\n'
+      printf 'set_inode_field /lib/hemlin mode 040755\nset_inode_field /lib/hemlin uid 65534\nset_inode_field /lib/hemlin gid 65534\n'
+      printf 'mkdir /lib/hemlin/disks\n'
+      printf 'set_inode_field /lib/hemlin/disks mode 040755\nset_inode_field /lib/hemlin/disks uid 65534\nset_inode_field /lib/hemlin/disks gid 65534\n'
+      printf 'mkdir /lib/hemlin/exports\n'
+      printf 'set_inode_field /lib/hemlin/exports mode 040755\nset_inode_field /lib/hemlin/exports uid 65534\nset_inode_field /lib/hemlin/exports gid 65534\n'
+      if [[ -f $tmp/ferritin/state.json ]]; then
+        cp "$tmp/ferritin/state.json" "$tmp/state.json"
+        perl -pi -e 's|/var/lib/ferritin|/var/lib/hemlin|g' "$tmp/state.json"
+        printf 'write %s /lib/hemlin/state.json\n' "$tmp/state.json"
+        printf 'set_inode_field /lib/hemlin/state.json mode 0100644\nset_inode_field /lib/hemlin/state.json uid 65534\nset_inode_field /lib/hemlin/state.json gid 65534\n'
+      fi
+      if [[ -d $tmp/ferritin/disks ]]; then
+        for disk in "$tmp/ferritin/disks"/*; do
+          [[ -f $disk ]] || continue
+          printf 'write %s /lib/hemlin/disks/%s\n' "$disk" "${disk##*/}"
+          printf 'set_inode_field /lib/hemlin/disks/%s mode 0100644\nset_inode_field /lib/hemlin/disks/%s uid 65534\nset_inode_field /lib/hemlin/disks/%s gid 65534\n' "${disk##*/}" "${disk##*/}" "${disk##*/}"
+        done
+      fi
+      if [[ -d $tmp/ferritin/exports ]]; then
+        for export_file in "$tmp/ferritin/exports"/*; do
+          [[ -f $export_file ]] || continue
+          new=${export_file##*/}
+          new=${new/ferritin/hemlin}
+          sed 's/ferritin/hemlin/g' "$export_file" >"$tmp/$new"
+          printf 'write %s /lib/hemlin/exports/%s\n' "$tmp/$new" "$new"
+          printf 'set_inode_field /lib/hemlin/exports/%s mode 0100600\nset_inode_field /lib/hemlin/exports/%s uid 65534\nset_inode_field /lib/hemlin/exports/%s gid 65534\n' "$new" "$new" "$new"
+        done
+      fi
+    } | "$DEBUGFS" -w "$native_dir/state.ext4" >/dev/null
+    rm -rf -- "$tmp"
+    report "native state migrated: /lib/ferritin -> /lib/hemlin"
+  fi
+
+  if debugfs_exists /format &&
+    "$DEBUGFS" -R 'cat /format' "$native_dir/state.ext4" 2>/dev/null |
+    grep -qx 'ferritin-host-v1'; then
+    tmp=$(mktemp -d "$root/.hemlin-format.XXXXXXXX")
+    printf 'hemlin-host-v1\n' >"$tmp/format"
+    {
+      printf 'rm /format\n'
+      printf 'write %s /format\n' "$tmp/format"
+      printf 'set_inode_field /format mode 0100600\n'
+    } | "$DEBUGFS" -w "$native_dir/state.ext4" >/dev/null
+    rm -rf -- "$tmp"
+    report "native format rewritten: ferritin-host-v1 -> hemlin-host-v1"
+  fi
+  "$DEBUGFS" -R 'rm /boot-proof' "$native_dir/state.ext4" >/dev/null 2>&1 || true
+  for path in /lib/rancher/k3s /lib/kubelet; do
+    if debugfs_exists "$path"; then
+      debugfs_delete_tree "$path"
+      report "native k3s/kubelet state reset: $path"
+    fi
+  done
+
+  HEMVM_CUTOVER_INSTANCE="$native_dir" bash scripts/cutover.sh restart
+  native 'true'
+  ps=$(native 'ps')
+  grep -q '/usr/bin/hemlin-nasd' <<<"$ps" ||
+    { report "native process list lacks /usr/bin/hemlin-nasd"; exit 1; }
+  ! grep -qi ferritin <<<"$ps" ||
+    { report "native process list still contains ferritin"; exit 1; }
+  docker --context hemlin-native ps >/dev/null
+  kubectl --kubeconfig "$native_dir/kubeconfig" \
+    wait --for=condition=Ready node/hemlin --timeout=90s >/dev/null
+  curl -q --noproxy '*' -fsS --max-time 5 \
+    http://127.0.0.1:28199/api/health | grep -F '"name":"hemlin"' >/dev/null
+  ! grep -q ferritin "$native_dir/hosts" ||
+    { report "native hosts still contains ferritin"; exit 1; }
+  report "native instance refreshed and verified: node hemlin, portal hemlin, no ferritin process"
+fi
 
 # 5. Disposable profiles — reported, not moved.
 for d in "$root"/.ferritin-lima-*; do
@@ -202,8 +416,8 @@ guest '
   set -eu
   systemctl is-active hemlin.service hemlin-k3s.service
   systemctl is-active --quiet hemlin-helper.socket
-  curl -q --fsS --max-time 5 --unix-socket /run/hemlin-helper.sock \
-    http://localhost/useradd >/dev/null 2>&1 || true
+  curl -q -fsS --max-time 5 --unix-socket /run/hemlin-helper.sock \
+    http://localhost/nfs >/dev/null
   [[ -x /opt/hemlin/bin/helper ]]
   [[ -x /opt/hemlin/bin/hemlin-nasd ]]
   [[ -f /opt/hemlin/web/index.html ]]

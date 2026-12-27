@@ -185,12 +185,27 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     }
     doctor(home, "alpha", "Running", disks, 0, good)?
     let table = invoke(home, "list", "Running", "", 0)?
-    expect(table.stdout == "NAME      STATUS   LIMA_HOME\nalpha     Stopped  $alpha\nbeta      Running  $beta\nhemlin  Running  $default_home\n", table.stdout)?
+    expect(table.stdout == "NAME    STATUS   LIMA_HOME\nalpha   Stopped  $alpha\nbeta    Running  $beta\nhemlin  Running  $default_home\n", table.stdout)?
     let registry = invoke(home, "profiles", "", "", 0)?
-    let gap = std.text.repeat(" ", alpha.len() - 7)
-    let header = std.text.concat("NAME      LIMA_HOME", gap)
-    let rows = "alpha     $alpha  vm/lima.yaml\nbeta      $beta   vm/lima.yaml\nhemlin  $default_home   vm/lima.yaml\n"
-    expect(registry.stderr.is_empty() && registry.stdout == std.text.concat(header, "TEMPLATE\n$rows"), registry.stdout)?
+    let name_width = 6u64
+    let home_width = default_home.len()
+    let name_gap = std.text.repeat(" ", name_width - 4 + 2)
+    let home_gap = std.text.repeat(" ", home_width - 9 + 2)
+    let header = std.text.concat(
+      std.text.concat("NAME", name_gap),
+      std.text.concat("LIMA_HOME", std.text.concat(home_gap, "TEMPLATE\n")))
+    let row: fn(str, str, u64, u64) -> str = { name, path, name_width, home_width =>
+        std.text.concat(
+          std.text.concat(name, std.text.repeat(" ", name_width - name.len() + 2)),
+          std.text.concat(path,
+            std.text.concat(std.text.repeat(" ", home_width - path.len() + 2),
+              "vm/lima.yaml\n")))
+    }
+    let rows = std.text.concat(
+      std.text.concat(row("alpha", alpha, name_width, home_width),
+        row("beta", beta, name_width, home_width)),
+      row("hemlin", default_home, name_width, home_width))
+    expect(registry.stderr.is_empty() && registry.stdout == std.text.concat(header, rows), registry.stdout)?
     let pre = "bash scripts/guest.sh check"
     let inspect = "limactl list --format {{.Status}} beta"
     check(home, "-p beta start", "Stopped", [pre.clone(), inspect.clone(), "limactl start -y --timeout=10m beta",

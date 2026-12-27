@@ -85,8 +85,13 @@ real transport.
   is `hemlin-host-v1`.
 
 The former `~/.ferritin-lima-v2/ferritin` reference guest is not
-discovered or moved by the CLI. Live stages that still target it report
-that state until the separate on-disk runtime migration runs.
+discovered or moved by the CLI. `scripts/migrate-legacy-state.sh` performs
+the separate on-disk migration: `migrate-on-disk` moves the Lima and native
+trees, `redeploy-guest` republishes the purged guest state and units,
+`recreate-fresh` establishes the Hemlin Docker contexts and lock, and
+`refresh-native` refreshes the runtime artifacts, migrates the native state
+disk, resets k3s/kubelet state, then restarts and verifies the native
+instance.
 
 ## License
 

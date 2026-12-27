@@ -242,7 +242,7 @@ cmd_gates() {
   rootfs_has /sbin/mkfs.ext4 && tools+="present" || tools+="absent"
   echo "A3 image tools: $tools"
   local nasd_user
-  nasd_user=$(nssh 'ps' | awk '$0 ~ /[h]emlin-nasd|[f]erritin-nasd/')
+  nasd_user=$(nssh 'ps' | awk '$0 ~ /[h]emlin-nasd/')
   [[ -n $nasd_user ]] || fail "A3 NAS daemon is missing from the process list"
   echo "A3 daemon: $nasd_user"
   local api

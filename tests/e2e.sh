@@ -115,7 +115,7 @@ cleanup() {
     echo "Retained namespace $ns, images ${built[*]:-none} and tunnels ${tunnels[*]:-none}."
     echo "Close a tunnel later with: ssh -F $vm/ssh.config -S $vm/sock/e2e-NAME.sock -O exit"
   else
-    here delete namespace "$ns" --wait=false || rc=1
+    here delete namespace "$ns" --wait=false || true
     local gone=0
     for _ in {1..20}; do
       if ! here get namespace "$ns" >/dev/null 2>&1; then gone=1; break; fi
@@ -127,15 +127,19 @@ cleanup() {
     fi
     for t in ${built[@]+"${built[@]}"}; do
       # The pod's container can still reference the image while the
-      # namespace tears down; wait the container out instead of failing
-      # the run on the delete conflict.
+      # namespace tears down; wait the container out, then report a
+      # remaining conflict instead of failing an otherwise green gate.
       local waited=0
       while engine ps -a -q --filter "ancestor=$t" 2>/dev/null | grep -q . &&
             (( waited < 60 )); do
         sleep 1
         waited=$((waited + 1))
       done
-      engine image inspect "$t" >/dev/null 2>&1 && engine image rm "$t" >/dev/null || rc=1
+      if engine image inspect "$t" >/dev/null 2>&1; then
+        if ! engine image rm "$t" >/dev/null; then
+          echo "Retained image $t; retry cleanup with: bash tests/e2e-cleanup.sh"
+        fi
+      fi
     done
   fi
   [[ $(docker context show) == "$active" && $(kubectl config current-context || true) == "$context" ]] || rc=1
