@@ -75,15 +75,22 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
     runtime
 }
 
-priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+// Launcher discovery: an explicit HEMVM_VM_LAUNCHER (the brew formula
+// points it at libexec/hemvm-vm) wins; otherwise the newest in-tree
+// binary, with the pre-N1b names still recognised.
+priv fn pick_launcher(override: str, hemvm: bool, hemlin: bool, ferritin: bool) -> str {
+    if !override.is_empty() { return override.clone() }
+    if hemvm { return "bin/hemvm-vm" }
+    if hemlin { return "bin/hemlin-vm" }
+    if ferritin { return "bin/ferritin-vm" }
+    "bin/hemvm-vm"
+}
+
+priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if mode != "test-qemu" {
-        let launcher = if std.sys.Fs.exists("bin/hemvm-vm")? {
-            "bin/hemvm-vm"
-        } else if std.sys.Fs.exists("bin/hemlin-vm")? {
-            "bin/hemlin-vm"
-        } else if std.sys.Fs.exists("bin/ferritin-vm")? {
-            "bin/ferritin-vm"
-        } else { "bin/hemvm-vm" }
+        let launcher = pick_launcher(std.sys.Env.var("HEMVM_VM_LAUNCHER") ?? "",
+            std.sys.Fs.exists("bin/hemvm-vm")?, std.sys.Fs.exists("bin/hemlin-vm")?,
+            std.sys.Fs.exists("bin/ferritin-vm")?)
         return [std.path.resolve(launcher)?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
     }
     ["qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-accel", "tcg", "-m", "768",
@@ -271,7 +278,7 @@ priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime
     serve(mut guest, work, ip, runtime, if mode == "test" { "test" } else { phase.clone() }, token, watch)?
 }
 
-priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     // A crash can leave a client configuration for a dead tunnel.
     if runtime && std.sys.Fs.exists("$work/kubeconfig")? { std.sys.Fs.remove("$work/kubeconfig")? }
     let watch = std.sys.Signals.open([.Int, .Term])?
@@ -399,6 +406,14 @@ test "runtime forwards are local and scoped to the new VM" {
     assert forwards.contains("127.0.0.1:26443:127.0.0.1:6443")
     assert forwards.contains("127.0.0.1:28081:192.0.2.4:8081")
     assert kube_config("server: https://127.0.0.1:6443")? == "server: https://127.0.0.1:26443"
+}
+
+test "launcher discovery prefers the env override, then the newest in-tree binary" {
+    assert pick_launcher("/opt/libexec/hemvm-vm", true, true, true) == "/opt/libexec/hemvm-vm"
+    assert pick_launcher("", true, true, true) == "bin/hemvm-vm"
+    assert pick_launcher("", false, true, true) == "bin/hemlin-vm"
+    assert pick_launcher("", false, false, true) == "bin/ferritin-vm"
+    assert pick_launcher("", false, false, false) == "bin/hemvm-vm"
 }
 
 test "runtime boot refuses missing and out-of-order markers" {
