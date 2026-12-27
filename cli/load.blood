@@ -5,8 +5,8 @@ namespace hemvm.cli
 //
 //   hemvm load iso [--iso PATH] [--media ide-cd|usb-storage]
 //                  [--manifest PATH] [--firmware PATH]
-//                  [--port N] [--memory MB] [--display cocoa|windowed|none]
-//                  [--headless] [--check]
+//                  [--port N] [--memory MB] [--display native|cocoa|windowed|none]
+//                  [--headless] [--offline] [--check]
 //   hemvm load native [--images DIR] [--instance DIR]
 //   hemvm load <path-to-live.iso>          (shorthand for `load iso --iso`)
 //
@@ -23,7 +23,7 @@ namespace hemvm.cli
 // `hemvm load native ...` is `hemvm native run ...` (MANIFEST-verified
 // in prepare_vm before first boot).
 
-const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage] [--manifest PATH] [--firmware PATH] [--port 22220] [--memory 1024] [--display cocoa|windowed|none] [--headless] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)"
+const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage] [--manifest PATH] [--firmware PATH] [--port 22220] [--memory 1024] [--display native|cocoa|windowed|none] [--headless] [--offline] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)"
 
 priv fn load_media_ok(media: str) -> bool {
     media == "ide-cd" || media == "usb-storage"
@@ -121,11 +121,16 @@ priv fn load_argv(iso: str, firmware: str, media: str, port: str,
         "-cpu", "max", "-m", memory.clone(), "-nodefaults", "-no-reboot",
         "-monitor", "none", "-serial", "stdio", "-display", backend.clone(),
         "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
-        "-device", "VGA", "-device", "qemu-xhci", "-device", "usb-kbd",
-        "-nic", "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22"]
+        "-device", "VGA", "-device", "qemu-xhci", "-device", "usb-kbd", "-nic"]
+    if port.is_empty() { argv.push("none") }
+    else { argv.push("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22") }
     if display != "none" {
         argv.push("-name")
         argv.push("HemVM")
+    }
+    if display == "native" {
+        argv.push("-device")
+        argv.push("usb-tablet")
     }
     if media == "ide-cd" {
         argv.push("-drive")
@@ -172,10 +177,25 @@ priv fn x86_firmware(explicit: str) -> str needs { std.sys.Fs, std.sys.Env } fai
         std.sys.Fs.exists("/usr/local/share/qemu/edk2-x86_64-code.fd")?)
 }
 
-// Interactive run: inherited stdio (cocoa window + serial console),
+// Follow the executable through package-manager symlinks. Never search
+// the ISO directory for executable code.
+priv fn console_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.argv0_bytes() is .Some(raw) {
+        let name = std.bytes.Bytes.into_str_lossy(move raw)
+        let exe = std.sys.which(name, .BinaryOnly) ?? ""
+        if exe.is_empty() { return "" }
+        let path = std.path.resolve(exe)?
+        let dir = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail invalid("Cannot locate HemVM executable directory") }
+        if dir.is_empty() { return "" }
+        return std.sys.which("$dir/HemVM.app/Contents/MacOS/HemVM", .BinaryOnly) ?? ""
+    }
+    ""
+}
+
+// Interactive run: inherited stdio (optional window + serial console),
 // own process group so Ctrl-C/TERM reaches us via the watcher, which
 // aborts QEMU instead of orphaning the guest.
-priv fn run_load(argv: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run_load(argv: Vec<str>, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     let watch = std.sys.Signals.open([.Int, .Term])?
     defer close_watch(move watch)
     let cmd = command_at("", argv)
@@ -185,6 +205,7 @@ priv fn run_load(argv: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys
     opts.stdout = .Inherit
     opts.stdin = .Inherit
     opts.stderr = .Inherit
+    if !path.is_empty() { opts.stderr = .File { path: path.clone(), append: true } }
     let guest = std.sys.spawn_io(cmd, opts)?
     defer std.sys.IoChild.abort(move guest)
     let interrupted = false
@@ -200,7 +221,13 @@ priv fn run_load(argv: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys
         fail invalid("Load interrupted")
     }
     let status = guest.wait_within(86400000000000u64)?
-    require(status == .Some(.Code { code: 0 }), "QEMU exited abnormally")?
+    if status != .Some(.Code { code: 0 }) {
+        if !path.is_empty() {
+            if std.sys.Fs.stat(path)?.len < 65536 { std.sys.Stdio.eprintln(load(path)?) }
+            fail invalid("VM launch failed. See $path")
+        }
+        fail invalid("VM launch failed")
+    }
 }
 
 priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
@@ -210,12 +237,14 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     let media = "ide-cd"
     let port = "22220"
     let memory = "1024"
-    let display = "cocoa"
+    let display = "auto"
     let check = false
+    let offline = false
     let i = 2u64
     while i < args.len() {
         let opt = args[i]
         if opt == "--check" { check = true; i += 1; continue }
+        if opt == "--offline" { offline = true; i += 1; continue }
         if opt == "--headless" { display = "none"; i += 1; continue }
         if opt == "--media" || opt == "--iso" || opt == "--manifest" ||
            opt == "--firmware" || opt == "--port" || opt == "--memory" || opt == "--display" {
@@ -243,7 +272,14 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
         i += 1
     }
     require(load_media_ok(media), "load iso --media must be ide-cd or usb-storage")?
-    require(display == "cocoa" || display == "windowed" || display == "none", "load iso --display must be cocoa, windowed or none")?
+    let helper = ""
+    if display == "auto" || display == "native" {
+        helper = console_path()?
+        if display == "auto" { display = if helper.is_empty() { "cocoa" } else { "native" } }
+        require(display != "native" || !helper.is_empty(), "Missing HemVM.app beside hemvm. Run bash scripts/build-cli.sh on macOS or use --display cocoa")?
+    }
+    require(display == "native" || display == "cocoa" || display == "windowed" || display == "none",
+            "load iso --display must be native, cocoa, windowed or none")?
     require(valid_port_text(port), "load iso --port must be 1-65535")?
     require(valid_memory_text(memory), "load iso --memory must be a MiB number (64-1048576)")?
     if iso.is_empty() { iso = discover_iso("bin")? }
@@ -265,14 +301,23 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     let digest = file_hash(iso.clone())?
     require(verify_manifest_text(load(manifest_path.clone())?, iso_basename(iso.clone()), digest.clone()),
             "MANIFEST mismatch for $iso in $manifest_path (profile=live, sha256 must match)")?
+    if offline { port = "" }
     let argv = load_argv(iso.clone(), firmware.clone(), media.clone(), port.clone(), memory.clone(), display.clone())
+    if display == "native" {
+        let wrapped: Vec<str> = [helper.clone()]
+        for arg in argv { wrapped.push(arg.clone()) }
+        argv = wrapped
+    }
     if check {
         say("hemvm load iso --check: MANIFEST verified ($manifest_path)")?
         say(std.text.join(argv, " "))?
         return
     }
-    say("Loading $iso via $media (stub-direct EFI boot, read-only; ssh 127.0.0.1:$port after console enroll)")?
-    run_load(argv)?
+    let network = if offline { "offline" } else { "ssh 127.0.0.1:$port after console enroll" }
+    say("Loading $iso via $media (stub-direct EFI boot, read-only; $network)")?
+    let path = diagnostic("iso", "sha256=$digest display=$display media=$media memory=$memory offline=$offline")
+    if !path.is_empty() { say("HemVM diagnostics saved in $path")? }
+    run_load(argv, path)?
 }
 
 priv fn load_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
@@ -313,6 +358,11 @@ test "load iso argv covers both boot paths verbatim" {
     let window = load_argv("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "windowed")
     assert window.contains("cocoa,zoom-to-fit=on")
     assert window.contains("HemVM")
+    let gui = load_argv("live.iso", "/fw/edk2.fd", "ide-cd", "", "1024", "native")
+    assert std.text.join(gui, " ").contains("-nic none")
+    assert gui.contains("usb-tablet") && gui.contains("ide-cd,drive=cd,bootindex=1")
+    assert std.text.join(gui, " ").contains("-display none")
+    assert !gui.contains("-vnc")
     assert ide.contains("ide-cd,drive=cd,bootindex=1")
     assert ide.contains("if=none,id=cd,file=bin/hemlin-os-0.2.0-x86_64-live.iso,format=raw,media=cdrom,readonly=on")
     assert ide.contains("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:22220-:22")

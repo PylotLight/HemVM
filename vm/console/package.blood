@@ -1,0 +1,14 @@
+Package {
+    name: "hemvm.console"
+    entry: "hemvm.console.main"
+    toolchain: "0.0.25"
+    caps: [.Process]
+    ffi: Ffi {
+        symbols: ["hm_*", "hemvm_*"]
+        macos: Link {
+            c_sources: ["mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "CoreGraphics"]
+        }
+    }
+}

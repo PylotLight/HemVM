@@ -1,0 +1,48 @@
+namespace hemvm.cli
+
+// Only host diagnostics. Never persist guest serial streams, environment,
+// keys, user-supplied command lines, or input events.
+priv fn log_root() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") || home == "/" { return "" }
+    "$home/Library/Logs"
+}
+
+priv fn new_log(kind: str, event: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let root = log_root()
+    if root.is_empty() || !std.sys.Fs.exists(root)? { return "" }
+    let dir = "$root/HemVM"
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448u32)? }
+    let st = std.sys.Fs.stat(dir)?
+    require(st.kind == .Dir && (st.mode & 63u16) == 0, "Unsafe diagnostics directory")?
+    let stamp = std.time.wall_ns()
+    let path = "$dir/$kind-$stamp.log"
+    require(!std.sys.Fs.exists(path)?, "Log name collision")?
+    save(path, "HemVM $CLI_VERSION time_ns=$stamp $event\n")?
+    path
+}
+
+priv fn diagnostic(kind: str, event: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    try { new_log(kind, event)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("HemVM could not save local diagnostics")
+            ""
+        },
+    }
+}
+
+priv fn show_logs() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = log_root()
+    require(!root.is_empty(), "Missing HOME")?
+    for dir in ["$root/HemVM", "$root/DiagnosticReports"] {
+        if !std.sys.Fs.exists(dir)? { continue }
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind != .File { continue }
+            let name = entry.name
+            if (dir.ends_with("/HemVM") && name.ends_with(".log")) ||
+                (name.starts_with("HemVM-") && name.ends_with(".ips")) {
+                say("$dir/$name")?
+            }
+        }
+    }
+}

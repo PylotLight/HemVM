@@ -2,8 +2,9 @@ namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
 const CLI_VERSION: str = "0.2.0"
-const USAGE: str = "usage: hemvm [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemvm list | profiles | clone [--disk] SRC DST\n       hemvm boot|efi|native|slots|perf|agent-info|audit|load [options]
+const USAGE: str = "usage: hemvm [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemvm logs | list | profiles | clone [--disk] SRC DST\n       hemvm boot|efi|native|slots|perf|agent-info|audit|load [options]
        hemvm load iso [--media ide-cd|usb-storage] [--iso PATH] [--check]\n       hemvm --help | --version\n       From a source checkout, use bash scripts/vm.sh for guest lifecycle and SSH."
+const START_USAGE: str = "usage: hemvm [-p NAME] start\nStart a managed ARM64 VM and connect Docker. The template sets 2 CPUs, 2 GiB RAM and a 32 GiB disk.\n  -p, --profile NAME   select a named instance\n  -h, --help           show this help\nRun cluster-up separately for Kubernetes (k3s).\nFrom source, use bash scripts/vm.sh -p dev start, then bash scripts/vm.sh -p dev cluster-up.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 const LEGACY_INSTANCE: str = "ferritin"
 const HOME_PREFIX: str = ".hemlin-lima-"
@@ -365,9 +366,18 @@ pub fn main() -> u8 {
                 return 0u8
             } catch { std.sys.IoError { .. } => return 1u8 }
         }
+        if args.len() == 1 && args[0] == "logs" {
+            try { show_logs()?; return 0u8 }
+            catch { std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot list logs at $path"); return 1u8 } }
+        }
         let host_verbs: Vec<str> = ["boot", "efi", "native", "slots", "perf", "agent-info", "load"]
         if !args.is_empty() && host_verbs.contains(args[0]) {
-            return host_main(args)
+            let code = host_main(args)
+            if args[0] == "load" || args[0] == "native" {
+                let op = args[0]
+                let _ = diagnostic("host", "verb=$op exit=$code")
+            }
+            return code
         }
         // One optional instance flag anywhere in argv; everything else is
         // positional. --disk only scopes `clone`. std.os.args() carries the
@@ -375,6 +385,7 @@ pub fn main() -> u8 {
         let pos: Vec<str> = Vec.new()
         let flagged: Option<str> = .None
         let with_disk = false
+        let help = false
         let malformed = false
         let i = 0u64
         while i < args.len() {
@@ -386,6 +397,8 @@ pub fn main() -> u8 {
                     break
                 }
                 flagged = .Some(args[i].clone())
+            } else if a == "--help" || a == "-h" {
+                help = true
             } else if a == "--disk" {
                 with_disk = true
             } else if a.starts_with("-p=") {
@@ -402,7 +415,13 @@ pub fn main() -> u8 {
             }
             i += 1
         }
-        if malformed || pos.len() == 0 {
+        if !malformed && help && pos.len() == 1 && pos[0] == "start" && !with_disk {
+            try {
+                std.sys.Stdio.write_out(START_USAGE)?
+                return 0u8
+            } catch { std.sys.IoError { .. } => return 1u8 }
+        }
+        if malformed || help || pos.len() == 0 || (pos[0] == "start" && (with_disk || pos.len() != 1)) {
             usage()
             return 2u8
         }
@@ -451,7 +470,11 @@ pub fn main() -> u8 {
                 }
             } else if verbs.contains(verb) {
                 let instance = resolve_instance(flagged, root)?
-                scoped_manage(verb, root, instance)?
+                let status = scoped_manage(verb, root, instance)?
+                if valid_name(instance) {
+                    let _ = diagnostic("lifecycle", "verb=$verb profile=$instance exit=$status")
+                }
+                status
             } else {
                 usage()
                 2u8
