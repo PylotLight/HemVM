@@ -2,7 +2,8 @@
 # Ferritin guest desktop — queue item 10 ("Full Linux on Mac").
 #
 # A light graphics session inside the Fedora guest, on the lima VZ
-# virtio-gpu display that vm/lima.yaml turns on with `video.display: vz`.
+# virtio-gpu display — opt-in: set `video.display: vz` in vm/lima.yaml
+# (the template defaults to headless) and restart the guest once.
 # Two session shapes, both real, both documented in docs/de.md:
 #
 #   x        Xorg (modesetting, software shadow — no glamor/gbm: this

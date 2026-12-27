@@ -8,8 +8,10 @@ one guest restart, and a software-rendered X session the mac's lima
 window mirrors. The headless Wayland fallback stays as the zero-DRM
 option. Everything below is measured on the live guest, not planned.
 
-Repro: `scripts/de.sh install && scripts/de.sh start &&
-scripts/de.sh shot NAME && scripts/de.sh window`.
+Repro: set `video.display: vz` in `vm/lima.yaml` (the template is
+headless by default), restart the guest once, then
+`scripts/de.sh install && scripts/de.sh start && scripts/de.sh shot NAME
+&& scripts/de.sh window`.
 
 ## What lima 2.3.2 exposes (the investigation)
 
@@ -122,7 +124,9 @@ the console back (`kmsconvt@tty1`); `de.sh shot NAME` writes
 ## Options considered, and why not
 
 - `video.display: none` — the pre-slice state: headless-only, no window,
-  no DRM device. Kept documented, not kept running.
+  no DRM device. The template default went back to `none` on 2026-12-27
+  after the slice: the window popped up on every guest start, and the DE
+  evidence is captured. Re-enable with `vz` plus one restart.
 - `video.display: headless` — not in lima 2.3.2 (upstream-only after it).
 - Xvfb + VNC — unnecessary once the window path works; it would add a
   second display stack for the same evidence. Revisit if hand input is
