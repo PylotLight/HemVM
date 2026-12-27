@@ -9,9 +9,8 @@
 #                                 qemu-user/binfmt today — record the gap.
 #   A2 mounts                     the state disk must mount rw; host/project
 #                                 mounts are lima-only (no virtiofs device).
-#   A3 NAS accounts + storage     portal + state PASS; the privileged NAS
-#                                 helper (accounts, mkfs, share services) is
-#                                 not in the profile — record the gap.
+#   A3 NAS accounts + storage     check the live admin identity and data0
+#                                 mount. a3-restart repeats after a new boot.
 #   A4 NFS/Samba clients          no nfsd/smbd/mount.nfs/smbclient in the
 #                                 profile — record the gap.
 #   B  inventory + backup         legacy images, volumes, databases, cluster
@@ -163,7 +162,7 @@ cmd_start() {
   # A new session: the supervisor must outlive the calling shell's
   # process group (a completing background command TERMs its stragglers,
   # and nohup only covers SIGHUP).
-  python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+  uv run --no-project --offline python -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     bin/hemvm native run --instance "$NATIVE" >>"$SUPERVISOR_LOG" 2>&1 &
   echo $! >"$SUPERVISOR_PID"
   wait_ready "$offset"
@@ -180,6 +179,34 @@ cmd_restart() {
     pid_alive "$pid" && fail "supervisor $pid did not exit"
   fi
   cmd_start
+}
+
+check_a3() {
+  local url=http://127.0.0.1:28199/api
+  curl -q --noproxy '*' -fsS --max-time 5 "$url/users" |
+    jq -e '[.users[] | select(.name == "admin")] |
+      length == 1 and .[0].exists == true and .[0].uid == 2000 and .[0].shell == "/bin/false"' >/dev/null ||
+    fail "A3 admin missing or unexpected account identity"
+  curl -q --noproxy '*' -fsS --max-time 5 "$url/disks" |
+    jq -e '[.disks[] | select(.name == "data0")] |
+      length == 1 and .[0].mounted == true and .[0].fs == "ext4" and
+      .[0].mountpoint == "/var/lib/hemlin/mnt/data0"' >/dev/null ||
+    fail "A3 data0 is not mounted at the managed ext4 path"
+  echo "A3 admin reconciled, data0 mounted"
+}
+
+cmd_a3_restart() {
+  require_native
+  local before after
+  before=$(nssh 'cat /proc/sys/kernel/random/boot_id')
+  [[ -n $before ]] || fail "A3 missing boot ID"
+  check_a3
+  cmd_restart
+  require_native
+  after=$(nssh 'cat /proc/sys/kernel/random/boot_id')
+  [[ -n $after && $before != "$after" ]] || fail "A3 boot ID did not change"
+  check_a3
+  echo "A3 restart passed ($before -> $after)"
 }
 
 rootfs_has() {
@@ -245,11 +272,7 @@ cmd_gates() {
   nasd_user=$(nssh 'ps' | awk '$0 ~ /[h]emlin-nasd/')
   [[ -n $nasd_user ]] || fail "A3 NAS daemon is missing from the process list"
   echo "A3 daemon: $nasd_user"
-  local api
-  api=$(curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users) ||
-    fail "A3 portal /api/users did not answer"
-  echo "A3 portal: /api/users answered (${#api} bytes)"
-  echo "A3 verdict: PARTIAL — portal answers; privileged NAS operations require separate qualification"
+  check_a3
 
   echo "-- A4 NFS/Samba clients"
   local srv="nfsd:"
@@ -522,11 +545,12 @@ cmd_status() {
 case ${1:-} in
   start) cmd_start ;;
   restart) cmd_restart ;;
+  a3-restart) cmd_a3_restart ;;
   gates) cmd_gates ;;
   backup) cmd_backup ;;
   replay) cmd_replay ;;
   verify) cmd_verify ;;
   switch) cmd_switch ;;
   status) cmd_status ;;
-  *) echo "usage: bash scripts/cutover.sh start|restart|gates|backup|replay|verify|switch|status" >&2; exit 2 ;;
+  *) echo "usage: bash scripts/cutover.sh start|restart|a3-restart|gates|backup|replay|verify|switch|status" >&2; exit 2 ;;
 esac
