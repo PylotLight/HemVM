@@ -2,7 +2,7 @@ namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
 const CLI_VERSION: str = "0.2.0"
-const USAGE: str = "usage: hemvm [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemvm list | profiles | clone [--disk] SRC DST\n       hemvm boot|efi|native|slots|perf|agent-info|audit [options]\n       hemvm --help | --version\n       From a source checkout, use bash scripts/vm.sh for Lima lifecycle and SSH."
+const USAGE: str = "usage: hemvm [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemvm list | profiles | clone [--disk] SRC DST\n       hemvm boot|efi|native|slots|perf|agent-info|audit [options]\n       hemvm --help | --version\n       From a source checkout, use bash scripts/vm.sh for guest lifecycle and SSH."
 const DEFAULT_INSTANCE: str = "hemlin"
 const LEGACY_INSTANCE: str = "ferritin"
 const HOME_PREFIX: str = ".hemlin-lima-"
