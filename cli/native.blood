@@ -234,7 +234,8 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     let base = if probe { "http://localhost" } else { "http://127.0.0.1:28199" }
     let local = if probe { sock.clone() } else { "" }
     require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
-    require(request(work, "$base/", local)?.ascii_lower_str().contains("ferritin"), "Missing portal page")?
+    let page = request(work, "$base/", local)?.ascii_lower_str()
+    require(page.contains("hemlin") || page.contains("ferritin"), "Missing portal page")?
     let ping = if runtime { request(work, "http://localhost/_ping", sock)? } else { "" }
     require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
     if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
