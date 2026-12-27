@@ -1,4 +1,4 @@
-namespace hemlin.cli
+namespace hemvm.cli
 
 // The image contract and the shared process/fs helpers live in
 // hemlin.boot — the boot-qualification package the OS repo owns

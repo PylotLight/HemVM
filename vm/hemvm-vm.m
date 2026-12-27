@@ -8,7 +8,7 @@
 @end
 
 static void fail(NSString *reason) {
-    fprintf(stderr, "hemlin-vm: %s\n", reason.UTF8String);
+    fprintf(stderr, "hemvm-vm: %s\n", reason.UTF8String);
     exit(1);
 }
 
@@ -39,7 +39,7 @@ static VZVirtioBlockDeviceConfiguration *disk(NSURL *url, BOOL readOnly) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 5 || (strcmp(argv[4], "run") && strcmp(argv[4], "test")))
-            fail(@"usage: hemlin-vm Image rootfs.ext2 state.ext4 run|test");
+            fail(@"usage: hemvm-vm Image rootfs.ext2 state.ext4 run|test");
         if (![VZVirtualMachine isSupported]) fail(@"Virtualization.framework unavailable");
         NSURL *kernel = fileURL(argv[1]), *root = fileURL(argv[2]), *state = fileURL(argv[3]);
         // VZ needs exclusive access to the image. Keep a separate lease for

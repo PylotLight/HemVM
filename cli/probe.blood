@@ -1,4 +1,4 @@
-namespace hemlin.cli
+namespace hemvm.cli
 
 // A unary gRPC response containing GuestService.Info.local_ports.
 // Guest curl handles HTTP/2 and trailers. Bound every protobuf field here.

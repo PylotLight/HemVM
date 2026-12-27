@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
 instance=$(ferritin_instance)
-ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
+ferritin_valid_name "$instance" || { echo "Invalid HemVM instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
 vm="$LIMA_HOME/$instance"
 if [[ ${1:-} != check ]]; then
@@ -34,7 +34,7 @@ case "${1:-}" in
     curl -q --noproxy '*' -fsS --max-time 3 --retry 45 --retry-delay 1 --retry-max-time 60 --retry-connrefused "$url/api/health" | grep -F '"ok":true' | grep -E '"name":"(hemlin|ferritin)"'
     inventory=$(curl -q --noproxy '*' -fsS --max-time 5 "$url/api/inventory")
     printf '%s\n' "$inventory" | grep -F '"type":"disk"'
-    printf '%s\n' "$inventory" | bin/hemlin audit
+    printf '%s\n' "$inventory" | bin/hemvm audit
     curl -q --noproxy '*' -fsS --max-time 5 -H 'Content-Type: application/json' -d '{"verb":"lsblk"}' "$url/api/jobs" | grep -F '"state":"done"'
     curl -q --noproxy '*' -fsS --max-time 5 "$url/" | grep -E '<title>(Hemlin|Ferritin) — Blood NAS</title>'
     ;;

@@ -51,12 +51,12 @@ case "${1:-}" in
   up)
     bash scripts/guest.sh ready
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - scripts/k3s-install.sh vm/hemlin-k3s.service |
-      guest env HEMLIN_NODE_NAME="$instance" bash -ec '
+      guest env HEMVM_NODE_NAME="$instance" bash -ec '
         work=$(mktemp -d)
         trap "rm -rf -- \"$work\"" EXIT
         cd "$work"
         tar -xf - --strip-components=1
-        sed -i "s/--node-name=ferritin/--node-name=$HEMLIN_NODE_NAME/" hemlin-k3s.service
+        sed -i "s/--node-name=ferritin/--node-name=$HEMVM_NODE_NAME/" hemlin-k3s.service
         bash k3s-install.sh
       '
     connect

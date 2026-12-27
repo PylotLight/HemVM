@@ -33,7 +33,8 @@ trap 'rm -f "$stage"' EXIT
 # Only the resulting ELF is returned on stdout. Build in a private directory
 # on the VM disk rather than consuming RAM for the unpacked compiler.
 # Perf pass (docs/perf.md): size-first codegen; override with
-# HEMLIN_BLOOD_BUILD_FLAGS. The flags travel as an argument, not the env.
+# HEMVM_BLOOD_BUILD_FLAGS (legacy HEMLIN_/FERRITIN_ still read). The flags
+# travel as an argument, not the env.
 inputs | limactl shell --workdir=/ "$instance" bash -ec '
   source /etc/os-release
   [[ "$ID" == fedora && "$VERSION_ID" == 45 && $(uname -m) == aarch64 ]]

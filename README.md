@@ -74,7 +74,7 @@ synthetic or virtual.
 ```sh
 bash scripts/test-host.sh
 mkdir -p bin
-(cd cli && blood test hemlin.cli && blood lint && blood build --release -o ../bin/hemlin)
+(cd cli && blood test hemvm.cli && blood lint && blood build --release -o ../bin/hemvm)
 (cd boot && blood build --release -o ../bin/hemlin-boot)
 (cd nasd && blood test && blood lint)
 bash scripts/test-native.sh --offline
@@ -83,7 +83,7 @@ bash scripts/ci.sh --strict cli-lifecycle
 bash tests/onboard.sh
 ```
 
-Run `bin/hemlin --help` and `bin/hemlin --version` to check the local CLI.
+Run `bin/hemvm --help` and `bin/hemvm --version` to check the local CLI.
 Use `bash scripts/vm.sh` for source-checkout Lima lifecycle and SSH.
 
 `tests/onboard.sh` runs the real daemon over HTTP with synthetic
@@ -94,7 +94,7 @@ argv arrays the allowlist executed.
 The Docker tests use mocks, including a conflicting context and a failed
 port forward. They never connect to a Docker engine.
 Omit `--offline` from the native shell test to also exercise localhost HTTP.
-To audit a saved API response, pipe it into `bin/hemlin audit`. A successful
+To audit a saved API response, pipe it into `bin/hemvm audit`. A successful
 audit means the report was produced. Every device is blocked for writes.
 The Blood upgrade note — the 0.0.25 pin bump, the 0.0.24 migration
 matrix, vendored toolchains and the test results — is
@@ -131,7 +131,7 @@ bash scripts/vm.sh efi --images bin/os-daemon
 The wrapper builds the Blood CLI on demand. After the build, you can
 run the same commands directly with `bin/hemlin-boot boot`,
 `bin/hemlin-boot efi` and `bin/hemlin-boot slots` — the boot-qualification
-tool — and `bin/hemlin native` from the repository root. The lifecycle CLI
+tool — and `bin/hemvm native` from the repository root. The lifecycle CLI
 re-exports the boot verbs through its dependency on the boot package.
 See [native VM](docs/native-vm.md) and [A/B updates](docs/updates.md).
 
@@ -270,7 +270,8 @@ remains for reuse. Neither command changes the selected Docker context.
 Named guests share the same CLI. `bash scripts/vm.sh clone hemlin <name>`
 creates a guest under its own `~/.hemlin-lima-<name>`. Use `ferritin`
 as the clone source on a legacy install. Existing named guest homes are
-reused. Select a guest with `HEMLIN_INSTANCE` or `-p <name>`.
+reused. Select a guest with `HEMVM_INSTANCE` (legacy `HEMLIN_INSTANCE`/
+`FERRITIN_INSTANCE` still read) or `-p <name>`.
 `list` and `profiles` show the
 registry with each guest's status and home. Every guest rides the one
 pinned template with its own drift refusal; the model, the evidence

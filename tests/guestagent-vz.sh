@@ -83,4 +83,4 @@ OUTER
 sed '/^FERRITIN_GUESTAGENT_FRAME /d' <<< "$output"
 (( rc == 0 )) || exit "$rc"
 grep -q '^FERRITIN_GUESTAGENT_VSOCK_CONNECTED ' <<< "$output"
-sed -n 's/^FERRITIN_GUESTAGENT_FRAME //p' <<< "$output" | bin/hemlin agent-info
+sed -n 's/^FERRITIN_GUESTAGENT_FRAME //p' <<< "$output" | bin/hemvm agent-info

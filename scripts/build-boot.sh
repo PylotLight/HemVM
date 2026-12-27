@@ -13,7 +13,7 @@ flags=$(hemlin_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 for input in boot/*.blood boot/package.lock; do
   if [[ ! -x bin/hemlin-boot || $input -nt bin/hemlin-boot ]]; then
     mkdir -p bin
-    (cd boot && blood build --release $flags -o ../bin/hemlin-boot) >&2
+    (cd boot && blood build --release $flags -o ../bin/hemvm-boot) >&2
     break
   fi
 done

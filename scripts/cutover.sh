@@ -36,8 +36,9 @@
 #   switch   docker context + endpoint record (verb F)
 #   status   both guests + endpoints + backup summary
 #
-# HEMLIN_CUTOVER_INSTANCE and HEMLIN_CUTOVER_BACKUP override the instance
-# and backup paths. Existing default paths remain in use.
+# HEMVM_CUTOVER_INSTANCE and HEMVM_CUTOVER_BACKUP override the instance
+# and backup paths (HEMLIN_/FERRITIN_ legacy keys still read). Existing
+# default paths remain in use.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
@@ -171,7 +172,7 @@ cmd_start() {
   # process group (a completing background command TERMs its stragglers,
   # and nohup only covers SIGHUP).
   python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-    bin/hemlin native run --instance "$NATIVE" >>"$SUPERVISOR_LOG" 2>&1 &
+    bin/hemvm native run --instance "$NATIVE" >>"$SUPERVISOR_LOG" 2>&1 &
   echo $! >"$SUPERVISOR_PID"
   wait_ready "$offset"
   echo "Reference instance ready: pid $(cat "$SUPERVISOR_PID"), guest $(native_ip)"
@@ -302,7 +303,7 @@ cmd_backup() {
   (( writers == 0 && sessions == 0 )) || fail "quiesce legacy containers and share clients before taking the backup"
 
   mkdir -p "$(dirname "$BACKUP")"
-  mkdir "$BACKUP" || fail "choose a fresh FERRITIN_CUTOVER_BACKUP directory"
+  mkdir "$BACKUP" || fail "choose a fresh HEMVM_CUTOVER_BACKUP directory"
   mkdir "$BACKUP"/{volumes,images,cluster,nas}
   bash scripts/k3s.sh connect >/dev/null
 

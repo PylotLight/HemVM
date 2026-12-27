@@ -1,6 +1,6 @@
 Package {
-    name: "hemlin.cli"
-    entry: "hemlin.cli.main"
+    name: "hemvm.cli"
+    entry: "hemvm.cli.main"
     // The boot-qualification package is the OS repo's (docs/repo-split.md):
     // one source for the image contract, consumed here as a path dependency.
     // The toolchain pin lives in workspace.blood (root-only for members).
@@ -8,7 +8,7 @@ Package {
     deps: [Dep { name: "hemlin.boot", source: .Path { path: "../boot" },
                   caps: [.Env, .Fs, .Process, .Stdio, .Clock] }]
     batches: [
-        Batch { name: "hemlin.cli", marks: [.Leaf], include: [
+        Batch { name: "hemvm.cli", marks: [.Leaf], include: [
             "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/probe.blood", "cli/host.blood"
         ] }
     ]

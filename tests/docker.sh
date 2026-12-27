@@ -54,7 +54,7 @@ exercise() {
   trace=$(
     exec 3>&1 2>&1
     export HOME=/mock-home DOCKER_CONTEXT=colima DOCKER_HOST=unix:///wrong FERRITIN_INSTANCE=ferritin
-    unset HEMLIN_INSTANCE
+    unset HEMVM_INSTANCE HEMLIN_INSTANCE
     export BUILDX_BUILDER=elsewhere BUILDKIT_HOST=tcp://wrong
     source scripts/docker.sh "$op"
   )

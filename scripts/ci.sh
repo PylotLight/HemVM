@@ -12,8 +12,8 @@
 #   bash scripts/ci.sh boot-image efi  # only the named stages
 #
 # Environment overrides:
-#   HEMLIN_SEED      bloodos sdcard.img.gz for the seed boot tests
-#   HEMLIN_FIRMWARE  EDK II aarch64 firmware for the EFI test
+#   HEMVM_SEED       bloodos sdcard.img.gz for the seed boot tests (HEMLIN_SEED/FERRITIN_SEED still read)
+#   HEMVM_FIRMWARE   EDK II aarch64 firmware for the EFI test (legacy keys still read)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-env.sh
@@ -166,15 +166,15 @@ fi
 # the host build goes to bin/ferritin-nasd-native like test-native.sh.
 if want blood-cli; then
   if blood_ok && [[ -d cli ]]; then
-    run blood-cli bash -c "cd cli && blood test hemlin.cli && blood lint &&
-      blood build --release ${blood_flags} -o ../bin/hemlin"
+    run blood-cli bash -c "cd cli && blood test hemvm.cli && blood lint &&
+      blood build --release ${blood_flags} -o ../bin/hemvm"
   else
     skip blood-cli "no blood or toolchain 0.0.25, or no lifecycle CLI here"
   fi
 fi
 if want blood-boot; then
   if blood_ok; then
-    run blood-boot bash -c "cd boot && blood build --release ${blood_flags} -o ../bin/hemlin-boot &&
+    run blood-boot bash -c "cd boot && blood build --release ${blood_flags} -o ../bin/hemvm-boot &&
       blood test hemlin.boot && blood lint"
   else
     skip blood-boot "no blood or toolchain 0.0.25 not installed"
@@ -209,7 +209,7 @@ fi
 if want lima-offline; then
   if [[ $(uname -s) == Darwin ]]; then
     # Each split checkout runs the half it owns (docs/repo-split.md):
-    # hemlin-vm keeps the lima transport, hemlin-os the x86-64
+    # hemvm keeps the lima transport, hemlin-os the x86-64
     # artifact publication.
     run lima-offline bash -c 'rc=0
       if [[ -f tests/lima-offline.sh ]]; then bash tests/lima-offline.sh || rc=$?; fi
@@ -222,7 +222,7 @@ fi
 
 if want native-vm; then
   if [[ -d cli ]]; then
-    run native-vm bash -c 'cd cli && blood test hemlin.cli'
+    run native-vm bash -c 'cd cli && blood test hemvm.cli'
   else
     skip native-vm "no lifecycle CLI in this checkout"
   fi
@@ -232,7 +232,7 @@ if want native-qemu; then
   if [[ -d cli ]] && have qemu-system-aarch64 && have ssh-keygen &&
     [[ -n $(debugfs_path) && -n $(mke2fs_path) ]] && images_ok bin/os-daemon &&
     [[ -f bin/os-daemon/MANIFEST ]]; then
-    run native-qemu bin/hemlin native test-qemu --images bin/os-daemon
+    run native-qemu bin/hemvm native test-qemu --images bin/os-daemon
   else
     skip native-qemu "need the lifecycle CLI + qemu + ssh-keygen + e2fsprogs + bin/os-daemon with manifest"
   fi
@@ -454,7 +454,7 @@ fi
 
 # ---------------------------------------------------------------- summary --
 
-printf '\n== Hemlin CI matrix ==\n'
+printf '\n== HemVM CI matrix ==\n'
 printf '%-6s %-26s %8s  %s\n' RESULT STAGE SECONDS DETAIL
 printf '%-6s %-26s %8s  %s\n' ------ ------------------------- -------- ------
 while IFS=$'\t' read -r result name seconds detail; do

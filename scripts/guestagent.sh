@@ -5,7 +5,8 @@
 # it against the digest os/external.mk embeds in the ferritin-os image and
 # tests/guestagent.ts qualifies, and replaces it when it drifts. Like the
 # optional share packages, the payload never enters the base instance
-# template. HEMLIN_GUESTAGENT points to the compressed source archive.
+# template. HEMVM_GUESTAGENT points to the compressed source archive
+# (HEMLIN_GUESTAGENT/FERRITIN_GUESTAGENT still read).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-env.sh

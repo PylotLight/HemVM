@@ -1,4 +1,4 @@
-namespace hemlin.cli
+namespace hemvm.cli
 
 @derive(std.Json)
 struct Device {

@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Resolve a public Hemlin setting without printing either value on conflict.
-hemlin_env() {
-  local suffix=$1 fallback=${2-} current legacy
-  local current_key=HEMLIN_$suffix legacy_key=FERRITIN_$suffix
-  if current=$(printenv "$current_key"); then
-    if legacy=$(printenv "$legacy_key") && [[ $current != "$legacy" ]]; then
-      printf '%s and %s disagree\n' "$current_key" "$legacy_key" >&2
-      return 2
+# Resolve a public HemVM setting without printing any value on conflict.
+# VM-side keys are HEMVM_* (N1b); HEMLIN_* and then FERRITIN_* are read
+# during the transition. If two present keys disagree, report the pair
+# and fail with 2 — never guess.
+hemvm_env() {
+  local suffix=$1 fallback=${2-}
+  local keys=(HEMVM_$suffix HEMLIN_$suffix FERRITIN_$suffix)
+  local value="" seen="" key candidate
+  for key in "${keys[@]}"; do
+    if candidate=$(printenv "$key"); then
+      if [[ -n $seen && $candidate != "$value" ]]; then
+        printf '%s and %s disagree\n' "$seen" "$key" >&2
+        return 2
+      fi
+      if [[ -z $seen ]]; then seen=$key; value=$candidate; fi
     fi
-    printf '%s\n' "${current:-$fallback}"
-  elif legacy=$(printenv "$legacy_key"); then
-    printf '%s\n' "${legacy:-$fallback}"
-  else
-    printf '%s\n' "$fallback"
-  fi
+  done
+  printf '%s\n' "${value:-$fallback}"
 }
+# Transition alias for pre-N1b callers (the umbrella copy still calls this).
+hemlin_env() { hemvm_env "$@"; }

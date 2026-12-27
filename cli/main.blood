@@ -1,8 +1,8 @@
-namespace hemlin.cli
+namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
 const CLI_VERSION: str = "0.2.0"
-const USAGE: str = "usage: hemlin [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemlin list | profiles | clone [--disk] SRC DST\n       hemlin boot|efi|native|slots|perf|agent-info|audit [options]\n       hemlin --help | --version\n       From a source checkout, use bash scripts/vm.sh for Lima lifecycle and SSH."
+const USAGE: str = "usage: hemvm [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemvm list | profiles | clone [--disk] SRC DST\n       hemvm boot|efi|native|slots|perf|agent-info|audit [options]\n       hemvm --help | --version\n       From a source checkout, use bash scripts/vm.sh for Lima lifecycle and SSH."
 const DEFAULT_INSTANCE: str = "hemlin"
 const LEGACY_INSTANCE: str = "ferritin"
 const HOME_PREFIX: str = ".hemlin-lima-"
@@ -25,10 +25,11 @@ fn scoped_env(scope: Scope) -> Vec<str> needs { std.sys.Env } {
     for pair in std.sys.Env.vars() {
         let key = pair.0
         let value = pair.1
-        if key != "LIMA_HOME" && key != "HEMLIN_INSTANCE" && key != "FERRITIN_INSTANCE" {
+        if key != "LIMA_HOME" && key != "HEMVM_INSTANCE" && key != "HEMLIN_INSTANCE" && key != "FERRITIN_INSTANCE" {
             words.push("$key=$value")
         }
     }
+    words.push("HEMVM_INSTANCE=$instance")
     words.push("HEMLIN_INSTANCE=$instance")
     words.push("FERRITIN_INSTANCE=$instance")
     words.push("LIMA_HOME=$home")
@@ -142,11 +143,11 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     let config = std.path.join(dir, "lima.yaml")
     let exists = std.sys.Fs.exists(config)?
     if !exists && std.sys.Fs.exists(dir)? {
-        std.sys.Stdio.eprintln("Incomplete Hemlin instance: missing lima.yaml. Inspect the instance directory.")
+        std.sys.Stdio.eprintln("Incomplete HemVM instance: missing lima.yaml. Inspect the instance directory.")
         return false
     }
     if !exists && (op == "status" || op == "stop" || op == "delete") {
-        std.sys.Stdio.eprintln("Hemlin instance $instance absent")
+        std.sys.Stdio.eprintln("HemVM instance $instance absent")
         return true
     }
     let same = !exists || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text("vm/lima.yaml")?
@@ -164,13 +165,13 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     }
     let next = action(exists, same, status)
     if next == .Refuse {
-        std.sys.Stdio.eprintln("Cannot manage Hemlin in state '$status'")
+        std.sys.Stdio.eprintln("Cannot manage HemVM in state '$status'")
         return false
     }
     if op == "check" { return true }
     if op == "stop" || op == "delete" {
         if op == "delete" && next != .Boot {
-            std.sys.Stdio.eprintln("Stop Hemlin before deleting its virtual disk")
+            std.sys.Stdio.eprintln("Stop HemVM before deleting its virtual disk")
             return false
         }
         if !step("bash", ["scripts/k3s.sh", "disconnect"], scope)? { return false }
@@ -230,7 +231,7 @@ fn instance_rows(root: str) -> Vec<(str, str, str)> needs { std.sys.Process, std
 fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let rows = instance_rows(root)?
     if rows.len() == 0u64 {
-        std.sys.Stdio.write_out("No Hemlin instances found\n")?
+        std.sys.Stdio.write_out("No HemVM instances found\n")?
         return true
     }
     let name_width = 4u64
@@ -253,7 +254,7 @@ fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys
 fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let instances = discover(root)?
     if instances.len() == 0u64 {
-        std.sys.Stdio.write_out("No Hemlin instances found\n")?
+        std.sys.Stdio.write_out("No HemVM instances found\n")?
         return true
     }
     let name_width = 4u64
@@ -279,13 +280,13 @@ fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys
     let src_dir = std.path.join(home_for(root, src)?, src)
     let src_config = std.path.join(src_dir, "lima.yaml")
     if !std.sys.Fs.exists(src_config)? {
-        std.sys.Stdio.eprintln("Hemlin instance $src absent")
+        std.sys.Stdio.eprintln("HemVM instance $src absent")
         return false
     }
     let dst_dir = std.path.join(home_for(root, dst)?, dst)
     let dst_config = std.path.join(dst_dir, "lima.yaml")
     if std.sys.Fs.exists(dst_config)? {
-        std.sys.Stdio.eprintln("Hemlin instance $dst already exists")
+        std.sys.Stdio.eprintln("HemVM instance $dst already exists")
         return false
     }
     // Validate before writing: a refused clone leaves no partial home.
@@ -299,7 +300,7 @@ fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys
     if with_disk {
         std.sys.Fs.copy_file(src_disk, std.path.join(dst_dir, "disk"))?
     }
-    std.sys.Stdio.write_out("Cloned Hemlin instance $src to $dst\n")?
+    std.sys.Stdio.write_out("Cloned HemVM instance $src to $dst\n")?
     true
 }
 
@@ -311,11 +312,14 @@ fn resolve_instance(flagged: Option<str>, root: str) -> str needs { std.sys.Env,
     match flagged {
         .Some(name) => name.clone(),
         .None => {
-            match std.sys.Env.var("HEMLIN_INSTANCE") {
+            match std.sys.Env.var("HEMVM_INSTANCE") {
                 .Some(name) => name,
-                .None => match std.sys.Env.var("FERRITIN_INSTANCE") {
+                .None => match std.sys.Env.var("HEMLIN_INSTANCE") {
                     .Some(name) => name,
-                    .None => if std.sys.Fs.exists(legacy_home(root, LEGACY_INSTANCE))? { LEGACY_INSTANCE } else { DEFAULT_INSTANCE },
+                    .None => match std.sys.Env.var("FERRITIN_INSTANCE") {
+                        .Some(name) => name,
+                        .None => if std.sys.Fs.exists(legacy_home(root, LEGACY_INSTANCE))? { LEGACY_INSTANCE } else { DEFAULT_INSTANCE },
+                    },
                 },
             }
         },
@@ -354,7 +358,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 1 && (args[0] == "--help" || args[0] == "--version") {
-            let output = if args[0] == "--help" { "$USAGE\n" } else { "hemlin $CLI_VERSION\n" }
+            let output = if args[0] == "--help" { "$USAGE\n" } else { "hemvm $CLI_VERSION\n" }
             try {
                 std.sys.Stdio.write_out(output)?
                 return 0u8
@@ -403,8 +407,17 @@ pub fn main() -> u8 {
         }
         let verb = pos[0]
         if verb == "audit" && pos.len() == 1 { return audit_stdin() }
+        let vm_instance = std.sys.Env.var("HEMVM_INSTANCE")
         let canonical = std.sys.Env.var("HEMLIN_INSTANCE")
         let legacy = std.sys.Env.var("FERRITIN_INSTANCE")
+        if vm_instance is .Some && canonical is .Some && vm_instance != canonical {
+            std.sys.Stdio.eprintln("HEMVM_INSTANCE and HEMLIN_INSTANCE disagree")
+            return 2u8
+        }
+        if vm_instance is .Some && legacy is .Some && vm_instance != legacy {
+            std.sys.Stdio.eprintln("HEMVM_INSTANCE and FERRITIN_INSTANCE disagree")
+            return 2u8
+        }
         if canonical is .Some && legacy is .Some && canonical != legacy {
             std.sys.Stdio.eprintln("HEMLIN_INSTANCE and FERRITIN_INSTANCE disagree")
             return 2u8
@@ -491,6 +504,7 @@ test "scoped env carries the instance and its home" {
             if word.starts_with("LIMA_HOME=") { count += 1u64 }
         }
         assert count == 1u64
+        assert words[words.len() - 4u64] == "HEMVM_INSTANCE=alpha"
         assert words[words.len() - 3u64] == "HEMLIN_INSTANCE=alpha"
         assert words[words.len() - 2u64] == "FERRITIN_INSTANCE=alpha"
         assert words[words.len() - 1u64] == "LIMA_HOME=/h/alpha"

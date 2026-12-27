@@ -1,0 +1,53 @@
+.TH HEMVM 1 "2026-12-27" "HemVM" "HemVM Manual"
+.SH NAME
+hemvm \- run and manage Hemlin OS guests on macOS
+.SH SYNOPSIS
+.B hemvm
+.RB [ \-p
+.IR NAME ]
+.IR verb
+...
+.br
+.B hemvm list | profiles | clone
+.RB [ \-\-disk ]
+.IR SRC DST
+.br
+.B hemvm boot|efi|native|slots|perf|agent\-info|audit
+.RI [ options ]
+.br
+.B hemvm \-\-help | \-\-version
+.SH DESCRIPTION
+HemVM is the macOS virtualisation manager for Hemlin OS: one scoped
+guest per invocation, a dedicated Lima home per guest, and the native
+Apple Virtualization launcher for the reference instance.
+From a source checkout, use
+.B bash scripts/vm.sh
+for the Lima lifecycle and SSH verbs.
+.SH OPTIONS
+.TP
+.BI \-p\ NAME ", " \-\-profile= NAME ", " \-\-instance= NAME
+Select the guest instance. The environment variable
+.B HEMVM_INSTANCE
+does the same; the legacy
+.B HEMLIN_INSTANCE
+and
+.B FERRITIN_INSTANCE
+keys are still read during the transition, and disagreeing keys are
+reported rather than guessed.
+.TP
+.B \-\-disk
+With
+.BR clone ,
+copy the source guest's virtual disk as well as its configuration.
+.SH VERBS
+check, start, status, shell, ssh, smoke, benchmark, cluster-up,
+cluster-status, cluster-connect, onboard, doctor, stop, delete,
+list, profiles, clone, boot, efi, native, slots, perf, agent-info,
+audit.
+.B boot/efi/slots
+are the OS boot-qualification verbs re-exported from the
+.B hemlin.boot
+package; the standalone OS tool is
+.BR hemlin-boot .
+.SH SEE ALSO
+.BR hemlin-boot (1)

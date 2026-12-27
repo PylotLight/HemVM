@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 case ${1:-} in
   boot|efi|native|slots|perf|agent-info|audit|--help|--version)
     bash scripts/build-cli.sh
-    exec bin/hemlin "$@" ;;
+    exec bin/hemvm "$@" ;;
 esac
 [[ ${HOME:-} == /* && $HOME != / ]] || exit 2
 source scripts/lib-instance.sh
@@ -44,15 +44,16 @@ instance=${instance_arg:-$configured_instance}
 if [[ -z $instance_arg && ${pos[0]:-} == delete && ${#pos[@]} -ge 2 ]] && ferritin_valid_name "${pos[1]}"; then
   instance=${pos[1]}
 fi
-ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
+ferritin_valid_name "$instance" || { echo "Invalid HemVM instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="$(ferritin_home "$instance")"
+export HEMVM_INSTANCE="$instance"
 export HEMLIN_INSTANCE="$instance"
 export FERRITIN_INSTANCE="$instance"
 unset LIMA_INSTANCE
 vm="$LIMA_HOME/$instance"
 for path in "$LIMA_HOME" "$vm" "$vm/lima.yaml" "$vm/sock" "$vm/ssh.config"; do
   if [[ -L $path ]]; then
-    echo "Refusing redirected Hemlin path: $path" >&2
+    echo "Refusing redirected HemVM path: $path" >&2
     exit 1
   fi
 done
@@ -69,10 +70,10 @@ case ${pos[0]:-} in
     # Blood controller exits, including deployment after limactl start.
     lock="$HOME/.ferritin-vm.lock"
     [[ ! -L $lock ]] || exit 1
-    command -v shlock >/dev/null || { echo 'Hemlin lifecycle requires macOS shlock' >&2; exit 1; }
-    shlock -f "$lock" -p "$$" || { echo "Another Hemlin operation is active" >&2; exit 1; }
+    command -v shlock >/dev/null || { echo 'HemVM lifecycle requires macOS shlock' >&2; exit 1; }
+    shlock -f "$lock" -p "$$" || { echo "Another HemVM operation is active" >&2; exit 1; }
     trap 'rm -f -- "$lock"' EXIT
     ;;
 esac
 bash scripts/build-cli.sh
-bin/hemlin "$@"
+bin/hemvm "$@"

@@ -1,4 +1,4 @@
-namespace hemlin.cli
+namespace hemvm.cli
 
 // The instance owns its state and keys. Release images are never modified.
 priv fn private_instance(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -77,9 +77,13 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
 
 priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     if mode != "test-qemu" {
-        let launcher = if !std.sys.Fs.exists("bin/hemlin-vm")? && std.sys.Fs.exists("bin/ferritin-vm")? {
+        let launcher = if std.sys.Fs.exists("bin/hemvm-vm")? {
+            "bin/hemvm-vm"
+        } else if std.sys.Fs.exists("bin/hemlin-vm")? {
+            "bin/hemlin-vm"
+        } else if std.sys.Fs.exists("bin/ferritin-vm")? {
             "bin/ferritin-vm"
-        } else { "bin/hemlin-vm" }
+        } else { "bin/hemvm-vm" }
         return [std.path.resolve(launcher)?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
     }
     ["qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-accel", "tcg", "-m", "768",
@@ -335,12 +339,12 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
         std.sys.Fs.make_dir_all("bin")?
         let tmp = capture(["mktemp", "-d", "bin/vz.XXXXXXXX"])?.trim()
         defer clean(tmp)
-        let binary = "$tmp/hemlin-vm"
+        let binary = "$tmp/hemvm-vm"
         capture(["clang", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Os", "-framework", "Foundation",
-                 "-framework", "Virtualization", "vm/hemlin-vm.m", "-o", binary.clone()])?
-        capture(["codesign", "--force", "--sign", "-", "--entitlements", "vm/hemlin-vm.entitlements", binary.clone()])?
+                 "-framework", "Virtualization", "vm/hemvm-vm.m", "-o", binary.clone()])?
+        capture(["codesign", "--force", "--sign", "-", "--entitlements", "vm/hemvm-vm.entitlements", binary.clone()])?
         capture(["codesign", "--verify", binary.clone()])?
-        std.sys.Fs.rename(binary, "bin/hemlin-vm")?
+        std.sys.Fs.rename(binary, "bin/hemvm-vm")?
         return
     }
     let running = mode == "run" || mode == "qualify"
