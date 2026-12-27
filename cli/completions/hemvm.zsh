@@ -4,14 +4,16 @@
 # docs/formula-plan.md); source checkouts can symlink it by hand.
 local -a verbs
 verbs=(
-  'check' 'start' 'status' 'shell' 'ssh' 'smoke' 'benchmark'
+  'check' 'start' 'status' 'shell' 'ssh' 'ssh-config' 'smoke' 'benchmark'
   'cluster-up' 'cluster-status' 'cluster-connect' 'onboard' 'doctor'
-  'stop' 'delete' 'list' 'profiles' 'clone'
-  'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'audit' 'logs' 'load'
+  'stop' 'restart' 'delete' 'list' 'profiles' 'clone'
+  'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'version' 'audit' 'logs' 'load' 'pkg'
   '--help' '--version'
 )
 _arguments \
   '(-p --profile --instance)'{-p,--profile,--instance}'=[instance]:instance:' \
+  '(-v --verbose)'{-v,--verbose}'[echo each lifecycle leg argv]' \
+  '--very-verbose[also echo the scoped environment handed to each child]' \
   '--disk[clone with the source guest disk]' \
   '1:verb:->verb' && return
 case $state in

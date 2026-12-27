@@ -105,6 +105,11 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     let alias = execute(["bin/hemvm", "status"],
         ["HOME=$home", "HEMLIN_INSTANCE=hemlin", "LIMA_HOME=$home/.hemlin-lima-hemlin"], 0)?
     expect(alias.stderr.contains("HemVM instance hemlin absent"), "HEMLIN_INSTANCE compatibility alias")?
+    // Queue 31: `version` is --version as a verb — same bytes, no env needed.
+    let verb_version = execute(["bin/hemvm", "version"], ["HOME=$home"], 0)?
+    let flag_version = execute(["bin/hemvm", "--version"], ["HOME=$home"], 0)?
+    expect(!verb_version.stdout.is_empty() && verb_version.stdout == flag_version.stdout &&
+           verb_version.stderr.is_empty(), "version verb")?
     std.sys.Fs.create_dir("$home/.hemlin-lima-hemlin")?
     let pre = "bash scripts/guest.sh check"
     let inspect = "limactl list --format {{.Status}} hemlin"
@@ -129,6 +134,7 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
         let pid = std.sys.Process.pid()
         execute(["/usr/bin/shlock", "-p", "$pid", "-f", lock.clone()], [], 0)?
         expect(wrapper(home, "stop", "Running", 1)?.contains("Another HemVM"), "live lock")?
+        expect(wrapper(home, "restart", "Running", 1)?.contains("Another HemVM"), "live lock restart")?
         std.sys.Fs.remove(lock)?
         wrapper(home, "stop", "Broken", 1)?
         expect(!std.sys.Fs.exists(lock)?, "lock leaked")?
@@ -139,6 +145,30 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     check(home, "delete hemlin", "Running", [inspect.clone(), "Stop HemVM before deleting its virtual disk"], "", 1)?
     check(home, "delete hemlin", "Stopped", [inspect.clone(), disconnect.clone(), "limactl delete -y hemlin"], "", 0)?
     for op in ["stop", "delete hemlin"] { check(home, op, "Broken", [inspect.clone(), broken.clone()], "", 1)? }
+    // Queue 31: restart is a scoped stop then start on the same instance —
+    // both legs visible in the child stream, one lifecycle diagnostic.
+    check(home, "restart", "Running",
+        [inspect.clone(), disconnect.clone(), "limactl stop hemlin",
+         pre.clone(), inspect.clone(), ready.clone(), connect.clone(), deploy.clone()], "", 0)?
+    check(home, "restart", "Stopped",
+        [inspect.clone(), disconnect.clone(),
+         pre.clone(), inspect.clone(), "$start hemlin", ready.clone(), connect.clone(), deploy.clone()], "", 0)?
+    // -v echoes each child's argv before running it; --very-verbose also
+    // echoes the scoped env words handed to the child.
+    let verbose = invoke(home, "status -v", "Running", "", 0)?
+    expect(verbose.stderr.trim_end() == "hemvm: limactl list hemlin\nlimactl list hemlin", "verbose echo")?
+    let very = invoke(home, "status --very-verbose", "Running", "", 0)?
+    let lima = home_for(home, "hemlin")
+    expect(very.stderr.contains("hemvm: limactl list hemlin") &&
+           very.stderr.contains(std.text.concat("hemvm: env LIMA_HOME=", lima)) &&
+           very.stderr.contains("hemvm: env HEMVM_INSTANCE=hemlin"), "very verbose env")?
+    // ssh-config: an absent file is an error, never empty output; a present
+    // one prints verbatim.
+    let absent = invoke(home, "ssh-config", "Running", "", 1)?
+    expect(absent.stderr.contains("No ssh config for hemlin yet"), "ssh-config absent")?
+    std.sys.Fs.write("$home/.hemlin-lima-hemlin/hemlin/ssh.config", b"Host lima-hemlin\n")?
+    let printed = invoke(home, "ssh-config", "Running", "", 0)?
+    expect(printed.stdout == "Host lima-hemlin\n" && printed.stderr.is_empty(), "ssh-config prints")?
     for op in ["delete", "delete hemlin --force", "-p Alpha status", "--bogus status", "-p",
                "clone", "clone a", "clone a b c"] {
         expect(invoke(home, op, "", "", 2)?.stderr.contains("Usage:"), op)?

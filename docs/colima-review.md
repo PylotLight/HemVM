@@ -212,3 +212,69 @@ the honest limits (fixed host ports are first-come-first-served across
 guests; lifecycle operations stay serialized) are in
 [instances.md](instances.md). The review's other two gaps —
 `kubernetes reset` and runtime `update` — remain scheduled (phases 3/4).
+
+## 7. Addendum (2026-12-28): queue 31 — the CLI parity gaps close
+
+Queue 31 walked the rest of colima's verb/flag surface and closed
+what is closable. What landed, in the hemvm CLI's 0.3.0 working
+version (root `VERSION` stays 0.2.1 as the release boundary):
+
+- **`restart`** — colima's restart is stop-then-start against the
+  same profile; hemvm's is the same composition: a scoped `stop`
+  then a scoped `start` on the one instance and state disk, under
+  the lifecycle lock, with one lifecycle diagnostic for the pair
+  rather than one per leg.
+- **`ssh-config`** — prints the instance's Lima-generated
+  `ssh.config` (`~/.hemlin-lima-<name>/<name>/ssh.config`, what
+  `ssh -F` consumes). An instance that never started has no file:
+  the verb fails rather than printing nothing.
+- **`version`** — `--version` as a verb, same bytes, so scripts can
+  call either.
+- **`-v/--verbose` and `--very-verbose`** — the scoped-child echo.
+  `-v` prints each child's argv before running it; `--very-verbose`
+  also echoes the scoped environment words handed to the child.
+  This makes finding 4's hazard inspectable: every child's
+  `LIMA_HOME` and instance identity are now visible on the wire.
+- Completions (`cli/completions/hemvm.zsh`, `cli/completions/hemvm.fish`)
+  and the man page (`cli/man/hemvm.1`) ride with the new verbs —
+  the review's "completion is shipped, not generated" note holds.
+
+Recorded **N/A**, with reasons, rather than decorative:
+
+- **`prune`** — colima prunes cached downloaded assets. Hemvm owns
+  no download cache of its own: the image cache is Lima's, shared
+  under `~/Library/Caches/lima` (1.4G measured), and the stale
+  namespace/image cleanup already lives in `tests/e2e-cleanup.sh`.
+- **`update`** — colima updates the container runtime. Hemvm's
+  runtime upgrade is `brew upgrade hemvm` plus the formula's OS
+  pin; the guest half is the OS-side A/B updater (phase 4's
+  tracker).
+- **`template`** — colima's `template` edits its default template.
+  Hemvm pins one `vm/lima.yaml` for every instance with the
+  per-instance drift refusal; a per-instance template edit would
+  collide with that refusal by construction.
+
+**The wrong-kernel story, re-checked against measured evidence.**
+The first `HEMLIN_WORKLOADS_FAILED` on the native refresh was the
+wrong kernel artifact, not a purge regression
+([native-vm.md](native-vm.md)). The static chain holds: the
+base/daemon kernel comes from `hemlin_virt_defconfig` +
+`board/virt/linux.fragment`, which pin the IPv6 nat table and the
+netfilter roots but no v4 nat — and the defconfig selects no
+docker-engine, so the fixups that would force the v4 side never
+run. The runtime kernel adds `os/configs/runtime.fragment`, whose
+`BR2_PACKAGE_DOCKER_ENGINE=y` triggers buildroot's fixups
+(`package/docker-engine/docker-engine.mk` pins `CONFIG_IP_NF_NAT`,
+FILTER, RAW and MASQUERADE built-in). Measured: the runtime
+`.config` carries `BR2_PACKAGE_DOCKER_ENGINE=y`; the base defconfig
+carries no DOCKER symbol at all; the refreshed native instance
+(Image `e03d409b…`, `profile=runtime`) runs dockerd + k3s green.
+The wrong kernel is not obviously wrong — it boots and reports
+every marker but `HEMLIN_DOCKER_READY` — which is why the manifest
+now pins the profile.
+
+The one survivor the refresh recorded rather than fixed — the empty
+`/usr/share/ferritin/web` directory — is now swept by the refresh
+itself: `scripts/migrate-legacy-state.sh` rmdirs it and then
+asserts that no ferritin-named path survives under
+`/etc /usr /var/lib /opt /lib` in the refreshed rootfs.

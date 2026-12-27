@@ -1,4 +1,4 @@
-.TH HEMVM 1 "2026-12-27" "HemVM" "HemVM Manual"
+.TH HEMVM 1 "2026-12-28" "HemVM" "HemVM Manual"
 .SH NAME
 hemvm \- run and manage Hemlin OS guests on macOS
 .SH SYNOPSIS
@@ -12,7 +12,7 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .RB [ \-\-disk ]
 .IR SRC DST
 .br
-.B hemvm boot|efi|native|slots|perf|agent\-info|audit|logs|load
+.B hemvm boot|efi|native|slots|perf|agent\-info|audit|logs|load|pkg
 .RI [ options ]
 .br
 .B hemvm load iso
@@ -30,7 +30,24 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .RB [ \-\-images\ DIR ]
 .RB [ \-\-instance\ DIR ]
 .br
+.B hemvm pkg
+.RI [ verb ]
+.RI [ packages ]
+.RB [ \-\-home\ DIR ]
+.RB [ \-\-bin\ DIR ]
+.RB [ \-\-registry\ DIR ]
+.RB [ \-\-offline ]
+.RB [ \-\-quiet ]
+.br
 .B hemvm \-\-help | \-\-version
+.br
+.B hemvm
+.RB [ \-p
+.RI NAME ]
+.RB [ \-\-verbose | \-\-very\-verbose ]
+.IR verb
+.br
+.B hemvm version
 .SH DESCRIPTION
 HemVM is the macOS virtualisation manager for Hemlin OS: one scoped
 guest per invocation, a dedicated guest home per instance, and the native
@@ -52,11 +69,31 @@ than guessed.
 With
 .BR clone ,
 copy the source guest's virtual disk as well as its configuration.
+.TP
+.BI \-v ", " \-\-verbose
+Echo each lifecycle leg's argv (program and arguments) to stderr
+before running it.
+.TP
+.B \-\-very\-verbose
+As
+.BR \-\-verbose ,
+and also echo the scoped environment words handed to each child.
 .SH VERBS
-check, start, status, shell, ssh, smoke, benchmark, cluster-up,
-cluster-status, cluster-connect, onboard, doctor, stop, delete,
-list, profiles, clone, boot, efi, native, slots, perf, agent-info,
-audit, logs, load.
+check, start, status, shell, ssh, ssh-config, smoke, benchmark,
+cluster-up, cluster-status, cluster-connect, onboard, doctor, stop,
+restart, delete, list, profiles, clone, boot, efi, native, slots,
+perf, agent-info, version, audit, logs, load, pkg.
+.B ssh-config
+prints the guest's Lima-generated SSH config — what
+.B ssh \-F
+consumes; an instance that never started has none yet, and the verb
+fails rather than printing nothing.
+.B restart
+is a scoped stop then a scoped start on the same instance and state
+disk (one lifecycle diagnostic for the pair).
+.B version
+prints the HemVM version, like
+.BR \-\-version .
 .B load iso
 loads the x86_64 live ISO under QEMU (q35/TCG, read-only edk2 pflash,
 VGA + qemu-xhci + usb-kbd, loopback hostfwd to guest :22) after
@@ -78,6 +115,45 @@ MANIFEST-verified before first boot).
 are the OS boot-qualification verbs re-exported from the
 .B hemlin.boot
 package; the standalone OS tool is
-.BR hemlin-boot .
+.BR hemlin-boot (1).
+.B pkg
+drives the vendored Thorn package store through Thorn's library API
+(M2 in docs/package-management.md):
+.BR list ,
+.BR install ,
+.BR uninstall ,
+.BR rollback ,
+.BR search ,
+.B info
+and
+.BR versions ,
+with
+.B \-\-home
+(store directory),
+.B \-\-bin
+(profile bin directory),
+.B \-\-registry
+(a local registry checkout, for mirrors and air-gaps) and
+.B \-\-offline
+(fetch nothing). Settings resolve from
+.B HEMVM_THORN_HOME
+/
+.B HEMLIN_THORN_HOME
+(then
+.BR THORN_HOME ),
+.B HEMVM_THORN_BIN
+,
+.B HEMVM_THORN_REGISTRY
+/
+.B HEMLIN_THORN_REGISTRY
+(then
+.BR THORN_REGISTRY ),
+.B HEMVM_THORN_OFFLINE
+and
+.BR HEMVM_THORN_CORES ;
+the default store is Thorn's own, so a Thorn CLI store and
+.B hemvm pkg
+share one store. Exit codes mirror Thorn: 2 usage, 3 build failure,
+130 cancelled, 1 anything else.
 .SH SEE ALSO
 .BR hemlin-boot (1)
