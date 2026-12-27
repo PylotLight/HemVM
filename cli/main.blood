@@ -428,10 +428,12 @@ pub fn main() -> u8 {
             let _ = diagnostic("host", "verb=pkg exit=$code")
             return code
         }
-        if args.len() == 1 && (args[0] == "--help" || args[0] == "--version" || args[0] == "version") {
-            let output = if args[0] == "--help" { "$USAGE\n" } else { "hemvm $CLI_VERSION\n" }
+        if args.len() == 1 && (args[0] == "--version" || args[0] == "version") {
+            return print_version()
+        }
+        if args.len() == 1 && args[0] == "--help" {
             try {
-                std.sys.Stdio.write_out(output)?
+                std.sys.Stdio.write_out("$USAGE\n")?
                 return 0u8
             } catch { std.sys.IoError { .. } => return 1u8 }
         }
