@@ -50,7 +50,7 @@ piece · **SKIP** = not needed for the exit criteria today.
 | Colima feature | What it does | Ferritin today | Verdict |
 |---|---|---|---|
 | `start/stop/restart/delete` lifecycle | Chain-ordered VM→runtime→k8s start, reverse stop; resume vs create paths; `--force` | `bin/ferritin` verbs `start/status/stop/check/smoke/benchmark` + `scripts/vm.sh`; explicit Create/Boot/Deploy/Refuse state machine; drift refusal (`cmp vm/lima.yaml`); `tests/lifecycle.sh --disposable` | **SUPPORT** — keep the drift refusal; colima has no equivalent gate |
-| Profiles (`-p`, `COLIMA_HOME`, `clone`) | Multiple instances, per-profile config dir under `~/.colima/<name>`, lima id `colima[-name]` | Single instance; `cli/main.blood` says so ("Only one local instance is managed"), LIMA_HOME enforced by `scripts/vm.sh` | **SKIP** now; the fleet `vm-host` profile (ferritin-fleet §2) is where multi-instance returns, as ferritin-host work |
+| Profiles (`-p`, `COLIMA_HOME`, `clone`) | Multiple instances, per-profile config dir under `~/.colima/<name>`, lima id `colima[-name]` | Single instance; `cli/main.blood` says so ("Only one local instance is managed"), LIMA_HOME enforced by `scripts/vm.sh` | **CLOSED** (item 14 Phase A, `52f470f`…`5b95679`): `-p` selection + `list`/`profiles`/`clone` shipped, per-instance LIMA_HOME + drift refusal — see [instances.md](instances.md); ferritin's one-template model kept |
 | Template (`colima template`, `--edit`, `--save-config`) | User-editable `~/.colima/_templates/default.yaml` seeded from embedded defaults, editor flow, abort-file guard | One pinned `vm/lima.yaml` (Fedora 45 image + SHA-256 digest, docker provision, probes) | **SUPPORT** — one template is the right scope until profiles exist |
 | Runtime choice docker/containerd/incus/none | Runtime is fixed at create; containerd uses embedded nerdctl-full 2.4.5 archives; incus socket forwarding | Moby docker engine + k3s via cri-dockerd; no containerd/incus/none | **SKIP** containerd/incus; docker+k3s is **SUPPORT** |
 | k3s (`-k`, `kubernetes` verbs) | Download pinned k3s binary + airgap images, `k3s-install.sh`, random persisted listen port, `--docker`/containerd endpoint, traefik disabled by default (v1.35.0+k3s1) | `scripts/k3s-install.sh` pinned v1.37.4+k3s1 with SHA-256 check, `ferritin-k3s.service`, traefik disabled, ServiceLB ([k3s.md](k3s.md)); verbs `cluster-up/cluster-status/cluster-connect` | **SUPPORT**; gap: no `cluster-reset`/`cluster-delete` verb — colima's `kubernetes reset` is the model for the phase-3 rollback exit |
@@ -192,3 +192,23 @@ guest" shape rather than inventing a protocol.
   disk, model/nerdctl/prune/update verbs, `~/.ssh/config` integration.
 - **Track:** `kubernetes reset` for the rollback gate; guest-agent
   compatibility for ferritin-os (hostagent channel) in phase 4.
+
+## 6. Addendum (2026-12-27 overnight): the profiles/clone gap closed
+
+Item 14 Phase A landed the multi-instance surface this review
+predicted ("the fleet `vm-host` profile is where multi-instance
+returns"): `-p/--profile/--instance` selection on every managed verb,
+plus `list`, `profiles` and `clone [--disk]` (`52f470f`, `f420b30`,
+`cf00c99`, `9a5244c`, `5b95679`). The review's cautionary
+tale held — ferritin did **not** import colima's state sprawl: each
+named guest owns one dedicated `~/.ferritin-lima-<name>` with exactly
+one instance inside, all guests ride the one pinned `vm/lima.yaml`
+with the per-instance drift refusal, and the CLI hands every child
+process exactly its guest's `LIMA_HOME` + name (no exported-home leak,
+finding 4's hazard closed per instance). The colima clone difference
+is deliberate: ferritin's clone copies the config/template and only
+copies the disk when asked (`--disk`). Evidence, the verb surface and
+the honest limits (fixed host ports are first-come-first-served across
+guests; lifecycle operations stay serialized) are in
+[instances.md](instances.md). The review's other two gaps —
+`kubernetes reset` and runtime `update` — remain scheduled (phases 3/4).
