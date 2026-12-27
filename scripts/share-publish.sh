@@ -155,8 +155,28 @@ if ((units_changed)) || ! systemctl is-active --quiet ferritin.service || ! publ
     sleep 1
   done
 fi
-for unit in ferritin.service nfs-server.service smb.service; do
-  systemctl is-active "$unit"
+# The daemon's first exportfs is what creates /var/lib/nfs/etab; an
+# nfs-mountd started before that fails with "couldn't open etab" and its
+# stale rpcbind registration hangs v3 mounts (seen live: mount.nfs stuck
+# in D state). Restart it now that the real export table exists — a
+# converged guest already has an active mountd and changes nothing.
+# nfs-mountd is BindsTo=nfs-server, so the restart cascades into the
+# oneshot nfs-server: give the units a bounded settle time instead of
+# sampling them the same instant.
+if ! systemctl is-active --quiet nfs-mountd; then
+  systemctl restart nfs-mountd
+  changed=1
+fi
+for unit in ferritin.service nfs-server.service nfs-mountd.service smb.service; do
+  state=""
+  for attempt in {1..60}; do
+    state=$(systemctl is-active "$unit") || true
+    [[ $state == active ]] && break
+    sleep 1
+  done
+  [[ $state == active ]] ||
+    { echo "$unit stuck in $state" >&2; exit 1; }
+  echo "$state"
 done
 publication_ready || { echo "share publication failed verification" >&2; exit 1; }
 
