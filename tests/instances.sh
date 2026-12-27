@@ -9,13 +9,16 @@ cd "$(dirname "$0")/.."
 [[ -f "$HOME/.ferritin-lima-v2/ferritin/lima.yaml" ]] ||
   { echo "No ferritin guest to clone" >&2; exit 1; }
 name=citest
+source scripts/lib-instance.sh
+home=$(ferritin_home "$name")
 # Idempotent pre-clean: an absent guest deletes with a message, rc 0.
 bash scripts/vm.sh delete "$name" >/dev/null
-rm -rf -- "$HOME/.ferritin-lima-$name"
+rm -rf -- "$home"
+home=$(ferritin_home "$name")
 bash scripts/vm.sh clone ferritin "$name"
-[[ -f "$HOME/.ferritin-lima-$name/$name/lima.yaml" ]] ||
+[[ -f "$home/$name/lima.yaml" ]] ||
   { echo "Clone left no config behind" >&2; exit 1; }
-cmp vm/lima.yaml "$HOME/.ferritin-lima-$name/$name/lima.yaml"
+cmp vm/lima.yaml "$home/$name/lima.yaml"
 bash scripts/vm.sh list | grep -q "^$name " ||
   { echo "list did not show the named guest" >&2; exit 1; }
 bash scripts/vm.sh profiles | grep -q "^$name " ||
@@ -24,7 +27,7 @@ bash scripts/vm.sh profiles | grep -q "^$name " ||
 bash scripts/vm.sh -p "$name" status | grep -q "$name" ||
   { echo "scoped status did not show the guest" >&2; exit 1; }
 bash scripts/vm.sh delete "$name" >/dev/null
-[[ -d "$HOME/.ferritin-lima-$name" ]] ||
+[[ -d "$home" ]] ||
   { echo "Delete removed the whole home; the shared Lima state should remain" >&2; exit 1; }
-rm -rf -- "$HOME/.ferritin-lima-$name"
+rm -rf -- "$home"
 echo "Live clone/list/profiles/scoped-status/delete passed"

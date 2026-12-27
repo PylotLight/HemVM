@@ -53,7 +53,8 @@ exercise() {
   set +e
   trace=$(
     exec 3>&1 2>&1
-    export HOME=/mock-home DOCKER_CONTEXT=colima DOCKER_HOST=unix:///wrong
+    export HOME=/mock-home DOCKER_CONTEXT=colima DOCKER_HOST=unix:///wrong FERRITIN_INSTANCE=ferritin
+    unset HEMLIN_INSTANCE
     export BUILDX_BUILDER=elsewhere BUILDKIT_HOST=tcp://wrong
     source scripts/docker.sh "$op"
   )
@@ -83,4 +84,19 @@ exercise busy smoke 19
 exercise ready benchmark 0
 [[ $(grep -c 'ping_seconds' <<<"$trace") == 5 ]]
 exercise ready unknown 2
+
+# Context selection is read-only. Reuse the old context only for its own socket.
+(
+  source scripts/lib-instance.sh
+  docker() {
+    [[ $* == 'context inspect ferritin-native --format {{.Endpoints.docker.Host}}' ]] || return 31
+    [[ $mode != missing ]] || return 1
+    printf '%s\n' "$expected"
+  }
+  mode=ready
+  [[ $(hemlin_native_context "$expected") == ferritin-native ]]
+  [[ $(hemlin_native_context unix:///other) == hemlin-native ]]
+  mode=missing
+  [[ $(hemlin_native_context "$expected") == hemlin-native ]]
+)
 echo "Docker context, isolation, smoke cleanup and benchmark tests passed"

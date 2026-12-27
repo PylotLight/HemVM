@@ -51,7 +51,7 @@ priv fn execute(args: Vec<str>, env: Vec<str>, code: u8) -> std.sys.Output needs
 }
 
 priv fn home_for(root: str, name: str) -> str {
-    if name == "ferritin" { "$root/.ferritin-lima-v2" } else { "$root/.ferritin-lima-$name" }
+    if name == "ferritin" { "$root/.ferritin-lima-v2" } else { "$root/.hemlin-lima-$name" }
 }
 
 priv fn invoke(home: str, op: str, state: str, failure: str, code: u8) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
@@ -97,6 +97,11 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     for tool in ["limactl", "bash", "tools/limactl", "tools/curl"] {
         std.sys.Fs.symlink(mock_path, "$home/$tool")?
     }
+    let fresh = execute(["bin/hemlin", "status"], ["HOME=$home", "LIMA_HOME=$home/.hemlin-lima-hemlin"], 0)?
+    expect(fresh.stderr.contains("Hemlin instance hemlin absent"), "fresh default instance")?
+    let conflict = execute(["bin/hemlin", "status"],
+        ["HOME=$home", "HEMLIN_INSTANCE=hemlin", "FERRITIN_INSTANCE=ferritin"], 2)?
+    expect(conflict.stderr.contains("HEMLIN_INSTANCE and FERRITIN_INSTANCE disagree"), "conflicting instance variables")?
     std.sys.Fs.create_dir("$home/.ferritin-lima-v2")?
     let pre = "bash scripts/guest.sh check"
     let inspect = "limactl list --format {{.Status}} ferritin"
@@ -181,7 +186,7 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     let registry = invoke(home, "profiles", "", "", 0)?
     let gap = std.text.repeat(" ", alpha.len() - 7)
     let header = std.text.concat("NAME      LIMA_HOME", gap)
-    let rows = "alpha     $alpha  vm/lima.yaml\nbeta      $beta   vm/lima.yaml\nferritin  $default_home     vm/lima.yaml\n"
+    let rows = "alpha     $alpha  vm/lima.yaml\nbeta      $beta   vm/lima.yaml\nferritin  $default_home   vm/lima.yaml\n"
     expect(registry.stderr.is_empty() && registry.stdout == std.text.concat(header, "TEMPLATE\n$rows"), registry.stdout)?
     let pre = "bash scripts/guest.sh check"
     let inspect = "limactl list --format {{.Status}} beta"

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Shareable output. Never forward transport diagnostics or guest-supplied strings.
 set -uo pipefail
-# The controller (or scripts/vm.sh) exports LIMA_HOME and FERRITIN_INSTANCE.
-instance=${FERRITIN_INSTANCE:-ferritin}
+# The controller (or scripts/vm.sh) exports LIMA_HOME and the instance.
+source scripts/lib-instance.sh
+instance=$(ferritin_instance) || exit "$?"
 exec 2>/dev/null
 if ! cmp -s vm/lima.yaml "$LIMA_HOME/$instance/lima.yaml"; then
   echo "Guest configuration missing or changed"

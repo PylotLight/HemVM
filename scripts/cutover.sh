@@ -22,7 +22,7 @@
 #   E  quiesce + checksums        no writers during the final sync; data0,
 #                                 state.json and every volume compare byte-
 #                                 for-byte; applications ready.
-#   F  switch clients             the ferritin-native docker context + the
+#   F  switch clients             the native Docker context + the
 #                                 endpoint record.
 #   G  rollback                   the old guest + disk stay.
 #
@@ -41,6 +41,7 @@
 # ~/.ferritin-vm/backup-20261227).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/lib-instance.sh
 
 NATIVE=${FERRITIN_CUTOVER_INSTANCE:-$HOME/.ferritin-vm/native}
 BACKUP=${FERRITIN_CUTOVER_BACKUP:-$HOME/.ferritin-vm/backup-20261227}
@@ -467,21 +468,22 @@ cmd_switch() {
   local ok
   ok=$(curl -q --noproxy '*' -fsS --max-time 3 --unix-socket "$NSOCK" http://localhost/_ping) || true
   [[ $ok == OK ]] || fail "Docker socket not answering"
-  ndocker info --format 'engine={{.Name}}' | grep -qx 'engine=ferritin' ||
+  ndocker info --format 'engine={{.Name}}' | grep -xEq 'engine=(hemlin|ferritin)' ||
     fail "wrong engine behind the new context"
-  local names
+  local names context endpoint host
+  endpoint="unix://$NSOCK"
+  context=$(hemlin_native_context "$endpoint")
   names=$(docker context ls --format '{{.Name}}')
-  if ! grep -Fxq ferritin-native <<<"$names"; then
-    docker context create ferritin-native --docker "host=unix://$NSOCK" >/dev/null
+  if ! grep -Fxq "$context" <<<"$names"; then
+    docker context create "$context" --docker "host=$endpoint" >/dev/null
   fi
-  local host
-  host=$(docker context inspect ferritin-native --format '{{.Endpoints.docker.Host}}')
-  [[ $host == "unix://$NSOCK" ]] || fail "the ferritin-native context points elsewhere ($host)"
-  docker context use ferritin-native >/dev/null
+  host=$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}')
+  [[ $host == "$endpoint" ]] || fail "the $context context points elsewhere ($host)"
+  docker context use "$context" >/dev/null
   cat <<EOF
 == Clients switched ==
 Portal        http://127.0.0.1:28199        (reference; legacy 18199 stays for rollback)
-Docker        context ferritin-native -> unix://$NSOCK
+Docker        context $context -> $endpoint
 Kubernetes    KUBECONFIG=$NKUBE            (https://127.0.0.1:26443)
 ServiceLB     http://127.0.0.1:28081/  http://127.0.0.1:28082/
 Rollback      context ferritin -> unix://$LSOCK  (guest $LEGACY stays defined)
@@ -491,7 +493,7 @@ EOF
 }
 
 cmd_status() {
-  echo "== ferritin fleet =="
+  echo "== Hemlin fleet =="
   local name status
   name=$(LIMA_HOME=$LEGACY_HOME limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | head -1) || true
   echo "legacy guest : ${name:-not listed}"

@@ -3,8 +3,10 @@ namespace hemlin.cli
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
 const CLI_VERSION: str = "0.2.0"
 const USAGE: str = "usage: hemlin [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME\n       hemlin list | profiles | clone [--disk] SRC DST\n       hemlin boot|efi|native|slots|perf|agent-info|audit [options]\n       hemlin --help | --version\n       From a source checkout, use bash scripts/vm.sh for Lima lifecycle and SSH."
-const DEFAULT_INSTANCE: str = "ferritin"
-const HOME_PREFIX: str = ".ferritin-lima-"
+const DEFAULT_INSTANCE: str = "hemlin"
+const LEGACY_INSTANCE: str = "ferritin"
+const HOME_PREFIX: str = ".hemlin-lima-"
+const LEGACY_HOME_PREFIX: str = ".ferritin-lima-"
 // Reserved: it names the default instance's historical home, so no named
 // guest may claim it.
 const DEFAULT_HOME_SUFFIX: str = "v2"
@@ -23,10 +25,11 @@ fn scoped_env(scope: Scope) -> Vec<str> needs { std.sys.Env } {
     for pair in std.sys.Env.vars() {
         let key = pair.0
         let value = pair.1
-        if key != "LIMA_HOME" && key != "FERRITIN_INSTANCE" {
+        if key != "LIMA_HOME" && key != "HEMLIN_INSTANCE" && key != "FERRITIN_INSTANCE" {
             words.push("$key=$value")
         }
     }
+    words.push("HEMLIN_INSTANCE=$instance")
     words.push("FERRITIN_INSTANCE=$instance")
     words.push("LIMA_HOME=$home")
     words
@@ -81,25 +84,30 @@ fn valid_name(name: str) -> bool {
     true
 }
 
-// The default guest keeps its historical home; every named guest owns a
-// dedicated one. One place (with scripts/lib-instance.sh) owns this.
-fn home_for(root: str, name: str) -> str {
-    if name == DEFAULT_INSTANCE {
-        return std.path.join(root, std.text.concat(HOME_PREFIX, DEFAULT_HOME_SUFFIX))
+fn legacy_home(root: str, name: str) -> str {
+    let suffix = if name == LEGACY_INSTANCE { DEFAULT_HOME_SUFFIX } else { name.clone() }
+    std.path.join(root, std.text.concat(LEGACY_HOME_PREFIX, suffix))
+}
+
+fn home_for(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old = legacy_home(root, name)
+    if name == LEGACY_INSTANCE || std.sys.Fs.exists(old)? {
+        return old
     }
     std.path.join(root, std.text.concat(HOME_PREFIX, name))
 }
 
-// Maps a ~/.ferritin-lima-* leaf back to its guest name; None for junk.
-// The leaf must be the name's own home: home_for round-trips (so an orphan
-// .ferritin-lima-ferritin is not the default guest, whose home is -v2).
 fn mapped_name(leaf: str) -> Option<str> {
-    if !leaf.starts_with(HOME_PREFIX) { return .None }
-    let suffix = leaf.strip_prefix(HOME_PREFIX) ?? ""
-    let name = if suffix == DEFAULT_HOME_SUFFIX { DEFAULT_INSTANCE } else { suffix }
-    if !valid_name(name) { return .None }
-    if home_for("", name) != leaf { return .None }
-    .Some(name)
+    if leaf.starts_with(LEGACY_HOME_PREFIX) {
+        let suffix = leaf.strip_prefix(LEGACY_HOME_PREFIX) ?? ""
+        if suffix == DEFAULT_HOME_SUFFIX { return .Some(LEGACY_INSTANCE) }
+        if suffix != LEGACY_INSTANCE && valid_name(suffix) { return .Some(suffix) }
+    }
+    if leaf.starts_with(HOME_PREFIX) {
+        let name = leaf.strip_prefix(HOME_PREFIX) ?? ""
+        if name != LEGACY_INSTANCE && valid_name(name) { return .Some(name) }
+    }
+    .None
 }
 
 struct Instance { name: str, home: str, present: bool }
@@ -114,6 +122,7 @@ fn discover(root: str) -> Vec<Instance> needs { std.sys.Fs } fails { std.sys.IoE
         match mapped_name(entry.name) {
             .Some(name) => {
                 let home = std.path.join(root, entry.name)
+                if home_for(root, name)? != home { continue }
                 let present = std.sys.Fs.exists(std.path.join(home, name))?
                 out.push(Instance { name, home, present })
             },
@@ -270,13 +279,13 @@ fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails {
 // guest starts like any clone: `start -p <dst>` boots it through the same
 // drift-refused state machine.
 fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let src_dir = std.path.join(home_for(root, src), src)
+    let src_dir = std.path.join(home_for(root, src)?, src)
     let src_config = std.path.join(src_dir, "lima.yaml")
     if !std.sys.Fs.exists(src_config)? {
         std.sys.Stdio.eprintln("Hemlin instance $src absent")
         return false
     }
-    let dst_dir = std.path.join(home_for(root, dst), dst)
+    let dst_dir = std.path.join(home_for(root, dst)?, dst)
     let dst_config = std.path.join(dst_dir, "lima.yaml")
     if std.sys.Fs.exists(dst_config)? {
         std.sys.Stdio.eprintln("Hemlin instance $dst already exists")
@@ -301,13 +310,18 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(USAGE)
 }
 
-// The explicit flag wins; otherwise FERRITIN_INSTANCE (exported by
-// scripts/vm.sh); otherwise the default guest.
-fn resolve_instance(flagged: Option<str>) -> str needs { std.sys.Env } {
-    let fallback: str = DEFAULT_INSTANCE
+fn resolve_instance(flagged: Option<str>, root: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     match flagged {
         .Some(name) => name.clone(),
-        .None => std.sys.Env.var("FERRITIN_INSTANCE").unwrap_or(fallback),
+        .None => {
+            match std.sys.Env.var("HEMLIN_INSTANCE") {
+                .Some(name) => name,
+                .None => match std.sys.Env.var("FERRITIN_INSTANCE") {
+                    .Some(name) => name,
+                    .None => if std.sys.Fs.exists(legacy_home(root, LEGACY_INSTANCE))? { LEGACY_INSTANCE } else { DEFAULT_INSTANCE },
+                },
+            }
+        },
     }
 }
 
@@ -327,7 +341,7 @@ fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Proces
         usage()
         return 2u8
     }
-    let home = home_for(root, instance)
+    let home = home_for(root, instance)?
     // `delete NAME` selects NAME itself: the scoped env carries the
     // target's home to every child, so the ambient LIMA_HOME does not gate
     // it. Every other verb still requires the dedicated home exported.
@@ -392,6 +406,12 @@ pub fn main() -> u8 {
         }
         let verb = pos[0]
         if verb == "audit" && pos.len() == 1 { return audit_stdin() }
+        let canonical = std.sys.Env.var("HEMLIN_INSTANCE")
+        let legacy = std.sys.Env.var("FERRITIN_INSTANCE")
+        if canonical is .Some && legacy is .Some && canonical != legacy {
+            std.sys.Stdio.eprintln("HEMLIN_INSTANCE and FERRITIN_INSTANCE disagree")
+            return 2u8
+        }
         let root = std.sys.Env.var("HOME").unwrap_or("")
         if root.len() == 0u64 {
             std.sys.Stdio.eprintln("HOME is not set; run via bash scripts/vm.sh")
@@ -419,7 +439,8 @@ pub fn main() -> u8 {
                     scoped_manage("delete", root, pos[1].clone())?
                 }
             } else if verbs.contains(verb) {
-                scoped_manage(verb, root, resolve_instance(flagged))?
+                let instance = resolve_instance(flagged, root)?
+                scoped_manage(verb, root, instance)?
             } else {
                 usage()
                 2u8
@@ -449,13 +470,15 @@ test "instance names and homes" {
     assert !valid_name("-x")
     assert !valid_name("v2")
     assert !valid_name("too-many-characters-here-0123456789")
-    assert home_for("/root", "ferritin") == "/root/.ferritin-lima-v2"
-    assert home_for("/root", "alpha") == "/root/.ferritin-lima-alpha"
+    assert legacy_home("/root", "ferritin") == "/root/.ferritin-lima-v2"
+    assert legacy_home("/root", "alpha") == "/root/.ferritin-lima-alpha"
 }
 
 test "discovery maps homes back to guest names" {
     assert mapped_name(".ferritin-lima-v2") == .Some("ferritin")
     assert mapped_name(".ferritin-lima-alpha") == .Some("alpha")
+    assert mapped_name(".hemlin-lima-hemlin") == .Some("hemlin")
+    assert mapped_name(".hemlin-lima-alpha") == .Some("alpha")
     assert mapped_name(".ferritin-lima") == .None
     assert mapped_name(".colima") == .None
     assert mapped_name(".ferritin-lima-Alpha") == .None
@@ -471,6 +494,7 @@ test "scoped env carries the instance and its home" {
             if word.starts_with("LIMA_HOME=") { count += 1u64 }
         }
         assert count == 1u64
+        assert words[words.len() - 3u64] == "HEMLIN_INSTANCE=alpha"
         assert words[words.len() - 2u64] == "FERRITIN_INSTANCE=alpha"
         assert words[words.len() - 1u64] == "LIMA_HOME=/h/alpha"
     }
