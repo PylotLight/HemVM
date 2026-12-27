@@ -12,8 +12,23 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .RB [ \-\-disk ]
 .IR SRC DST
 .br
-.B hemvm boot|efi|native|slots|perf|agent\-info|audit
+.B hemvm boot|efi|native|slots|perf|agent\-info|audit|load
 .RI [ options ]
+.br
+.B hemvm load iso
+.RB [ \-\-media\ ide\-cd|usb\-storage ]
+.RB [ \-\-iso\ PATH ]
+.RB [ \-\-manifest\ PATH ]
+.RB [ \-\-firmware\ PATH ]
+.RB [ \-\-port\ N ]
+.RB [ \-\-memory\ MB ]
+.RB [ \-\-display\ cocoa|none ]
+.RB [ \-\-headless ]
+.RB [ \-\-check ]
+.br
+.B hemvm load native
+.RB [ \-\-images\ DIR ]
+.RB [ \-\-instance\ DIR ]
 .br
 .B hemvm \-\-help | \-\-version
 .SH DESCRIPTION
@@ -43,7 +58,22 @@ copy the source guest's virtual disk as well as its configuration.
 check, start, status, shell, ssh, smoke, benchmark, cluster-up,
 cluster-status, cluster-connect, onboard, doctor, stop, delete,
 list, profiles, clone, boot, efi, native, slots, perf, agent-info,
-audit.
+audit, load.
+.B load iso
+loads the x86_64 live ISO under QEMU (q35/TCG, read-only edk2 pflash,
+VGA + qemu-xhci + usb-kbd, loopback hostfwd to guest :22) after
+MANIFEST verification (exactly one matching sha256 line;
+profile=live when declared). The default media is ide-cd (El Torito
+0xEF stub-direct EFI boot, squashfs from the outer ISO9660 volume);
+usb-storage boots the MBR/ESP partition (squashfs staged from the
+vfat ESP). With no \-\-iso, the newest
+hemlin-os-*-x86_64-live.iso in bin/ is discovered. Firmware is
+\-\-firmware, else HEMVM_X86_FIRMWARE, else the Homebrew edk2-x86_64
+locations. \-\-check verifies and prints the QEMU argv without
+booting. \-\-headless is \-\-display none (serial stdio).
+.B load native
+is hemvm native run (the ARM64 Virtualization image surface,
+MANIFEST-verified before first boot).
 .B boot/efi/slots
 are the OS boot-qualification verbs re-exported from the
 .B hemlin.boot

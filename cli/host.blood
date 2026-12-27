@@ -38,12 +38,14 @@ priv fn close_watch(move watch: std.sys.SignalWatcher) needs { std.sys.Signals, 
 priv fn boot_cmd(args: Vec<str>) needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.boot_cmd(args)? }
 priv fn slots_cmd(args: Vec<str>) needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.slots_cmd(args)? }
 
-// The host verbs dispatch to the boot package (boot|efi|slots) and the
-// native launcher surface (native|perf|agent-info).
+// The host verbs dispatch to the boot package (boot|efi|slots), the
+// native launcher surface (native|perf|agent-info) and the load verb
+// (load: x86_64 ISO both boot paths + the native surface).
 priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
     if args[0] == "perf" { perf_cmd(args)?; return }
     if args[0] == "agent-info" { agent_info()?; return }
     if args[0] == "native" { native_cmd(args)?; return }
+    if args[0] == "load" { load_cmd(args)?; return }
     if args[0] == "slots" { slots_cmd(args)? } else { boot_cmd(args)? }
 }
 

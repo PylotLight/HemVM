@@ -1,0 +1,339 @@
+namespace hemvm.cli
+
+// `hemvm load` — the one load verb (recorded choice: `load`, not `iso`,
+// because the verb also fronts the ARM64 native surface).
+//
+//   hemvm load iso [--iso PATH] [--media ide-cd|usb-storage]
+//                  [--manifest PATH] [--firmware PATH]
+//                  [--port N] [--memory MB] [--display cocoa|none]
+//                  [--headless] [--check]
+//   hemvm load native [--images DIR] [--instance DIR]
+//   hemvm load <path-to-live.iso>          (shorthand for `load iso --iso`)
+//
+// The x86_64 path is stub-direct per docs/boot-plan.md: the firmware
+// loads the kernel EFI stub straight off the hybrid ISO — the El Torito
+// 0xEF entry on the ide-cd path, the appended MBR/ESP partition on the
+// usb-storage path. No menu bootloader is involved (an optional menu
+// layer, if ever installed on the ESP, boots the same stub file).
+// The ISO is MANIFEST-verified (exactly one sha256 line for the file,
+// profile=live when a profile is declared) before QEMU starts.
+// `--check` verifies and prints the QEMU argv without booting.
+//
+// The native path is the existing ARM64 surface unchanged:
+// `hemvm load native ...` is `hemvm native run ...` (MANIFEST-verified
+// in prepare_vm before first boot).
+
+const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage] [--manifest PATH] [--firmware PATH] [--port 22220] [--memory 1024] [--display cocoa|none] [--headless] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)"
+
+priv fn load_media_ok(media: str) -> bool {
+    media == "ide-cd" || media == "usb-storage"
+}
+
+priv fn valid_port_text(text: str) -> bool {
+    if text.is_empty() || text.len() > 5u64 { return false }
+    let value = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !digit(c) { return false }
+        value = value * 10 + c.to_u64() - 48
+    }
+    value >= 1 && value <= 65535
+}
+
+priv fn valid_memory_text(text: str) -> bool {
+    if text.is_empty() || text.len() > 7u64 { return false }
+    let value = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !digit(c) { return false }
+        value = value * 10 + c.to_u64() - 48
+    }
+    value >= 64 && value <= 1048576
+}
+
+priv fn safe_qemu_path(path: str) -> bool {
+    !path.is_empty() && !path.starts_with("-") && !path.contains(",") &&
+        !path.contains("\n") && !path.contains("\"")
+}
+
+// Pure firmware discovery: explicit flag, then env, then the known
+// Homebrew layouts (newer /opt/homebrew/share, opt prefix, Intel prefix).
+priv fn pick_x86_firmware(explicit: str, envval: str, homebrew_share: bool,
+                          opt_prefix: bool, usr_local: bool) -> str {
+    if !explicit.is_empty() { return explicit.clone() }
+    if !envval.is_empty() { return envval.clone() }
+    if homebrew_share { return "/opt/homebrew/share/qemu/edk2-x86_64-code.fd" }
+    if opt_prefix { return "/opt/homebrew/opt/qemu/share/qemu/edk2-x86_64-code.fd" }
+    if usr_local { return "/usr/local/share/qemu/edk2-x86_64-code.fd" }
+    ""
+}
+
+priv fn iso_basename(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1u64].clone()
+}
+
+// MANIFEST candidates for an ISO, in order: the N1 `<stem>.MANIFEST`
+// beside the ISO, a plain `MANIFEST` beside it, then the legacy
+// `<stem-without--live>.MANIFEST` naming.
+priv fn manifest_candidates(iso: str) -> Vec<str> fails { std.sys.IoError } {
+    require(iso.ends_with(".iso"), "Expected an .iso path")?
+    let stem = iso.strip_suffix(".iso") ?? ""
+    let out: Vec<str> = ["$stem.MANIFEST"]
+    let parts = iso.split("/")
+    if parts.len() > 1u64 {
+        let dir_parts: Vec<str> = []
+        for j in 0..(parts.len() - 1u64) { dir_parts.push(parts[j].clone()) }
+        let dir = std.text.join(dir_parts, "/")
+        out.push("$dir/MANIFEST")
+        if stem.ends_with("-live") {
+            let legacy = stem.strip_suffix("-live") ?? ""
+            out.push("$legacy.MANIFEST")
+        }
+    }
+    out
+}
+
+// Exactly one `sha256 <basename> <digest>` line, matching the file;
+// a declared profile must be the live profile.
+priv fn verify_manifest_text(text: str, base: str, digest: str) -> bool {
+    let want = "sha256 $base $digest"
+    let count = 0u64
+    let profile_ok = true
+    for line in text.lines() {
+        if line == want { count += 1 }
+        if line.starts_with("profile=") && line != "profile=live" { profile_ok = false }
+    }
+    count == 1 && profile_ok
+}
+
+// The QEMU argv for one boot path (§7 Mac verbs verbatim, parameterised).
+// ide-cd: El Torito 0xEF entry, squashfs from the outer ISO9660 volume.
+// usb-storage: MBR/ESP partition, squashfs staged from the vfat ESP.
+priv fn load_argv(iso: str, firmware: str, media: str, port: str,
+                  memory: str, display: str) -> Vec<str> {
+    let argv: Vec<str> = ["qemu-system-x86_64", "-machine", "q35,accel=tcg",
+        "-cpu", "max", "-m", memory.clone(), "-nodefaults", "-no-reboot",
+        "-monitor", "none", "-serial", "stdio", "-display", display.clone(),
+        "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
+        "-device", "VGA", "-device", "qemu-xhci", "-device", "usb-kbd",
+        "-nic", "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22"]
+    if media == "ide-cd" {
+        argv.push("-drive")
+        argv.push("if=none,id=cd,file=$iso,format=raw,media=cdrom,readonly=on")
+        argv.push("-device")
+        argv.push("ide-cd,drive=cd,bootindex=1")
+    } else {
+        argv.push("-drive")
+        argv.push("if=none,id=stick,file=$iso,format=raw,readonly=on")
+        argv.push("-device")
+        argv.push("usb-storage,drive=stick,bootindex=1")
+    }
+    argv
+}
+
+// Discovery when --iso is omitted: the newest-looking live ISO in dir,
+// `hemlin-os-…-x86_64-live.iso` preferred over the legacy name.
+priv fn discover_iso(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let best = ""
+    let legacy = ""
+    if std.sys.Fs.exists(dir)? {
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind is .Dir { continue }
+            if !entry.name.ends_with("-x86_64-live.iso") { continue }
+            if entry.name.starts_with("hemlin-os-") {
+                if best.is_empty() || entry.name > best { best = entry.name.clone() }
+            } else if legacy.is_empty() || entry.name > legacy {
+                legacy = entry.name.clone()
+            }
+        }
+    }
+    if !best.is_empty() { return "$dir/$best" }
+    if !legacy.is_empty() { return "$dir/$legacy" }
+    ""
+}
+
+priv fn x86_firmware(explicit: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let envval = std.sys.Env.var("HEMVM_X86_FIRMWARE").unwrap_or(
+        std.sys.Env.var("HEMLIN_FIRMWARE").unwrap_or(
+            std.sys.Env.var("FERRITIN_FIRMWARE").unwrap_or("")))
+    pick_x86_firmware(explicit, envval,
+        std.sys.Fs.exists("/opt/homebrew/share/qemu/edk2-x86_64-code.fd")?,
+        std.sys.Fs.exists("/opt/homebrew/opt/qemu/share/qemu/edk2-x86_64-code.fd")?,
+        std.sys.Fs.exists("/usr/local/share/qemu/edk2-x86_64-code.fd")?)
+}
+
+// Interactive run: inherited stdio (cocoa window + serial console),
+// own process group so Ctrl-C/TERM reaches us via the watcher, which
+// aborts QEMU instead of orphaning the guest.
+priv fn run_load(argv: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    let watch = std.sys.Signals.open([.Int, .Term])?
+    defer close_watch(move watch)
+    let cmd = command_at("", argv)
+    cmd.timeout_ns = 0
+    let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = true
+    opts.stdout = .Inherit
+    opts.stdin = .Inherit
+    opts.stderr = .Inherit
+    let guest = std.sys.spawn_io(cmd, opts)?
+    defer std.sys.IoChild.abort(move guest)
+    let interrupted = false
+    while guest.try_wait()? is .None {
+        if std.sys.Signals.try_recv(watch)? is .Some {
+            interrupted = true
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    if interrupted {
+        // The deferred abort stops QEMU on the way out.
+        fail invalid("Load interrupted")
+    }
+    let status = guest.wait_within(86400000000000u64)?
+    require(status == .Some(.Code { code: 0 }), "QEMU exited abnormally")?
+}
+
+priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+    let iso = ""
+    let manifest = ""
+    let firmware_flag = ""
+    let media = "ide-cd"
+    let port = "22220"
+    let memory = "1024"
+    let display = "cocoa"
+    let check = false
+    let i = 2u64
+    while i < args.len() {
+        let opt = args[i]
+        if opt == "--check" { check = true; i += 1; continue }
+        if opt == "--headless" { display = "none"; i += 1; continue }
+        if opt == "--media" || opt == "--iso" || opt == "--manifest" ||
+           opt == "--firmware" || opt == "--port" || opt == "--memory" || opt == "--display" {
+            require(i + 1 < args.len(), "Missing value for $opt")?
+            let value = args[i + 1].clone()
+            if opt == "--media" { media = value }
+            else if opt == "--iso" { iso = value }
+            else if opt == "--manifest" { manifest = value }
+            else if opt == "--firmware" { firmware_flag = value }
+            else if opt == "--port" { port = value }
+            else if opt == "--memory" { memory = value }
+            else { display = value }
+            i += 2
+            continue
+        }
+        if opt.starts_with("--media=") { media = opt.strip_prefix("--media=") ?? ""; i += 1; continue }
+        if opt.starts_with("--iso=") { iso = opt.strip_prefix("--iso=") ?? ""; i += 1; continue }
+        if opt.starts_with("--manifest=") { manifest = opt.strip_prefix("--manifest=") ?? ""; i += 1; continue }
+        if opt.starts_with("--firmware=") { firmware_flag = opt.strip_prefix("--firmware=") ?? ""; i += 1; continue }
+        if opt.starts_with("--port=") { port = opt.strip_prefix("--port=") ?? ""; i += 1; continue }
+        if opt.starts_with("--memory=") { memory = opt.strip_prefix("--memory=") ?? ""; i += 1; continue }
+        if opt.starts_with("--display=") { display = opt.strip_prefix("--display=") ?? ""; i += 1; continue }
+        require(!opt.starts_with("-") && iso.is_empty(), "Unexpected load iso argument $opt")?
+        iso = opt.clone()
+        i += 1
+    }
+    require(load_media_ok(media), "load iso --media must be ide-cd or usb-storage")?
+    require(display == "cocoa" || display == "none", "load iso --display must be cocoa or none")?
+    require(valid_port_text(port), "load iso --port must be 1-65535")?
+    require(valid_memory_text(memory), "load iso --memory must be a MiB number (64-1048576)")?
+    if iso.is_empty() { iso = discover_iso("bin")? }
+    require(!iso.is_empty(), "No live ISO found: pass --iso PATH (looked in bin/ for hemlin-os-*-x86_64-live.iso)")?
+    require(safe_qemu_path(iso), "Invalid ISO path")?
+    require(iso.ends_with(".iso"), "load iso expects an .iso file")?
+    require(std.sys.Fs.stat(iso.clone())?.kind == .File, "ISO not found: $iso")?
+    let firmware = x86_firmware(firmware_flag.clone())?
+    require(safe_qemu_path(firmware.clone()) && std.sys.Fs.stat(firmware.clone())?.kind == .File,
+            "x86_64 UEFI firmware not found: pass --firmware PATH or set HEMVM_X86_FIRMWARE")?
+    let manifest_path = manifest.clone()
+    if manifest_path.is_empty() {
+        for candidate in manifest_candidates(iso.clone())? {
+            if std.sys.Fs.exists(candidate.clone())? { manifest_path = candidate.clone(); break }
+        }
+    }
+    require(!manifest_path.is_empty() && std.sys.Fs.stat(manifest_path.clone())?.kind == .File,
+            "MANIFEST not found beside $iso: pass --manifest PATH")?
+    let digest = file_hash(iso.clone())?
+    require(verify_manifest_text(load(manifest_path.clone())?, iso_basename(iso.clone()), digest.clone()),
+            "MANIFEST mismatch for $iso in $manifest_path (profile=live, sha256 must match)")?
+    let argv = load_argv(iso.clone(), firmware.clone(), media.clone(), port.clone(), memory.clone(), display.clone())
+    if check {
+        say("hemvm load iso --check: MANIFEST verified ($manifest_path)")?
+        say(std.text.join(argv, " "))?
+        return
+    }
+    say("Loading $iso via $media (stub-direct EFI boot, read-only; ssh 127.0.0.1:$port after console enroll)")?
+    run_load(argv)?
+}
+
+priv fn load_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+    if args.len() < 2 || args[1] == "--help" || args[1] == "help" {
+        say(LOAD_USAGE)?
+        return
+    }
+    if args[1] == "native" {
+        let forwarded: Vec<str> = ["native", "run"]
+        for i in 2..args.len() { forwarded.push(args[i].clone()) }
+        native_cmd(forwarded)?
+        return
+    }
+    if args[1] == "iso" {
+        if args.len() > 2 && (args[2] == "--help" || args[2] == "help") {
+            say(LOAD_USAGE)?
+            return
+        }
+        load_iso_cmd(args)?
+        return
+    }
+    // Shorthand: hemvm load <live.iso> [load iso options…]
+    if args[1].ends_with(".iso") {
+        let forwarded: Vec<str> = ["load", "iso", args[1].clone()]
+        for i in 2..args.len() { forwarded.push(args[i].clone()) }
+        load_iso_cmd(forwarded)?
+        return
+    }
+    fail invalid(LOAD_USAGE.clone())
+}
+
+test "load iso argv covers both boot paths verbatim" {
+    let ide = load_argv("bin/hemlin-os-0.2.0-x86_64-live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "cocoa")
+    assert ide.contains("qemu-system-x86_64")
+    assert ide.contains("ide-cd,drive=cd,bootindex=1")
+    assert ide.contains("if=none,id=cd,file=bin/hemlin-os-0.2.0-x86_64-live.iso,format=raw,media=cdrom,readonly=on")
+    assert ide.contains("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:22220-:22")
+    assert ide.contains("if=pflash,format=raw,readonly=on,file=/fw/edk2.fd")
+    let usb = load_argv("bin/hemlin-os-0.2.0-x86_64-live.iso", "/fw/edk2.fd", "usb-storage", "22221", "2048", "none")
+    assert usb.contains("usb-storage,drive=stick,bootindex=1")
+    assert usb.contains("if=none,id=stick,file=bin/hemlin-os-0.2.0-x86_64-live.iso,format=raw,readonly=on")
+    assert usb.contains("-m")
+    assert usb.contains("2048")
+    assert !usb.contains("ide-cd,drive=cd,bootindex=1")
+}
+
+test "load iso manifest verification is exact and live-only" {
+    let text = "profile=live\nsha256 hemlin-os-0.2.0-x86_64-live.iso abc123\n"
+    assert verify_manifest_text(text, "hemlin-os-0.2.0-x86_64-live.iso", "abc123")
+    assert !verify_manifest_text(text, "hemlin-os-0.2.0-x86_64-live.iso", "other")
+    assert !verify_manifest_text("profile=minimal\nsha256 x.iso abc123\n", "x.iso", "abc123")
+    assert !verify_manifest_text("sha256 x.iso abc123\nsha256 x.iso abc123\n", "x.iso", "abc123")
+    assert !verify_manifest_text("sha256 y.iso abc123\n", "x.iso", "abc123")
+}
+
+test "load iso discovery, firmware precedence and argument guards" {
+    assert pick_x86_firmware("/flag.fd", "/env.fd", true, true, true) == "/flag.fd"
+    assert pick_x86_firmware("", "/env.fd", true, true, true) == "/env.fd"
+    assert pick_x86_firmware("", "", true, true, true) == "/opt/homebrew/share/qemu/edk2-x86_64-code.fd"
+    assert pick_x86_firmware("", "", false, true, true) == "/opt/homebrew/opt/qemu/share/qemu/edk2-x86_64-code.fd"
+    assert pick_x86_firmware("", "", false, false, true) == "/usr/local/share/qemu/edk2-x86_64-code.fd"
+    assert pick_x86_firmware("", "", false, false, false) == ""
+    let cands = manifest_candidates("bin/hemlin-os-0.2.0-x86_64-live.iso")?
+    assert cands[0] == "bin/hemlin-os-0.2.0-x86_64-live.MANIFEST"
+    assert cands[1] == "bin/MANIFEST"
+    assert cands[2] == "bin/hemlin-os-0.2.0-x86_64.MANIFEST"
+    let legacy = manifest_candidates("bin/ferritin-x86_64-live.iso")?
+    assert legacy[2] == "bin/ferritin-x86_64.MANIFEST"
+    assert load_media_ok("ide-cd") && load_media_ok("usb-storage") && !load_media_ok("virtio")
+    assert valid_port_text("22220") && !valid_port_text("0") && !valid_port_text("65536") && !valid_port_text("22x")
+    assert valid_memory_text("1024") && !valid_memory_text("8") && !valid_memory_text("1G")
+    assert safe_qemu_path("bin/a b.iso") && !safe_qemu_path("bin/a,b.iso") && !safe_qemu_path("-drive")
+}

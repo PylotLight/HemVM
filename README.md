@@ -13,6 +13,10 @@ redirects).
 ```sh
 brew install pylotlight/tap/hemvm   # formula: draft, rides the release wiring
 hemvm start && hemvm status && hemvm ssh && hemvm stop
+# Load/try an OS image without a lifecycle guest:
+hemvm load iso --check                                   # x86_64 live ISO, verify + print QEMU argv
+hemvm load iso --media usb-storage                       # …or the stick/ESP path
+hemvm load native --images bin/runtime --instance ~/.hemlin-vm/native
 ```
 
 From a source checkout, build and run `bin/hemvm` (below), or use

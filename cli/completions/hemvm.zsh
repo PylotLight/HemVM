@@ -7,7 +7,7 @@ verbs=(
   'check' 'start' 'status' 'shell' 'ssh' 'smoke' 'benchmark'
   'cluster-up' 'cluster-status' 'cluster-connect' 'onboard' 'doctor'
   'stop' 'delete' 'list' 'profiles' 'clone'
-  'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'audit'
+  'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'audit' 'load'
   '--help' '--version'
 )
 _arguments \

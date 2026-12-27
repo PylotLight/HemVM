@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case ${1:-} in
-  boot|efi|native|slots|perf|agent-info|audit|--help|--version)
+  boot|efi|native|slots|perf|agent-info|audit|load|--help|--version)
     bash scripts/build-cli.sh
     exec bin/hemvm "$@" ;;
 esac

@@ -9,7 +9,7 @@ Package {
                   caps: [.Env, .Fs, .Process, .Stdio, .Clock] }]
     batches: [
         Batch { name: "hemvm.cli", marks: [.Leaf], include: [
-            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/probe.blood", "cli/host.blood"
+            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/probe.blood", "cli/host.blood", "cli/load.blood"
         ] }
     ]
 }
