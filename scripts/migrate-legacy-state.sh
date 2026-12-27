@@ -14,8 +14,9 @@
 #   recreate-fresh   docker contexts hemlin / hemlin-native;
 #                    .hemlin-vm.lock (created on demand)
 #   refresh-native   refresh the runtime artifacts, rewrite the native
-#                    state disk and hosts alias, reset k3s/kubelet state,
-#                    then restart and verify the native instance
+#                    state disk and hosts alias, reset k3s/kubelet state
+#                    only while the state disk still reads legacy, then
+#                    restart and verify the native instance
 #   keep-as-cache    bin/ferritin-*, ~/ferritin-build, out*/ — untouched
 #                    until the next rebuild regenerates them
 #   keep             third-party names; dated evidence
@@ -213,6 +214,23 @@ else
     report "native hosts alias rewritten, if it was legacy"
   fi
 
+  # The k3s/kubelet reset below exists for exactly one reason: the
+  # persisted datastore carries the pre-rename node identity, and k3s
+  # keeps reusing it. So capture whether this state disk still reads
+  # legacy *before* the migration rewrites those markers, and only reset
+  # then. A second run therefore keeps the datastore — and with it the
+  # deployed workloads — instead of silently dropping them again. The
+  # verification at the end still demands node/hemlin, so a wrong guess
+  # fails loudly rather than passing quietly.
+  legacy_identity=0
+  if debugfs_exists /lib/ferritin; then
+    legacy_identity=1
+  elif debugfs_exists /format &&
+    "$DEBUGFS" -R 'cat /format' "$native_dir/state.ext4" 2>/dev/null |
+    grep -qx 'ferritin-host-v1'; then
+    legacy_identity=1
+  fi
+
   if debugfs_exists /lib/ferritin; then
     tmp=$(mktemp -d "$root/.hemlin-native-state.XXXXXXXX")
     mkdir "$tmp/ferritin"
@@ -268,12 +286,16 @@ else
     report "native format rewritten: ferritin-host-v1 -> hemlin-host-v1"
   fi
   "$DEBUGFS" -R 'rm /boot-proof' "$native_dir/state.ext4" >/dev/null 2>&1 || true
-  for path in /lib/rancher/k3s /lib/kubelet; do
-    if debugfs_exists "$path"; then
-      debugfs_delete_tree "$path"
-      report "native k3s/kubelet state reset: $path"
-    fi
-  done
+  if [[ $legacy_identity == 1 ]]; then
+    for path in /lib/rancher/k3s /lib/kubelet; do
+      if debugfs_exists "$path"; then
+        debugfs_delete_tree "$path"
+        report "native k3s/kubelet state reset: $path"
+      fi
+    done
+  else
+    report "native k3s/kubelet state kept: no legacy identity on the state disk"
+  fi
 
   HEMVM_CUTOVER_INSTANCE="$native_dir" bash scripts/cutover.sh restart
   native 'true'
