@@ -91,7 +91,10 @@ FRAGMENTS
 # Idempotency: onboard created the user after the first run, so this
 # run may only add the ACL group membership — it must not restart the
 # daemon, and the run after that converges with nothing to do.
-stamp() { guest systemctl show ferritin -p InvocationID --value; }
+# A fresh guest installs hemlin-nasd.service; a redeployed legacy guest
+# keeps ferritin.service (vm/install.sh) — the stamp tracks whichever
+# unit the guest actually has.
+stamp() { guest bash -c 'u=hemlin-nasd; [[ -f /etc/systemd/system/ferritin.service ]] && u=ferritin; systemctl show "$u" -p InvocationID --value'; }
 before=$(stamp)
 out=$(bash scripts/share-publish.sh "$inst")
 grep -qF 'admin joined shareteam' <<<"$out" || { echo "$out" >&2; exit 1; }
