@@ -83,6 +83,11 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
     case "$*" in
       *qemu-system-x86_64*)
         [[ -f $HOME/locked ]] || return 1
+        # Boot counter: the whole boot writes the S98storage tokens, the
+        # persistence boot verifies them (tests/x86_64.sh, 5c821fc).
+        n=$(cat "$HOME/x86count" 2>/dev/null || echo 0)
+        n=$((n + 1))
+        echo "$n" > "$HOME/x86count"
         echo "Ferritin OS $xpin x86_64 UEFI64 pid1=init"
         echo 'vda serial=ferritin-efi sectors=32768 ro=1'
         echo 'vdb serial=ferritin-data-a sectors=65536 ro=0'
@@ -93,7 +98,17 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
         if [[ $scenario != bad-iso || $* != *ferritin-x86_64.img* ]]; then
           echo 'vdc serial=ferritin-data-b sectors=98304 ro=0'
         fi
-        echo FERRITIN_X86_64_UEFI_OK ;;
+        echo FERRITIN_X86_64_UEFI_OK
+        case $n in
+          1)
+            echo 'vdb1 serial=ferritin-data-a sectors=63488 fs=ext2 token=written'
+            echo 'vdc1 serial=ferritin-data-b sectors=96256 fs=ext2 token=written'
+            echo FERRITIN_X86_64_FS_OK ;;
+          3|4)
+            echo 'vdb1 serial=ferritin-data-a sectors=63488 fs=ext2 token=verified'
+            echo 'vdc1 serial=ferritin-data-b sectors=96256 fs=ext2 token=verified'
+            echo FERRITIN_X86_64_PERSIST_OK ;;
+        esac ;;
       *qemu-system-aarch64*)
         echo "Linux version $apin (mock)"
         echo '[ 0.1] Run /sbin/init as init process'
@@ -135,7 +150,7 @@ chmod +x "$HOME/agent"
 gzip -c "$HOME/agent" > "$FERRITIN_GUESTAGENT"
 run_case() {
   local rc=0
-  rm -f "$HOME/locked"
+  rm -f "$HOME/locked" "$HOME/x86count"
   scenario=$1 bash "$2" > "$HOME/result" 2>&1 || rc=$?
   if [[ $rc != "$3" ]]; then
     cat "$HOME/result" >&2
