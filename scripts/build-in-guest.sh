@@ -8,7 +8,7 @@ flags=$(hemlin_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 instance=$(ferritin_instance)
 ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
-export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.24}"
+export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.25}"
 [[ ${PLATFORM:-linux/arm64} == linux/arm64 ]] || { echo "The Lima guest is ARM64" >&2; exit 2; }
 PLATFORM=linux/arm64 bash scripts/build.sh --check
 

@@ -1,9 +1,9 @@
 Package {
     name: "hemlin.cli"
     entry: "hemlin.cli.main"
-    // Pin the whole checkout to Blood 0.0.24 (docs/blood-0.0.24-upgrade.md).
-    // Dispatch needs `blood toolchain install 0.0.24` once per machine.
-    toolchain: "0.0.24"
+    // Pin the whole checkout to Blood 0.0.25 (docs/blood-0.0.25-upgrade.md).
+    // Dispatch needs `blood toolchain install 0.0.25` once per machine.
+    toolchain: "0.0.25"
     caps: [.Env, .Fs, .Process, .Stdio, .Clock]
     batches: [
         Batch { name: "hemlin.cli", marks: [.Leaf], include: [

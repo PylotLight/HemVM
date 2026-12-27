@@ -1,7 +1,7 @@
 Package {
     name: "ferritin.tests"
     entry: "ferritin.tests.main"
-    toolchain: "0.0.24"
+    toolchain: "0.0.25"
     caps: [.Env, .Fs, .Process, .Stdio]
     batches: [
         Batch { name: "ferritin.tests", marks: [.Leaf], include: ["integration.blood"] }
