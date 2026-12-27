@@ -2,9 +2,13 @@
 # Fixed transport helpers called by the Blood lifecycle controller.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
+source scripts/lib-instance.sh
+instance=$(ferritin_instance)
+ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
+vm="$LIMA_HOME/$instance"
 if [[ ${1:-} != check ]]; then
-  cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
+  cmp vm/lima.yaml "$vm/lima.yaml"
 fi
 case "${1:-}" in
   check)
@@ -14,7 +18,7 @@ case "${1:-}" in
     bash scripts/build-in-guest.sh --check
     ;;
   ready)
-    limactl shell --workdir=/ ferritin bash -ec '
+    limactl shell --workdir=/ "$instance" bash -ec '
       source /etc/os-release
       [[ $ID == fedora && $VERSION_ID == 45 && $(uname -m) == aarch64 ]]
       docker info --format "{{.ServerVersion}}"
@@ -23,7 +27,7 @@ case "${1:-}" in
   deploy)
     PLATFORM=linux/arm64 bash scripts/run.sh --check
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/ferritin-nasd web/index.html vm/ferritin.service |
-      limactl shell --workdir=/ ferritin sudo -n sh -ec "$(cat vm/install.sh)"
+      limactl shell --workdir=/ "$instance" sudo -n sh -ec "$(cat vm/install.sh)"
     ;;
   smoke)
     url=http://127.0.0.1:18199

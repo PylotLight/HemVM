@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Called by the Blood CLI after Lima has forwarded the guest's Docker socket.
 set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/lib-instance.sh
+instance=$(ferritin_instance)
+ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
 [[ $# == 1 ]] || exit 2
 case "$1" in connect|smoke|benchmark) ;; *) exit 2 ;; esac
 
-socket="$HOME/.ferritin-lima-v2/ferritin/sock/docker.sock"
+socket="$LIMA_HOME/$instance/sock/docker.sock"
 endpoint="unix://$socket"
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 unset BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
@@ -14,24 +19,24 @@ ping_engine() {
 }
 verify_context() {
   local host
-  host=$(docker context inspect ferritin --format '{{.Endpoints.docker.Host}}') || return 1
-  [[ $host == "$endpoint" ]] || fail "The ferritin context points elsewhere. Refusing to use or change it."
+  host=$(docker context inspect "$instance" --format '{{.Endpoints.docker.Host}}') || return 1
+  [[ $host == "$endpoint" ]] || fail "The $instance context points elsewhere. Refusing to use or change it."
 }
-engine() { docker --context ferritin "$@"; }
+engine() { docker --context "$instance" "$@"; }
 
 if [[ $1 == connect ]]; then
   # Do not register a context until the forward and the daemon are both ready.
   [[ $(ping_engine --retry 5 --retry-delay 1 --retry-all-errors) == OK ]] ||
     fail "Docker is unavailable at $socket"
   names=$(docker context ls --format '{{.Name}}')
-  if ! grep -Fxq ferritin <<<"$names"; then
-    docker context create ferritin --docker "host=$endpoint"
+  if ! grep -Fxq "$instance" <<<"$names"; then
+    docker context create "$instance" --docker "host=$endpoint"
   fi
 fi
 verify_context
 # A matching URI alone cannot identify a stale or misdirected forward.
 # Compare both ends before allowing builds or disposable containers.
-guest_id=$(LIMA_HOME="$HOME/.ferritin-lima-v2" limactl shell --workdir=/ ferritin docker --host unix:///var/run/docker.sock info --format '{{.ID}}')
+guest_id=$(limactl shell --workdir=/ "$instance" docker --host unix:///var/run/docker.sock info --format '{{.ID}}')
 host_id=$(engine info --format '{{.ID}}')
 [[ -n "$guest_id" && $guest_id == "$host_id" ]] ||
   fail "Forwarded Docker engine does not match the Ferritin guest"

@@ -2,9 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ ${HOME:-} == /* && $HOME != / ]] || exit 2
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
+source scripts/lib-instance.sh
+instance=$(ferritin_instance)
+ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="$(ferritin_home "$instance")"
+export FERRITIN_INSTANCE="$instance"
 unset LIMA_INSTANCE
-vm="$LIMA_HOME/ferritin"
+vm="$LIMA_HOME/$instance"
 for path in "$LIMA_HOME" "$vm" "$vm/lima.yaml" "$vm/sock" "$vm/ssh.config"; do
   if [[ -L $path ]]; then
     echo "Refusing redirected Ferritin path: $path" >&2
@@ -14,9 +18,9 @@ done
 # Interactive SSH needs terminal ownership instead of captured process output.
 if [[ $# == 1 && ( $1 == shell || $1 == ssh ) ]]; then
   cmp vm/lima.yaml "$vm/lima.yaml"
-  [[ $(limactl list --format '{{.Status}}' ferritin) == Running ]] ||
+  [[ $(limactl list --format '{{.Status}}' "$instance") == Running ]] ||
     { echo 'Start the Ferritin guest first' >&2; exit 1; }
-  exec limactl shell --workdir=/ ferritin
+  exec limactl shell --workdir=/ "$instance"
 fi
 case ${1:-} in
   start|stop|delete|cluster-connect|cluster-up|onboard)

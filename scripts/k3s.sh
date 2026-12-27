@@ -2,12 +2,15 @@
 # Isolated admin client and SSH forwards. No writes to ~/.kube/config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
-vm=$LIMA_HOME/ferritin
+source scripts/lib-instance.sh
+instance=$(ferritin_instance)
+ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
+vm=$LIMA_HOME/$instance
 export KUBECONFIG="$vm/kubeconfig"
 umask 077
-guest() { limactl shell --workdir=/ ferritin "$@"; }
-tunnel() { ssh -F "$vm/ssh.config" -S "$vm/sock/k3s.sock" "$@" lima-ferritin; }
+guest() { limactl shell --workdir=/ "$instance" "$@"; }
+tunnel() { ssh -F "$vm/ssh.config" -S "$vm/sock/k3s.sock" "$@" "lima-$instance"; }
 connected() { tunnel -O check 2>/dev/null; }
 guest_ip() {
   local address
@@ -34,11 +37,11 @@ connect() {
   fi
   guest sudo -n cat /etc/rancher/k3s/k3s.yaml |
     sed -e 's|https://127\.0\.0\.1:6443$|https://127.0.0.1:16443|' \
-        -e 's/: default$/: ferritin/' > "$stage"
+        -e "s/: default$/: $instance/" > "$stage"
   # Fail closed if a changed kubeconfig could direct kubectl elsewhere.
   [[ $(grep -Ec '^[[:space:]]*server:' "$stage") == 1 ]]
   grep -qx '    server: https://127\.0\.0\.1:16443' "$stage"
-  kubectl --kubeconfig "$stage" --context ferritin wait --for=condition=Ready node/ferritin --timeout=120s
+  kubectl --kubeconfig "$stage" --context "$instance" wait --for=condition=Ready node/$instance --timeout=120s
   mv -f "$stage" "$KUBECONFIG"
   trap - EXIT
   echo "KUBECONFIG=$KUBECONFIG"
@@ -48,11 +51,12 @@ case "${1:-}" in
   up)
     bash scripts/guest.sh ready
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - scripts/k3s-install.sh vm/ferritin-k3s.service |
-      guest bash -ec '
+      guest env FERRITIN_NODE_NAME="$instance" bash -ec '
         work=$(mktemp -d)
         trap "rm -rf -- \"$work\"" EXIT
         cd "$work"
         tar -xf - --strip-components=1
+        sed -i "s/--node-name=ferritin/--node-name=$FERRITIN_NODE_NAME/" ferritin-k3s.service
         bash k3s-install.sh
       '
     connect
@@ -63,8 +67,8 @@ case "${1:-}" in
     ;;
   status)
     connected
-    kubectl --context ferritin get nodes -o wide
-    kubectl --context ferritin get pods,svc -A
+    kubectl --context "$instance" get nodes -o wide
+    kubectl --context "$instance" get pods,svc -A
     ;;
   forward)
     # Other ServiceLB TCP ports. The tunnel lasts until Ctrl-C.
@@ -72,7 +76,7 @@ case "${1:-}" in
     (( $2 <= 65535 && $3 >= 1024 && $3 <= 65535 )) || exit 2
     ip=$(guest_ip)
     exec ssh -F "$vm/ssh.config" -S none -o ExitOnForwardFailure=yes -NT \
-      -L "127.0.0.1:$3:$ip:$2" lima-ferritin
+      -L "127.0.0.1:$3:$ip:$2" "lima-$instance"
     ;;
   *) echo "usage: bash scripts/k3s.sh up|connect|disconnect|status|forward GUEST_PORT HOST_PORT" >&2; exit 2 ;;
 esac

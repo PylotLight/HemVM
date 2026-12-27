@@ -2,7 +2,10 @@
 # Called after boot by the Ferritin controller. No Docker or host mounts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export LIMA_HOME="$HOME/.ferritin-lima-v2"
+source scripts/lib-instance.sh
+instance=$(ferritin_instance)
+ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
 export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.24}"
 [[ ${PLATFORM:-linux/arm64} == linux/arm64 ]] || { echo "The Lima guest is ARM64" >&2; exit 2; }
 PLATFORM=linux/arm64 bash scripts/build.sh --check
@@ -20,7 +23,7 @@ case "${1:-}" in
   '') ;;
   *) echo "usage: bash scripts/build-in-guest.sh [--check]" >&2; exit 2 ;;
 esac
-cmp vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"
+cmp vm/lima.yaml "$LIMA_HOME/$instance/lima.yaml"
 mkdir -p bin
 stage=$(mktemp bin/.ferritin-nasd.XXXXXXXX)
 trap 'rm -f "$stage"' EXIT
@@ -30,7 +33,7 @@ trap 'rm -f "$stage"' EXIT
 # Perf pass (docs/perf.md): size-first codegen; override with
 # FERRITIN_BLOOD_BUILD_FLAGS. The flags travel as an argument, not the env.
 flags="${FERRITIN_BLOOD_BUILD_FLAGS:---opt z --lto full}"
-inputs | limactl shell --workdir=/ ferritin bash -ec '
+inputs | limactl shell --workdir=/ "$instance" bash -ec '
   source /etc/os-release
   [[ "$ID" == fedora && "$VERSION_ID" == 45 && $(uname -m) == aarch64 ]]
   command -v clang ld.lld gcc tar >&2

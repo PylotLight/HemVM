@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # Shareable output. Never forward transport diagnostics or guest-supplied strings.
 set -uo pipefail
+# The controller (or scripts/vm.sh) exports LIMA_HOME and FERRITIN_INSTANCE.
+instance=${FERRITIN_INSTANCE:-ferritin}
 exec 2>/dev/null
-if ! cmp -s vm/lima.yaml "$LIMA_HOME/ferritin/lima.yaml"; then
+if ! cmp -s vm/lima.yaml "$LIMA_HOME/$instance/lima.yaml"; then
   echo "Guest configuration missing or changed"
   exit 1
 fi
-if ! state=$(limactl list --format '{{.Status}}' ferritin) || [[ $state != Running ]]; then
+if ! state=$(limactl list --format '{{.Status}}' "$instance") || [[ $state != Running ]]; then
   echo "Guest not running or unavailable"
   exit 1
 fi
-guest() { limactl shell --workdir=/ ferritin "$@" >/dev/null; }
+guest() { limactl shell --workdir=/ "$instance" "$@" >/dev/null; }
 get() { curl -q --noproxy '*' -fs --max-time 5 "http://127.0.0.1:18199/api/$1"; }
 result=0
 if names=$(limactl list --format '{{.Name}}'); then
-  if [[ $names != ferritin ]]; then
+  if [[ $names != "$instance" ]]; then
     echo "Unexpected instance inventory in the dedicated Lima home"
     result=1
   fi
