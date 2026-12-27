@@ -3,12 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LIMA_HOME="$HOME/.ferritin-lima-v2"
-export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.23}"
+export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.24}"
 [[ ${PLATFORM:-linux/arm64} == linux/arm64 ]] || { echo "The Lima guest is ARM64" >&2; exit 2; }
 PLATFORM=linux/arm64 bash scripts/build.sh --check
 
 inputs() {
-  COPYFILE_DISABLE=1 tar -cf - nasd/*.blood nasd/*.c \
+  COPYFILE_DISABLE=1 tar -cf - nasd/*.blood nasd/package.lock nasd/*.c \
     -C "$BLOOD_DIR" blood share std-store
 }
 

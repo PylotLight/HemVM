@@ -1,9 +1,9 @@
 Package {
     name: "ferritin.cli"
     entry: "ferritin.cli.main"
-    // Pin the whole checkout to Blood 0.0.23 (docs/blood-0.0.23-upgrade.md).
-    // Dispatch needs `blood toolchain install 0.0.23` once per machine.
-    toolchain: "0.0.23"
+    // Pin the whole checkout to Blood 0.0.24 (docs/blood-0.0.24-upgrade.md).
+    // Dispatch needs `blood toolchain install 0.0.24` once per machine.
+    toolchain: "0.0.24"
     caps: [.Env, .Fs, .Process, .Stdio]
     batches: [
         Batch { name: "ferritin.cli", marks: [.Leaf], include: ["main.blood", "inventory.blood"] }
