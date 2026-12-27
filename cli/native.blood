@@ -77,7 +77,10 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
 
 priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     if mode != "test-qemu" {
-        return [std.path.resolve("bin/hemlin-vm")?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
+        let launcher = if !std.sys.Fs.exists("bin/hemlin-vm")? && std.sys.Fs.exists("bin/ferritin-vm")? {
+            "bin/ferritin-vm"
+        } else { "bin/hemlin-vm" }
+        return [std.path.resolve(launcher)?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
     }
     ["qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-accel", "tcg", "-m", "768",
      "-display", "none", "-monitor", "none", "-no-reboot", "-kernel", "Image", "-append",

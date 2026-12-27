@@ -51,7 +51,7 @@ case "${1:-}" in
   up)
     bash scripts/guest.sh ready
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - scripts/k3s-install.sh vm/hemlin-k3s.service |
-      guest env HEMPLIN_NODE_NAME="$instance" bash -ec '
+      guest env HEMLIN_NODE_NAME="$instance" bash -ec '
         work=$(mktemp -d)
         trap "rm -rf -- \"$work\"" EXIT
         cd "$work"
