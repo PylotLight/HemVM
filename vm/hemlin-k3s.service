@@ -1,5 +1,5 @@
 [Unit]
-Description=Ferritin single-node Kubernetes
+Description=Hemlin single-node Kubernetes
 Wants=network-online.target
 Requires=docker.service
 After=network-online.target docker.service

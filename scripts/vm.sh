@@ -52,7 +52,7 @@ unset LIMA_INSTANCE
 vm="$LIMA_HOME/$instance"
 for path in "$LIMA_HOME" "$vm" "$vm/lima.yaml" "$vm/sock" "$vm/ssh.config"; do
   if [[ -L $path ]]; then
-    echo "Refusing redirected Ferritin path: $path" >&2
+    echo "Refusing redirected Hemlin path: $path" >&2
     exit 1
   fi
 done
@@ -60,7 +60,7 @@ done
 if [[ ${#pos[@]} -eq 1 && ( ${pos[0]} == shell || ${pos[0]} == ssh ) ]]; then
   cmp vm/lima.yaml "$vm/lima.yaml"
   [[ $(limactl list --format '{{.Status}}' "$instance") == Running ]] ||
-    { echo 'Start the Ferritin guest first' >&2; exit 1; }
+    { echo 'Start the Hemlin guest first' >&2; exit 1; }
   exec limactl shell --workdir=/ "$instance"
 fi
 case ${pos[0]:-} in
@@ -69,8 +69,8 @@ case ${pos[0]:-} in
     # Blood controller exits, including deployment after limactl start.
     lock="$HOME/.ferritin-vm.lock"
     [[ ! -L $lock ]] || exit 1
-    command -v shlock >/dev/null || { echo 'Ferritin lifecycle requires macOS shlock' >&2; exit 1; }
-    shlock -f "$lock" -p "$$" || { echo "Another Ferritin operation is active" >&2; exit 1; }
+    command -v shlock >/dev/null || { echo 'Hemlin lifecycle requires macOS shlock' >&2; exit 1; }
+    shlock -f "$lock" -p "$$" || { echo "Another Hemlin operation is active" >&2; exit 1; }
     trap 'rm -f -- "$lock"' EXIT
     ;;
 esac

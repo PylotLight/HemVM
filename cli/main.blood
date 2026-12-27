@@ -167,13 +167,13 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     }
     let next = action(exists, same, status)
     if next == .Refuse {
-        std.sys.Stdio.eprintln("Cannot manage Ferritin in state '$status'")
+        std.sys.Stdio.eprintln("Cannot manage Hemlin in state '$status'")
         return false
     }
     if op == "check" { return true }
     if op == "stop" || op == "delete" {
         if op == "delete" && next != .Boot {
-            std.sys.Stdio.eprintln("Stop Ferritin before deleting its virtual disk")
+            std.sys.Stdio.eprintln("Stop Hemlin before deleting its virtual disk")
             return false
         }
         if !step("bash", ["scripts/k3s.sh", "disconnect"], scope)? { return false }
@@ -183,7 +183,7 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     }
     if op != "start" {
         if next != .Deploy {
-            std.sys.Stdio.eprintln("Start the Ferritin guest first")
+            std.sys.Stdio.eprintln("Start the Hemlin guest first")
             return false
         }
         if op == "benchmark" { return step("bash", ["scripts/docker.sh", "benchmark"], scope)? }

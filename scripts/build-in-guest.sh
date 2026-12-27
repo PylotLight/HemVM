@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Called after boot by the Ferritin controller. No Docker or host mounts.
+# Called after boot by the Hemlin controller. No Docker or host mounts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
 source scripts/lib-env.sh
 flags=$(hemlin_env BLOOD_BUILD_FLAGS '--opt z --lto full')
 instance=$(ferritin_instance)
-ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
 export BLOOD_DIR="${BLOOD_DIR:-$HOME/repos/Personal/bloodos/vendor/blood-0.0.24}"
 [[ ${PLATFORM:-linux/arm64} == linux/arm64 ]] || { echo "The Lima guest is ARM64" >&2; exit 2; }
@@ -48,4 +48,4 @@ inputs | limactl shell --workdir=/ "$instance" bash -ec '
 file "$stage" | grep -E 'ELF.*aarch64'
 chmod 755 "$stage"
 mv -f "$stage" bin/ferritin-nasd
-echo "Built bin/ferritin-nasd in the Ferritin guest"
+echo "Built bin/ferritin-nasd in the Hemlin guest"

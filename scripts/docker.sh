@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-instance.sh
 instance=$(ferritin_instance)
-ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
+ferritin_valid_name "$instance" || { echo "Invalid Hemlin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="${LIMA_HOME:-$(ferritin_home "$instance")}"
 [[ $# == 1 ]] || exit 2
 case "$1" in connect|smoke|benchmark) ;; *) exit 2 ;; esac
@@ -39,11 +39,11 @@ verify_context
 guest_id=$(limactl shell --workdir=/ "$instance" docker --host unix:///var/run/docker.sock info --format '{{.ID}}')
 host_id=$(engine info --format '{{.ID}}')
 [[ -n "$guest_id" && $guest_id == "$host_id" ]] ||
-  fail "Forwarded Docker engine does not match the Ferritin guest"
+  fail "Forwarded Docker engine does not match the Hemlin guest"
 
 case "$1" in
   connect)
-    engine version --format 'Ferritin Docker {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})'
+    engine version --format 'Hemlin Docker {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})'
     ;;
   smoke)
     # Build from stdin. No host project files or Docker socket enter the container.
@@ -78,7 +78,7 @@ EOF
     response=$(curl -q --noproxy '*' -fsS --max-time 3 --retry 5 --retry-delay 1 \
       --retry-all-errors http://127.0.0.1:18080/)
     [[ $response == "$token" ]] || fail "Forwarded HTTP response did not match this build"
-    echo "Ferritin Docker build, run and loopback forwarding passed"
+    echo "Hemlin Docker build, run and loopback forwarding passed"
     ;;
   benchmark)
     engine info --format 'cpus={{.NCPU}} memory_bytes={{.MemTotal}} engine={{.ServerVersion}}'

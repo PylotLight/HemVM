@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pin a registry image to one Linux platform in Ferritin's shared Docker/k3s store.
+# Pin a registry image to one Linux platform in Hemlin's shared Docker/k3s store.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $# != 3 || ! $1 =~ ^(arm64|amd64)$ || ! $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$ ||
@@ -28,4 +28,4 @@ else
   engine image tag "$ref" "$target"
 fi
 [[ $(engine image inspect --format '{{.Os}}/{{.Architecture}}' "$target") == "$platform" ]]
-echo "$target is $ref ($platform). Use imagePullPolicy: Never on Ferritin."
+echo "$target is $ref ($platform). Use imagePullPolicy: Never on Hemlin."
