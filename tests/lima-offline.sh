@@ -160,6 +160,20 @@ run_case() {
   echo "PASS $2 $1"
 }
 run_case good tests/ferritin-in-ferritin.sh 0
+# The default deployment splits the daemon image and EDK II firmware.
+# Exercise the actual tar stream without relying on the checkout's bin/.
+(
+  unset IMAGES
+  mkdir -p "$HOME/checkout"/{bin/os,bin/os-daemon,scripts,tests,vm,os/configs}
+  cp scripts/ferritin-in-ferritin.sh "$HOME/checkout/scripts/"
+  cp tests/ferritin-in-ferritin.sh "$HOME/checkout/tests/"
+  cp vm/lima.yaml "$HOME/checkout/vm/"
+  cp os/configs/ferritin_virt_defconfig "$HOME/checkout/os/configs/"
+  cd "$HOME/checkout"
+  for name in Image rootfs.ext2; do echo "$name" > "bin/os-daemon/$name"; done
+  for name in QEMU_EFI.fd QEMU_VARS.fd; do echo "$name" > "bin/os/$name"; done
+  run_case good tests/ferritin-in-ferritin.sh 0
+)
 run_case missing-blood tests/ferritin-in-ferritin.sh 1
 run_case partial tests/ferritin-in-ferritin.sh 1
 run_case good tests/x86_64.sh 0
