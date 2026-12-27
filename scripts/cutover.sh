@@ -59,7 +59,9 @@ if [[ -z $DEBUGFS ]]; then
 fi
 
 fail() { echo "cutover: $*" >&2; exit 1; }
-legacy() { LIMA_HOME=$LEGACY_HOME limactl shell --workdir=/ ferritin "$@"; }
+# limactl shell quotes each argument as one remote word — hand the guest a
+# real shell so pipes, quotes and redirects in the script survive.
+legacy() { LIMA_HOME=$LEGACY_HOME limactl shell --workdir=/ ferritin sh -ec "${1:?}"; }
 ldocker() { docker --host "unix://$LSOCK" "$@"; }
 lkubectl() { kubectl --kubeconfig "$LKUBE" "$@"; }
 ndocker() { docker --host "unix://$NSOCK" "$@"; }
@@ -229,8 +231,8 @@ cmd_gates() {
   rootfs_has /sbin/mkfs.ext4 && tools+="present" || tools+="absent"
   echo "A3 image tools: $tools"
   local nasd_user
-  nasd_user=$(nssh 'ps | grep "[f]erritin-nasd" | awk "{print \$1}"' || true)
-  echo "A3 daemon: nasd runs as '${nasd_user:-unknown}' — no privileged socket helper in the profile"
+  nasd_user=$(nssh 'ps | grep "[f]erritin-nasd"' || true)
+  echo "A3 daemon: ${nasd_user:-not running} — no privileged socket helper in the profile"
   local api
   api=$(curl -q --noproxy '*' -fsS --max-time 4 http://127.0.0.1:28199/api/users 2>/dev/null) || true
   echo "A3 portal: /api/users answered${api:+ (${#api} bytes)}"
@@ -246,11 +248,13 @@ cmd_gates() {
   srv+=" mount.nfs:"
   { rootfs_has /usr/bin/mount.nfs || rootfs_has /sbin/mount.nfs; } && srv+="present" || srv+="absent"
   echo "A4 image services: $srv"
+  # busybox has no netstat/ss — /proc/net/tcp is the kernel truth (the
+  # listening sockets: 0801=2049 NFS, 01BB=445 and 008B=139 SMB).
   local listeners
-  listeners=$(nssh 'netstat -tln 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
+  listeners=$(nssh 'grep -cE ":(0801|01BB|008B) " /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -F: "{s+=\$NF} END {print s+0}"' || true)
   echo "A4 runtime: $listeners share listeners in the guest"
   local legacy_share
-  legacy_share=$(legacy 'netstat -tln 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
+  legacy_share=$(legacy 'ss -tln 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
   echo "A4 legacy contrast: $legacy_share share listeners on the Fedora guest"
   echo "A4 verdict: ABSENT — NFS/Samba server+client land with the share services"
   echo "== gates recorded =="
@@ -258,17 +262,17 @@ cmd_gates() {
 
 # Verb B — inventory + backup of the legacy state.
 cmd_backup() {
-  require_native
   legacy 'docker info --format "{{.Name}}"' >/dev/null || fail "legacy Docker is down"
   bash scripts/k3s.sh connect >/dev/null
   echo "== Backup of the legacy guest state -> $BACKUP =="
 
   # Quiesce: only k3s-served containers may run, and no share client may
-  # hold a write session. The database probes are the writers to check.
+  # hold an established write session. The database probes are the writers
+  # to check.
   local writers
   writers=$(ldocker ps --format '{{.Names}}' | grep -vc '^k8s_' || true)
   local sessions
-  sessions=$(legacy 'ss -tn 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
+  sessions=$(legacy 'ss -tn state established 2>/dev/null | grep -cE ":(2049|445|139) "' || true)
   echo "B quiesce: $writers non-k3s containers running, $sessions share sessions"
   (( writers == 0 )) || echo "B quiesce: WARNING — non-k3s containers are writing"
 
@@ -294,7 +298,9 @@ cmd_backup() {
   lkubectl get crd -o yaml >"$BACKUP/cluster/crds.yaml"
 
   echo "B NAS state"
-  legacy 'tar cf - -C /var/lib/ferritin state.json disks exports' >"$BACKUP/nas/nas.tar"
+  # The export fragments are 0600 ferritin-owned; the socket helper's
+  # reloads keep them that way, so read them through sudo.
+  legacy 'sudo -n tar cf - -C /var/lib/ferritin state.json disks exports' >"$BACKUP/nas/nas.tar"
 
   ( cd "$BACKUP" && find . -type f ! -name MANIFEST -print0 | sort -z |
     xargs -0 shasum -a 256 ) >"$BACKUP/MANIFEST"
@@ -325,7 +331,7 @@ cmd_replay() {
   nkubectl -n default rollout status deployment/nginx --timeout=180s
 
   echo "C NAS state"
-  COPYFILE_DISABLE=1 tar cf - -C "$BACKUP/nas" . |
+  COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$BACKUP/nas" . |
     ndocker run --rm -i -v /var/lib/ferritin:/state busybox:1.37.0-musl \
       sh -ec 'tar xf - -C /state && chown -R 65534:65534 /state'
 
