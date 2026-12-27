@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case ${1:-} in
+  boot|efi|native|slots|perf|agent-info)
+    bash scripts/build-cli.sh
+    exec bin/ferritin "$@" ;;
+esac
 [[ ${HOME:-} == /* && $HOME != / ]] || exit 2
 source scripts/lib-instance.sh
 # One optional instance flag anywhere in argv. The flag stays in the
@@ -67,8 +72,5 @@ case ${pos[0]:-} in
     trap 'rm -f -- "$lock"' EXIT
     ;;
 esac
-if [[ ! -x bin/ferritin || cli/main.blood -nt bin/ferritin || cli/inventory.blood -nt bin/ferritin || cli/package.blood -nt bin/ferritin ]]; then
-  mkdir -p bin
-  (cd cli && blood build --release ${FERRITIN_BLOOD_BUILD_FLAGS:---opt z --lto full} -o ../bin/ferritin) >&2
-fi
+bash scripts/build-cli.sh
 bin/ferritin "$@"

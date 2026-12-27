@@ -4,8 +4,10 @@ Package {
     // Pin the whole checkout to Blood 0.0.24 (docs/blood-0.0.24-upgrade.md).
     // Dispatch needs `blood toolchain install 0.0.24` once per machine.
     toolchain: "0.0.24"
-    caps: [.Env, .Fs, .Process, .Stdio]
+    caps: [.Env, .Fs, .Process, .Stdio, .Clock]
     batches: [
-        Batch { name: "ferritin.cli", marks: [.Leaf], include: ["main.blood", "inventory.blood"] }
+        Batch { name: "ferritin.cli", marks: [.Leaf], include: [
+            "main.blood", "inventory.blood", "boot.blood", "slots.blood", "native.blood", "probe.blood", "host.blood"
+        ] }
     ]
 }

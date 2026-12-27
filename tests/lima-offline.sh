@@ -14,13 +14,14 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
       nice)
         shift 6
         code=$(cat) ;;
-      python3) exit 0 ;;
       sudo)
         if [[ $3 == unshare ]]; then
           # Stop before the separate mount namespace and Unix RPC probe.
           code=$(sed '/^mount -t tmpfs/,$d')
-          if [[ $scenario != missing-rpc ]]; then
-            code+=$'\necho FERRITIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=1'
+          if [[ $scenario == truncated-rpc ]]; then
+            code+=$'\necho FERRITIN_GUESTAGENT_FRAME 000000000d0a0b'
+          elif [[ $scenario != missing-rpc ]]; then
+            code+=$'\necho FERRITIN_GUESTAGENT_FRAME 000000000d0a0b12093132372e302e302e31'
           fi
         else
           export "$4"
@@ -130,6 +131,7 @@ fi
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash scripts/build-cli.sh
 HOME=$(mktemp -d)
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
@@ -184,6 +186,7 @@ grep -q '^FERRITIN_GUESTAGENT_VSOCK_CONNECTED ' "$HOME/result"
 run_case wrong-owner tests/guestagent-vz.sh 1
 run_case wrong-peer tests/guestagent-vz.sh 1
 run_case missing-rpc tests/guestagent-vz.sh 1
+run_case truncated-rpc tests/guestagent-vz.sh 1
 run_case stale tests/guestagent-vz.sh 1
 run_case bad-archive scripts/guestagent.sh 1
 run_case good scripts/guestagent.sh 0

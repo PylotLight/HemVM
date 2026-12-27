@@ -2,7 +2,7 @@
 # Live multi-instance proof against real lima: clone a named guest, show
 # the registry (list/profiles), scope a verb to it (-p status), delete it.
 # Fast by design — no second boot; the state machine's Boot/Deploy paths
-# are covered under the mock in tests/cli.py, and the live start path is
+# are covered under the mock in tests/integration.blood, and the live start path is
 # the overnight evidence in docs/instances.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."

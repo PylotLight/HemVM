@@ -1,0 +1,429 @@
+namespace ferritin.cli
+
+// The instance owns its state and keys. Release images are never modified.
+priv fn private_instance(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    require(!dir.is_empty() && !dir.starts_with("-") && !dir.contains("\n") &&
+            !dir.contains("\"") && !dir.contains("%"), "Invalid instance path")?
+    if !std.sys.Fs.exists(dir)? { capture(["mkdir", "-p", "-m", "700", dir.clone()])? }
+    let info = std.sys.Fs.stat(dir)?
+    require(info.kind == .Dir && (info.mode & 63u16) == 0, "Instance directory must be private")?
+    capture(["/bin/test", "-O", dir.clone()])?
+    capture(["/bin/test", "!", "-L", dir.clone()])?
+    let entries = std.sys.Fs.list(dir)?
+    require(entries.is_empty() || std.sys.Fs.exists("$dir/lock")?, "Refusing nonempty instance directory")?
+    for e in entries { require(e.kind != .Symlink, "Unexpected link in instance directory")? }
+    std.path.resolve(dir)?
+}
+
+priv fn prepare_state(work: str, size: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let state = "$work/state.ext4"
+    let key = "$work/client"
+    if !std.sys.Fs.exists(state)? {
+        require(!std.sys.Fs.exists(key)? && !std.sys.Fs.exists("$work/hosts")?, "Missing state disk")?
+        let tmp = capture(["mktemp", "-d", "$work/.seed.XXXXXXXX"])?.trim()
+        defer clean(tmp)
+        new_client(tmp)?
+        std.sys.Fs.create_dir("$tmp/seed")?
+        std.sys.Fs.rename("$tmp/client.pub", "$tmp/seed/client.pub")?
+        save("$tmp/seed/format", "ferritin-host-v1\n")?
+        capture([e2tool("mke2fs"), "-q", "-t", "ext4", "-d", "$tmp/seed", "-F", "$tmp/state", size.clone()])?
+        std.sys.Fs.rename("$tmp/client", key)?
+        std.sys.Fs.rename("$tmp/state", state)?
+    }
+    require(std.sys.Fs.stat(key)?.kind == .File && std.sys.Fs.stat(state)?.kind == .File, "Incomplete instance")?
+}
+
+priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let manifest = load("$images/MANIFEST")?.lines()
+    let runtime = manifest.contains("profile=runtime")
+    for name in ["Image", "rootfs.ext2"] {
+        let dst = "$work/$name"
+        std.sys.Fs.copy_file("$images/$name", dst)?
+        let digest = file_hash(dst)?
+        let count = 0u64
+        for line in manifest {
+            if line.starts_with("sha256 $name ") {
+                require(line == "sha256 $name $digest", "Manifest mismatch for $name")?
+                count += 1
+            }
+        }
+        require(count == 1, "Expected exactly one digest for $name")?
+    }
+    if !runtime && manifest.contains("variant=base") {
+        arm_daemon("bin/ferritin-nasd")?
+        for dir in ["/usr/share/ferritin", "/usr/share/ferritin/web"] {
+            if !debug(work, "stat $dir", false)?.contains("Type: directory") {
+                debug(work, "mkdir $dir", true)?
+            }
+        }
+        inject(work, "bin/ferritin-nasd", "/usr/bin/ferritin-nasd", "0100755")?
+        inject(work, "web/index.html", "/usr/share/ferritin/web/index.html", "0100644")?
+    }
+    let files: Vec<str> = ["/usr/bin/ferritin-nasd", "/usr/share/ferritin/web/index.html", "/etc/init.d/S96host"]
+    if runtime {
+        for file in ["/usr/bin/dockerd", "/usr/bin/docker", "/usr/bin/k3s", "/usr/libexec/ferritin-workloads"] {
+            files.push(file.clone())
+        }
+    } else { inject(work, "os/board/virt/S96host", "/etc/init.d/S96host", "0100755")? }
+    for file in files {
+        require(debug(work, "stat $file", false)?.contains("Type: regular"), "Image lacks $file")?
+    }
+    prepare_state(work, size)?
+    runtime
+}
+
+priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if mode != "test-qemu" {
+        return [std.path.resolve("bin/ferritin-vm")?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
+    }
+    ["qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-accel", "tcg", "-m", "768",
+     "-display", "none", "-monitor", "none", "-no-reboot", "-kernel", "Image", "-append",
+     "console=hvc0 root=/dev/vda rootwait ro panic=1 ferritin_host ferritin_selftest",
+     "-device", "virtio-serial-pci", "-chardev", "stdio,id=console", "-device", "virtconsole,chardev=console",
+     "-drive", "if=none,id=os,file=rootfs.ext2,format=raw,readonly=on", "-device", "virtio-blk-pci,drive=os",
+     "-drive", "if=none,id=data,file=state.ext4,format=raw", "-device", "virtio-blk-pci,drive=data",
+     "-device", "virtio-rng-pci", "-nic", "user,model=virtio-net-pci,restrict=on"]
+}
+
+priv fn guest_ip(log: str) -> str fails { std.sys.IoError } {
+    for line in log.lines() {
+        if !line.starts_with("FERRITIN_HOST_READY ") { continue }
+        let ip = line.strip_prefix("FERRITIN_HOST_READY ") ?? ""
+        let parts = ip.split(".")
+        require(parts.len() == 4, "Invalid guest IP")?
+        for part in parts {
+            require(part.len() > 0 && part.len() <= 3 && (part.len() == 1 || !part.starts_with("0")), "Invalid guest IP")?
+            let num = 0u64
+            for i in 0..part.len() {
+                require(digit(part.byte(i)), "Invalid guest IP")?
+                num = num * 10 + part.byte(i).to_u64() - 48
+            }
+            require(num <= 255, "Invalid guest IP")?
+        }
+        return ip
+    }
+    fail invalid("Guest did not report portal readiness")
+}
+
+priv fn poweroff(mut guest: std.sys.IoChild) fails { std.sys.IoError } {
+    if guest.try_wait()? is .None {
+        guest.write_all(std.bytes.of_str("poweroff\n"))?
+    }
+    require(guest.wait_within(45000000000u64)? == .Some(.Code { code: 0 }), "VM failed to shut down cleanly")?
+}
+
+priv fn forward_args(work: str, ip: str, runtime: bool, probe: bool) -> Vec<str> {
+    let ssh = ssh_args(work)
+    ssh.push("-NT")
+    ssh.push("-L")
+    ssh.push(if probe { "./portal.sock:127.0.0.1:8199" } else { "127.0.0.1:28199:127.0.0.1:8199" })
+    if runtime {
+        for forward in ["127.0.0.1:28080:127.0.0.1:8080", "127.0.0.1:28081:$ip:8081",
+                        "127.0.0.1:28082:$ip:8082", "127.0.0.1:26443:127.0.0.1:6443",
+                        "./docker.sock:/var/run/docker.sock"] {
+            ssh.push("-L")
+            ssh.push(forward.clone())
+        }
+    }
+    ssh.push("probe@$ip")
+    ssh
+}
+
+priv fn request(work: str, url: str, sock: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "4",
+                          "--retry", "6", "--retry-connrefused", "--retry-delay", "1"]
+    if !sock.is_empty() { args.push("--unix-socket"); args.push(sock.clone()) }
+    args.push(url.clone())
+    let cmd = command_at(work, args)
+    std.sys.timeout(mut cmd, 35000000000u64)
+    checked(cmd)?
+}
+
+priv fn healthy(text: str) -> bool {
+    try {
+        let bytes = std.bytes.of_str(text)
+        let doc = std.json.Cursor.new(bytes)
+        doc.field("ok")?.as_bool()? && doc.field("name")?.as_str()? == "ferritin"
+    } catch { std.json.Bad { .. } => false }
+}
+
+priv fn unlink_quiet(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Could not remove $path ($kind)"),
+    }
+}
+
+priv fn kube_config(yaml: str) -> str fails { std.sys.IoError } {
+    let servers = 0u64
+    for line in yaml.lines() {
+        if line.trim().starts_with("server:") {
+            require(line.trim() == "server: https://127.0.0.1:6443", "Unexpected kubeconfig endpoint")?
+            servers += 1
+        }
+    }
+    require(servers == 1, "Expected one kubeconfig endpoint")?
+    yaml.replace("https://127.0.0.1:6443", "https://127.0.0.1:26443")
+}
+
+priv fn close_watch(move watch: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    try { std.sys.Signals.close(move watch)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Closing signal watcher failed ($kind)") }
+}
+
+priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
+           watch: std.sys.SignalWatcher) needs { std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    while true {
+        if std.sys.Signals.try_recv(watch)? is .Some { return }
+        require(tunnel.try_wait()? is .None, "Lost SSH forwarding")?
+        let block = std.bytes.Bytes.new()
+        let n = try { vm.read_stdout_within(mut block, 300000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        require(n > 0, "VM exited unexpectedly")?
+        std.sys.Stdio.write_out(block.view_of())?
+    }
+}
+
+priv fn publish_clients(work: str, yaml: str, ping: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    require(ping.trim() == "OK", "Docker socket forwarding failed")?
+    let path = "$work/kubeconfig"
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(yaml))?
+    let _ = capture(["chmod", "600", path])?
+}
+
+priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase: str, token: str,
+         watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    let probe = phase == "test"
+    let target = "probe@$ip"
+    let yaml = ""
+    if probe || runtime {
+        let ssh = ssh_args(work)
+        ssh.push(target.clone())
+        ssh.push(if probe { "id -u" } else { "cat /run/probe/kubeconfig" })
+        let output = capture(ssh)?
+        if probe { require(output.trim() == "1050", "Unexpected SSH principal")? }
+        else { yaml = kube_config(output)? }
+    }
+    let sock = if probe { "./portal.sock" } else { "./docker.sock" }
+    let path = "$work/$sock"
+    if probe || runtime {
+        if std.sys.Fs.exists(path)? {
+            capture(["/bin/test", "-S", path.clone()])?
+            std.sys.Fs.remove(path)?
+        }
+    }
+    let tunnel = spawn(work, forward_args(work, ip, runtime, probe), false)?
+    defer std.sys.IoChild.abort(move tunnel)
+    if runtime || probe {
+        let start = std.sys.Clock.now()
+        while !std.sys.Fs.exists(path)? {
+            require(tunnel.try_wait()? is .None && std.sys.Clock.now() - start < 15000000000u64,
+                    "SSH did not create $sock")?
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        capture(["/bin/test", "-S", path.clone()])?
+    }
+    let base = if probe { "http://localhost" } else { "http://127.0.0.1:28199" }
+    let local = if probe { sock.clone() } else { "" }
+    require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
+    require(request(work, "$base/", local)?.ascii_lower_str().contains("ferritin"), "Missing portal page")?
+    let ping = if runtime { request(work, "http://localhost/_ping", sock)? } else { "" }
+    require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
+    if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
+    say("Portal $base")?
+    if runtime {
+        publish_clients(work, yaml, ping)?
+        say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
+    }
+    if phase == "run" { monitor(mut vm, mut tunnel, watch)?; return }
+    let check = spawn("", ["bash", "tests/native-runtime.sh", work.clone(), phase.clone(), token.clone()], false)?
+    defer std.sys.IoChild.abort(move check)
+    let start = std.sys.Clock.now()
+    while true {
+        require(std.sys.Signals.try_recv(watch)? is .None, "Qualification interrupted")?
+        require(vm.try_wait()? is .None && tunnel.try_wait()? is .None, "Lost VM or SSH during qualification")?
+        require(std.sys.Clock.now() - start < 900000000000u64, "Workload checks timed out")?
+        match check.wait_within(250000000u64)? {
+            .None => {},
+            .Some(status) => { require(status == .Code { code: 0 }, "Workload check failed on $phase boot")?; break },
+        }
+    }
+}
+
+priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime: bool,
+                  phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    let log = watch_console(watch, mut guest, BOOT_OK, true, runtime, "BOOTTIMING")?
+    let ip = guest_ip(log)?
+    enroll(work, log)?
+    if mode != "run" {
+        require(log.lines().contains(phase), "Guest state check failed")?
+        if mode == "test-qemu" { return }
+    }
+    serve(mut guest, work, ip, runtime, if mode == "test" { "test" } else { phase.clone() }, token, watch)?
+}
+
+priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    // A crash can leave a client configuration for a dead tunnel.
+    if runtime && std.sys.Fs.exists("$work/kubeconfig")? { std.sys.Fs.remove("$work/kubeconfig")? }
+    let watch = std.sys.Signals.open([.Int, .Term])?
+    defer close_watch(move watch)
+    let vm = spawn(work, native_argv(mode, work)?, true)?
+    defer std.sys.IoChild.abort(move vm)
+    let result: Option<std.sys.IoError> = try {
+        native_session(mut vm, work, mode, runtime, phase, token, watch)?
+        .None
+    } catch { err => .Some(err) }
+    if runtime {
+        unlink_quiet("$work/kubeconfig")
+        unlink_quiet("$work/docker.sock")
+    }
+    if mode == "test" { unlink_quiet("$work/portal.sock") }
+    poweroff(mut vm)?
+    match result { .Some(err) => fail err, .None => {} }
+}
+
+priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+    let work = private_instance(dir)?
+    let lease = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+    if std.sys.Fs.exists("$work/state.ext4")? {
+        // A previous VZ process may still own the disk after a supervisor crash.
+        let disk = std.sys.Fs.open("$work/state.ext4", .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move disk)
+        std.sys.Fs.lock(disk, .ExclusiveNonBlocking)?
+    }
+    let runtime = prepare_vm(images, work, "32G")?
+    require(phase == "run" || runtime, "Qualification requires a runtime image")?
+    native_boot(work, "run", runtime, phase, token)?
+}
+
+priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+    require(args.len() >= 2, "native build|test|test-qemu|qualify|run [--images DIR] [--instance DIR]")?
+    let mode = args[1]
+    if mode == "build" {
+        require(args.len() == 2, "native build takes no arguments")?
+        std.sys.Fs.make_dir_all("bin")?
+        let tmp = capture(["mktemp", "-d", "bin/vz.XXXXXXXX"])?.trim()
+        defer clean(tmp)
+        let binary = "$tmp/ferritin-vm"
+        capture(["clang", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Os", "-framework", "Foundation",
+                 "-framework", "Virtualization", "vm/ferritin-vm.m", "-o", binary.clone()])?
+        capture(["codesign", "--force", "--sign", "-", "--entitlements", "vm/ferritin-vm.entitlements", binary.clone()])?
+        capture(["codesign", "--verify", binary.clone()])?
+        std.sys.Fs.rename(binary, "bin/ferritin-vm")?
+        return
+    }
+    let running = mode == "run" || mode == "qualify"
+    require(running || mode == "test" || mode == "test-qemu", "Unknown native VM mode")?
+    let images = if running { "bin/runtime" } else { "bin/os" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dir = "$home/.ferritin-vm/native"
+    let i = 2u64
+    while i < args.len() {
+        require(i + 1 < args.len(), "Missing native option value")?
+        if args[i] == "--images" { images = args[i + 1].clone() }
+        else if args[i] == "--instance" && mode == "run" { dir = args[i + 1].clone() }
+        else { fail invalid("Unexpected native option") }
+        i += 2
+    }
+    if mode == "run" {
+        require(!home.is_empty(), "HOME required")?
+        instance_run(images, dir, "run", "")?
+    } else if mode == "qualify" {
+        require(load("$images/MANIFEST")?.lines().contains("profile=runtime"), "Qualification requires a runtime image")?
+        let work = scratch()?
+        say("Disposable runtime instance $work")?
+        // Leave a failed instance intact for diagnosis. Never reuse an operator's directory.
+        let token = capture(["openssl", "rand", "-hex", "12"])?.trim()
+        instance_run(images, work, "seed", token)?
+        instance_run(images, work, "verify", token)?
+        std.sys.Fs.remove_tree(work)?
+        say("Native workload restart check passed")?
+    } else {
+        let work = scratch()?
+        defer clean(work)
+        let _ = prepare_vm(images, work, "64M")?
+        for marker in ["FERRITIN_STATE_WRITTEN", "FERRITIN_STATE_VERIFIED"] {
+            native_boot(work, mode, false, marker, "")?
+        }
+        say("$mode passed: portal healthy, state and SSH identity persisted across two boots")?
+    }
+}
+
+test "portal rejects missing fields, errors and malformed JSON" {
+    assert healthy(r#"{"name":"ferritin","ok":true}"#)
+    assert !healthy("{}")
+    assert !healthy("not JSON")
+    assert !healthy(r#"{"name":"ferritin","ok":false}"#)
+}
+
+test "runtime forwards are local and scoped to the new VM" {
+    let forwards = forward_args("/tmp/instance", "192.0.2.4", true, false)
+    assert forwards.contains("./docker.sock:/var/run/docker.sock")
+    assert forwards.contains("127.0.0.1:26443:127.0.0.1:6443")
+    assert forwards.contains("127.0.0.1:28081:192.0.2.4:8081")
+    assert kube_config("server: https://127.0.0.1:6443")? == "server: https://127.0.0.1:26443"
+}
+
+test "runtime boot refuses missing and out-of-order markers" {
+    let log = "FERRITIN_DOCKER_READY\nFERRITIN_K3S_READY\nFERRITIN_ABI_OK\nFERRITIN_INVENTORY_OK\nFERRITIN_BLOOD_OK\nFERRITIN_BOOT_OK\n"
+    for bad in [log.replace("FERRITIN_K3S_READY", ""), log.replace("FERRITIN_BLOOD_OK", ""),
+                log.replace("FERRITIN_ABI_OK\nFERRITIN_INVENTORY_OK", "FERRITIN_INVENTORY_OK\nFERRITIN_ABI_OK")] {
+        let refused = try { let _ = ready(bad, BOOT_OK, true, true)?; false } catch { std.sys.IoError { .. } => true }
+        assert refused
+    }
+}
+
+test "guest IP may change while the enrolled host key stays fixed" {
+    provide { std.sys.Host } {
+        let work = scratch()?
+        defer clean(work)
+        let log = "FERRITIN_HOSTKEY ssh-ed25519 AAAB\nFERRITIN_HOST_READY 192.0.2.5\n"
+        assert guest_ip(log)? == "192.0.2.5"
+        enroll(work, log)?
+        let moved = log.replace("192.0.2.5", "192.0.2.6")
+        assert guest_ip(moved)? == "192.0.2.6"
+        enroll(work, moved)?
+        for bad in [log.replace("AAAB", "AAAC"), std.text.concat(log, log), log.replace("AAAB", "AA!B")] {
+            let refused = try { enroll(work, bad)?; false } catch { std.sys.IoError { .. } => true }
+            assert refused
+        }
+        assert load("$work/hosts")? == "ferritin-native ssh-ed25519 AAAB\n"
+    }
+}
+
+test "native qualification refuses a base image and any operator instance" {
+    provide { std.sys.Host } {
+        let work = scratch()?
+        defer clean(work)
+        save("$work/MANIFEST", "variant=base\n")?
+        let refused = try { native_cmd(["native", "qualify", "--images", work.clone()])?; false }
+            catch { std.sys.IoError { path, .. } => path.contains("runtime image") }
+        assert refused
+        let persistent = try { native_cmd(["native", "qualify", "--instance", work.clone()])?; false }
+            catch { std.sys.IoError { path, .. } => path.contains("Unexpected native option") }
+        assert persistent
+        assert std.sys.Fs.list(work)?.len() == 1
+    }
+}
+
+test "invalid endpoints and a failed Docker ping leave clients unpublished" {
+    provide { std.sys.Host } {
+        let work = scratch()?
+        defer clean(work)
+        let endpoint = "server: https://127.0.0.1:6443\n"
+        for bad in ["", "server: https://example.invalid", std.text.concat(endpoint, endpoint)] {
+            let refused = try { let _ = kube_config(bad)?; false } catch { std.sys.IoError { .. } => true }
+            assert refused
+        }
+        let yaml = kube_config(endpoint)?
+        let refused = try { publish_clients(work, yaml, "not docker")?; false }
+            catch { std.sys.IoError { path, .. } => path.contains("Docker socket") }
+        assert refused
+        assert !std.sys.Fs.exists("$work/kubeconfig")?
+        publish_clients(work, yaml, "OK\n")?
+        assert load("$work/kubeconfig")? == yaml
+    }
+}

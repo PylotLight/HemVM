@@ -1,0 +1,134 @@
+namespace ferritin.cli
+
+// A unary gRPC response containing GuestService.Info.local_ports.
+// Guest curl handles HTTP/2 and trailers. Bound every protobuf field here.
+priv fn varint(data: [u8], mut at: u64) -> u64 fails { std.sys.IoError } {
+    let value = 0u64
+    for i in 0..10 {
+        require(at < data.len, "Truncated protobuf varint")?
+        let byte = data[at].to_u64()
+        at += 1
+        require(i < 9 || byte <= 1, "Oversized protobuf varint")?
+        value |= (byte & 127u64) << (i * 7u64)
+        if byte < 128 { return value }
+    }
+    fail invalid("Invalid protobuf varint")
+}
+
+priv fn fields(data: [u8], nested: bool) -> u64 fails { std.sys.IoError } {
+    let at = 0u64
+    let count = 0u64
+    while at < data.len {
+        let tag = varint(data, mut at)?
+        let field = tag >> 3u64
+        let wire = tag & 7u64
+        require(field > 0 && field <= 536870911, "Invalid protobuf field")?
+        if wire == 0 { let _ = varint(data, mut at)?; continue }
+        let size = if wire == 2 { varint(data, mut at)? }
+            else if wire == 1 { 8u64 } else if wire == 5 { 4u64 }
+            else { fail invalid("Unexpected protobuf wire type") }
+        require(size <= data.len - at, "Truncated protobuf field")?
+        if !nested && field == 1 && wire == 2 {
+            count += fields(data[at..at + size], true)?
+        } else if nested && field == 2 && wire == 2 && size > 0 {
+            require(std.bytes.is_valid_utf8(data[at..at + size]), "Invalid local address")?
+            count = 1
+        }
+        at += size
+    }
+    count
+}
+
+priv fn agent_ports(frame: [u8]) -> u64 fails { std.sys.IoError } {
+    require(frame.len >= 5 && frame[0] == 0, "Invalid gRPC prefix")?
+    let len = 0u64
+    for i in 1..5 { len = len * 256 + frame[i].to_u64() }
+    require(frame.len == len + 5, "Expected a single complete GetInfo message")?
+    let count = fields(frame[5..frame.len], false)?
+    require(count > 0, "No local port address in GetInfo")?
+    count
+}
+
+priv fn agent_info() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(4194304)?
+    let data = try { std.text.from_hex(input.to_str()?.trim())? } catch {
+        std.Malformed { .. } => fail invalid("Invalid GetInfo encoding"),
+    }
+    let n = agent_ports(data)?
+    say("FERRITIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=$n")?
+}
+
+test "GetInfo requires a complete frame and a port address" {
+    assert agent_ports(std.text.from_hex("000000000d0a0b12093132372e302e302e31")?)? == 1
+    for bad in ["", "0000000000", "00000000020a05", "000000000180", "0100000000"] {
+        let frame = std.text.from_hex(bad)?
+        let rejected = try { let _ = agent_ports(frame)?; false } catch { std.sys.IoError { .. } => true }
+        assert rejected
+    }
+}
+
+priv fn number(s: str) -> u64 fails { std.sys.IoError } {
+    try { std.text.parse_u64(s)? } catch { _ => fail invalid("Invalid number $s") }
+}
+
+priv fn cpu_ms(text: str) -> u64 fails { std.sys.IoError } {
+    let parts = text.trim().split(".")
+    let seconds = 0u64
+    for piece in parts[0].split(":") { seconds = seconds * 60 + number(piece)? }
+    let ms = 0u64
+    if parts.len() == 2 {
+        let scale = 100u64
+        for i in 0..parts[1].len() {
+            let c = parts[1].byte(i)
+            require(digit(c), "Invalid CPU time")?
+            ms += (c.to_u64() - 48) * scale
+            scale /= 10
+        }
+    }
+    seconds * 1000 + ms
+}
+
+priv fn benchmark(binary: str, n: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let work = scratch()?
+    defer clean(work)
+    let server = spawn("", ["env", "FERRITIN_STATE=$work", binary.clone()], false)?
+    defer std.sys.IoChild.abort(move server)
+    let curl = command_at("", ["curl", "-q", "--noproxy", "*", "-sf", "--max-time", "5",
+                               "http://127.0.0.1:8199/api/health"])
+    let start = std.sys.Clock.now()
+    while !ok(std.sys.Process.run_status(curl)?) {
+        require(server.try_wait()? is .None && std.sys.Clock.now() - start < 5000000000u64, "Daemon startup failed")?
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    for i in 0..20 { checked(curl)? }
+    let t0 = std.sys.Clock.now()
+    for i in 0..n { checked(curl)? }
+    let wall = std.sys.Clock.now() - t0
+    require(server.try_wait()? is .None, "Daemon exited during benchmark")?
+    let pid = server.pid()
+    let cpu = cpu_ms(capture(["ps", "-o", "time=", "-p", "$pid"])?)?
+    let wall_ms = seconds(wall / n * 1000)
+    let per = cpu * 10 / n
+    let whole = per / 10
+    let tenth = per % 10
+    "$wall_ms $whole.$tenth"
+}
+
+priv fn perf_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    require(args.len() > 1, "perf BINARY [BINARY ...]")?
+    let n = number(std.sys.Env.var("N") ?? "300")?
+    require(n > 0, "N must be positive")?
+    for i in 1..args.len() {
+        let binary = args[i]
+        let rounds: Vec<str> = []
+        for j in 0..3 { rounds.push(benchmark(binary, n)?) }
+        let summary = std.text.join(rounds, "  ")
+        say("$binary  $summary")?
+    }
+    say("Per round, ms per health request and daemon CPU ms per request ($n requests)")?
+}
+
+test "CPU times from ps" {
+    assert cpu_ms("  1:02.75\n")? == 62750
+    assert cpu_ms("01:00:01.01")? == 3601010
+}

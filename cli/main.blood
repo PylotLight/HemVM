@@ -301,6 +301,7 @@ fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys
 fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: bash scripts/vm.sh [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME")
     std.sys.Stdio.eprintln("       bash scripts/vm.sh list | profiles | clone [--disk] SRC DST")
+    std.sys.Stdio.eprintln("       bash scripts/vm.sh boot|efi|native|slots|perf|agent-info [options]")
     std.sys.Stdio.eprintln("       the default guest is ferritin (LIMA_HOME ~/.ferritin-lima-v2); a named guest lives at ~/.ferritin-lima-<name>")
 }
 
@@ -345,6 +346,10 @@ fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Proces
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        let host_verbs: Vec<str> = ["boot", "efi", "native", "slots", "perf", "agent-info"]
+        if !args.is_empty() && host_verbs.contains(args[0]) {
+            return host_main(args)
+        }
         // One optional instance flag anywhere in argv; everything else is
         // positional. --disk only scopes `clone`. std.os.args() carries the
         // arguments only — no argv[0].
