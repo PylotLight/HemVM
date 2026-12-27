@@ -285,7 +285,12 @@ cmd_backup() {
   ldocker images --format '{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' |
     sort >"$BACKUP/images/list.txt"
   wc -l <"$BACKUP/images/list.txt" | tr -d ' ' | xargs echo "B   refs:"
-  ldocker save $(ldocker images --format '{{.ID}}' | sort -u) >"$BACKUP/images/all.tar"
+  # Save by repo:tag so the tags survive the load; a dangling image has
+  # no tag to carry and goes by ID.
+  local refs dangling
+  refs=$(awk -F'\t' '$2 != "<none>" {print $1}' "$BACKUP/images/list.txt" | sort -u)
+  dangling=$(awk -F'\t' '$2 == "<none>" {print $2}' "$BACKUP/images/list.txt" | sort -u)
+  ldocker save $refs $dangling >"$BACKUP/images/all.tar"
 
   echo "B volumes"
   ldocker volume ls -q | sort >"$BACKUP/volumes/list.txt"
@@ -422,7 +427,9 @@ cmd_verify() {
   (( bad == 0 )) || fail "$bad volumes differ"
 
   echo "E images"
-  ndocker images --format '{{.ID}}' | sort -u >"$NATIVE/.verify-image-ids"
+  # -a: the dangling refs restore untagged, exactly as they are on the
+  # legacy guest.
+  ndocker images -a --format '{{.ID}}' | sort -u >"$NATIVE/.verify-image-ids"
   local missing=0 repo id
   while IFS=$'\t' read -r repo id _; do
     id=${id#sha256:}
