@@ -347,9 +347,11 @@ json.dump(doc, sys.stdout)
   nkubectl -n default rollout status deployment/nginx --timeout=180s
 
   echo "C NAS state"
-  COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$BACKUP/nas" . |
-    ndocker run --rm -i -v /var/lib/ferritin:/state busybox:1.37.0-musl \
-      sh -ec 'tar xf - -C /state && chown -R 65534:65534 /state'
+  # The backup stores one archive of state.json + disks + exports; feed it
+  # straight into the guest's state directory through a root container.
+  ndocker run --rm -i -v /var/lib/ferritin:/state busybox:1.37.0-musl \
+    sh -ec 'rm -f /state/nas.tar && tar xf - -C /state && chown -R 65534:65534 /state' \
+    <"$BACKUP/nas/nas.tar"
 
   echo "C restart — nasd loads the state on the next boot (the gate-3 pattern)"
   cmd_restart
