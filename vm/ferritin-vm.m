@@ -42,8 +42,14 @@ int main(int argc, char **argv) {
             fail(@"usage: ferritin-vm Image rootfs.ext2 state.ext4 run|test");
         if (![VZVirtualMachine isSupported]) fail(@"Virtualization.framework unavailable");
         NSURL *kernel = fileURL(argv[1]), *root = fileURL(argv[2]), *state = fileURL(argv[3]);
-        int fd = open(argv[3], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB)) fail(@"state disk unavailable or busy");
+        // VZ needs exclusive access to the image. Keep a separate lease for
+        // the lifetime of this process, even if the supervisor goes away.
+        NSURL *lease = [state URLByAppendingPathExtension:@"lock"];
+        int fd = open(lease.fileSystemRepresentation,
+                      O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        struct stat info;
+        if (fd < 0 || fstat(fd, &info) || !S_ISREG(info.st_mode) ||
+            flock(fd, LOCK_EX | LOCK_NB)) fail(@"state disk unavailable or busy");
         VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
         config.CPUCount = 2;
         config.memorySize = 4ULL << 30;

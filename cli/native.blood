@@ -279,8 +279,38 @@ priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str)
         unlink_quiet("$work/docker.sock")
     }
     if mode == "test" { unlink_quiet("$work/portal.sock") }
-    poweroff(mut vm)?
-    match result { .Some(err) => fail err, .None => {} }
+    match result {
+        .None => poweroff(mut vm)?,
+        .Some(err) => {
+            // The launcher may have already failed. Keep its startup error.
+            try { poweroff(mut vm)? } catch {
+                std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("Shutdown: $kind $path"),
+            }
+            fail err
+        },
+    }
+}
+
+// Do not replace an orphaned VM's kernel or root. Release the sidecar
+// before the launcher acquires it. The supervisor keeps the instance lock.
+priv fn prepare_instance(images: str, work: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let guard = std.sys.Fs.open("$work/state.ext4.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move guard)
+    std.sys.Fs.lock(guard, .ExclusiveNonBlocking)?
+    prepare_vm(images, work, "32G")?
+}
+
+test "a surviving launcher blocks preparation before the release is opened" {
+    provide { std.sys.Host } {
+        let work = scratch()?
+        defer clean(work)
+        let launcher = std.sys.Fs.open("$work/state.ext4.lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move launcher)
+        std.sys.Fs.lock(launcher, .ExclusiveNonBlocking)?
+        let busy = try { let _ = prepare_instance("$work/absent", work)?; false }
+            catch { std.sys.IoError { kind, .. } => kind == .WouldBlock }
+        assert busy
+    }
 }
 
 priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
@@ -288,13 +318,7 @@ priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.
     let lease = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lease)
     std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
-    if std.sys.Fs.exists("$work/state.ext4")? {
-        // A previous VZ process may still own the disk after a supervisor crash.
-        let disk = std.sys.Fs.open("$work/state.ext4", .ReadWriteNoFollow)?
-        defer std.sys.Fs.close_quiet(move disk)
-        std.sys.Fs.lock(disk, .ExclusiveNonBlocking)?
-    }
-    let runtime = prepare_vm(images, work, "32G")?
+    let runtime = prepare_instance(images, work)?
     require(phase == "run" || runtime, "Qualification requires a runtime image")?
     native_boot(work, "run", runtime, phase, token)?
 }
