@@ -280,14 +280,15 @@ fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys
         std.sys.Stdio.eprintln("Ferritin instance $dst already exists")
         return false
     }
+    // Validate before writing: a refused clone leaves no partial home.
+    let src_disk = std.path.join(src_dir, "disk")
+    if with_disk && !std.sys.Fs.exists(src_disk)? {
+        std.sys.Stdio.eprintln("Instance $src has no virtual disk to clone")
+        return false
+    }
     std.sys.Fs.make_dir_all(dst_dir)?
     std.sys.Fs.write(dst_config, std.bytes.of_str(std.sys.Fs.read_text(src_config)?))?
     if with_disk {
-        let src_disk = std.path.join(src_dir, "disk")
-        if !std.sys.Fs.exists(src_disk)? {
-            std.sys.Stdio.eprintln("Instance $src has no virtual disk to clone")
-            return false
-        }
         std.sys.Fs.copy_file(src_disk, std.path.join(dst_dir, "disk"))?
     }
     std.sys.Stdio.write_out("Cloned Ferritin instance $src to $dst\n")?
