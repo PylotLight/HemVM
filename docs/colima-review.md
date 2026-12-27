@@ -241,7 +241,7 @@ version (root `VERSION` stays 0.2.1 as the release boundary):
 
 **The live restart trace — and one pre-existing scar it exposed.**
 The first live `hemvm restart -v` against the reference instance
-proves the stop leg on the wire (`queue31-restart-live.log`): the
+proves the stop leg on the wire ([assets/queue31-restart-live.log](assets/queue31-restart-live.log)): the
 verbose echo emits every scoped child's argv (`limactl list …`,
 `scripts/k3s.sh disconnect`, `limactl stop hemlin`), the stop leg
 completes (VZ state → stopped), and one lifecycle diagnostic covers
@@ -258,7 +258,7 @@ reference guest recovers with a direct `limactl start` (Boot path:
 the guest exists, the daemon is deployed in-guest): portal
 `/api/health` green, k3s node `hemlin` Ready via
 `scripts/k3s.sh connect`, every pod Running
-(`queue31-restart-recovery.log`). Follow-up: wire the clone's start
+([assets/queue31-restart-recovery.log](assets/queue31-restart-recovery.log)). Follow-up: wire the clone's start
 path at the os-side inputs (or restore them at extraction time) —
 recorded here, not hidden.
 
