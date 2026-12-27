@@ -342,10 +342,14 @@ if want slots; then
 fi
 
 if want guestagent; then
-  if have bun && have qemu-system-aarch64 && [[ -n $(debugfs_path) && -f $agent_archive ]] && images_ok bin/os; then
+  # tests/guestagent.ts is the os repo's copy (the guest agent is an
+  # os-side package); a vm clone without it degrades like any other
+  # missing dependency instead of failing on a missing module.
+  if have bun && have qemu-system-aarch64 && [[ -n $(debugfs_path) && -f $agent_archive ]] &&
+     [[ -f tests/guestagent.ts ]] && images_ok bin/os; then
     run guestagent bun run tests/guestagent.ts "$agent_archive"
   else
-    skip guestagent "need bun + qemu + debugfs + bin/os images + Lima guest agent archive"
+    skip guestagent "need bun + qemu + debugfs + bin/os images + Lima guest agent archive + tests/guestagent.ts"
   fi
 fi
 
