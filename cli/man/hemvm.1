@@ -22,7 +22,7 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .RB [ \-\-firmware\ PATH ]
 .RB [ \-\-port\ N ]
 .RB [ \-\-memory\ MB ]
-.RB [ \-\-display\ cocoa|none ]
+.RB [ \-\-display\ cocoa|windowed|none ]
 .RB [ \-\-headless ]
 .RB [ \-\-check ]
 .br
@@ -70,7 +70,9 @@ vfat ESP). With no \-\-iso, the newest
 hemlin-os-*-x86_64-live.iso in bin/ is discovered. Firmware is
 \-\-firmware, else HEMVM_X86_FIRMWARE, else the Homebrew edk2-x86_64
 locations. \-\-check verifies and prints the QEMU argv without
-booting. \-\-headless is \-\-display none (serial stdio).
+booting. Cocoa starts full screen with Zoom To Fit enabled. Use
+\-\-display windowed for a resizable HemVM console.
+\-\-headless is \-\-display none (serial stdio).
 .B load native
 is hemvm native run (the ARM64 Virtualization image surface,
 MANIFEST-verified before first boot).

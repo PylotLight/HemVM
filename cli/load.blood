@@ -5,7 +5,7 @@ namespace hemvm.cli
 //
 //   hemvm load iso [--iso PATH] [--media ide-cd|usb-storage]
 //                  [--manifest PATH] [--firmware PATH]
-//                  [--port N] [--memory MB] [--display cocoa|none]
+//                  [--port N] [--memory MB] [--display cocoa|windowed|none]
 //                  [--headless] [--check]
 //   hemvm load native [--images DIR] [--instance DIR]
 //   hemvm load <path-to-live.iso>          (shorthand for `load iso --iso`)
@@ -23,7 +23,7 @@ namespace hemvm.cli
 // `hemvm load native ...` is `hemvm native run ...` (MANIFEST-verified
 // in prepare_vm before first boot).
 
-const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage] [--manifest PATH] [--firmware PATH] [--port 22220] [--memory 1024] [--display cocoa|none] [--headless] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)"
+const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage] [--manifest PATH] [--firmware PATH] [--port 22220] [--memory 1024] [--display cocoa|windowed|none] [--headless] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)"
 
 priv fn load_media_ok(media: str) -> bool {
     media == "ide-cd" || media == "usb-storage"
@@ -112,12 +112,21 @@ priv fn verify_manifest_text(text: str, base: str, digest: str) -> bool {
 // usb-storage: MBR/ESP partition, squashfs staged from the vfat ESP.
 priv fn load_argv(iso: str, firmware: str, media: str, port: str,
                   memory: str, display: str) -> Vec<str> {
+    // Stock Cocoa divides the guest pixels by the Retina scale. Fit
+    // the screen initially and keep the window resizable on exit.
+    let backend = "none"
+    if display == "cocoa" { backend = "cocoa,zoom-to-fit=on,full-screen=on" }
+    if display == "windowed" { backend = "cocoa,zoom-to-fit=on" }
     let argv: Vec<str> = ["qemu-system-x86_64", "-machine", "q35,accel=tcg",
         "-cpu", "max", "-m", memory.clone(), "-nodefaults", "-no-reboot",
-        "-monitor", "none", "-serial", "stdio", "-display", display.clone(),
+        "-monitor", "none", "-serial", "stdio", "-display", backend.clone(),
         "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
         "-device", "VGA", "-device", "qemu-xhci", "-device", "usb-kbd",
         "-nic", "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22"]
+    if display != "none" {
+        argv.push("-name")
+        argv.push("HemVM")
+    }
     if media == "ide-cd" {
         argv.push("-drive")
         argv.push("if=none,id=cd,file=$iso,format=raw,media=cdrom,readonly=on")
@@ -234,7 +243,7 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
         i += 1
     }
     require(load_media_ok(media), "load iso --media must be ide-cd or usb-storage")?
-    require(display == "cocoa" || display == "none", "load iso --display must be cocoa or none")?
+    require(display == "cocoa" || display == "windowed" || display == "none", "load iso --display must be cocoa, windowed or none")?
     require(valid_port_text(port), "load iso --port must be 1-65535")?
     require(valid_memory_text(memory), "load iso --memory must be a MiB number (64-1048576)")?
     if iso.is_empty() { iso = discover_iso("bin")? }
@@ -298,6 +307,12 @@ priv fn load_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Cl
 test "load iso argv covers both boot paths verbatim" {
     let ide = load_argv("bin/hemlin-os-0.2.0-x86_64-live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "cocoa")
     assert ide.contains("qemu-system-x86_64")
+    assert ide.contains("-name")
+    assert ide.contains("HemVM")
+    assert ide.contains("cocoa,zoom-to-fit=on,full-screen=on")
+    let window = load_argv("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "windowed")
+    assert window.contains("cocoa,zoom-to-fit=on")
+    assert window.contains("HemVM")
     assert ide.contains("ide-cd,drive=cd,bootindex=1")
     assert ide.contains("if=none,id=cd,file=bin/hemlin-os-0.2.0-x86_64-live.iso,format=raw,media=cdrom,readonly=on")
     assert ide.contains("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:22220-:22")
@@ -305,6 +320,8 @@ test "load iso argv covers both boot paths verbatim" {
     let usb = load_argv("bin/hemlin-os-0.2.0-x86_64-live.iso", "/fw/edk2.fd", "usb-storage", "22221", "2048", "none")
     assert usb.contains("usb-storage,drive=stick,bootindex=1")
     assert usb.contains("if=none,id=stick,file=bin/hemlin-os-0.2.0-x86_64-live.iso,format=raw,readonly=on")
+    assert !usb.contains("-name")
+    assert !usb.contains("cocoa,zoom-to-fit=on,full-screen=on")
     assert usb.contains("-m")
     assert usb.contains("2048")
     assert !usb.contains("ide-cd,drive=cd,bootindex=1")

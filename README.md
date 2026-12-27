@@ -19,6 +19,10 @@ hemvm load iso --media usb-storage                       # …or the stick/ESP p
 hemvm load native --images bin/runtime --instance ~/.hemlin-vm/native
 ```
 
+The ISO console opens full screen with **Zoom To Fit** enabled.
+Use `hemvm load iso --display windowed` for a resizable window or
+`--headless` for serial only. The stock Mac window title is **QEMU HemVM**.
+
 From a source checkout, build and run `bin/hemvm` (below), or use
 `bash scripts/vm.sh` for the guest lifecycle and SSH.
 
