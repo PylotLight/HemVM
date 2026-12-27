@@ -1,0 +1,11 @@
+/// The Blood packages the bare commands see. The boot-qualification
+/// package (boot/) and the lifecycle CLI (cli/) share this workspace:
+/// the CLI's path dependency on hemlin.boot resolves through it
+/// (docs/repo-split.md — the split keeps one source for the image
+/// contract). Pin the whole checkout to Blood 0.0.25
+/// (docs/blood-0.0.25-upgrade.md); dispatch needs
+/// `blood toolchain install 0.0.25` once per machine.
+Workspace {
+    members: ["boot", "cli"]
+    toolchain: "0.0.25"
+}

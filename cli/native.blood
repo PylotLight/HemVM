@@ -173,10 +173,6 @@ priv fn kube_config(yaml: str) -> str fails { std.sys.IoError } {
     yaml.replace("https://127.0.0.1:6443", "https://127.0.0.1:26443")
 }
 
-priv fn close_watch(move watch: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
-    try { std.sys.Signals.close(move watch)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Closing signal watcher failed ($kind)") }
-}
-
 priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
            watch: std.sys.SignalWatcher) needs { std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     while true {

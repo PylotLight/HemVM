@@ -65,9 +65,6 @@ priv fn action(exists: bool, matches: bool, status: str) -> Action {
     .Refuse
 }
 
-priv fn digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
-priv fn letter(c: u8) -> bool { c >= 97u8 && c <= 122u8 }
-
 // A guest name: 1-32 lowercase alphanumerics and dashes, leading
 // alphanumeric. scripts/lib-instance.sh enforces the same shape.
 fn valid_name(name: str) -> bool {

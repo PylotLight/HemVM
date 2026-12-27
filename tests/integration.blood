@@ -225,56 +225,6 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     for op in ["stop", "delete ferritin", "cluster-connect"] { check(home, op, "Stopped", [drift.clone()], "", 1)? }
 }
 
-@derive(std.Json)
-struct State {
-    active: Option<str>, pending: Option<str>, tries: u64,
-    slots: Map<str, Map<str, str>>,
-}
-
-priv fn slot(dir: str, op: str, error: str) -> State needs { std.sys.Process } fails { std.sys.IoError } {
-    let images = if op == "candidate" { "$dir/candidate" } else { "bin/os-daemon" }
-    let action = if op == "candidate" { "stage" } else { op.clone() }
-    let args: Vec<str> = ["bin/hemlin", "slots", dir.clone(), action, "--images", images]
-    let out = execute(args, [], if error.is_empty() { 0 } else { 1 })?
-    if !error.is_empty() {
-        expect(out.stderr.contains(error), out.stderr)?
-        return slot(dir, "status", "")?
-    }
-    let lines = out.stdout.trim().split("\n")
-    try { std.json.decode<State>(lines[lines.len()-1])? } catch {
-        std.json.Bad { .. } => fail std.sys.io(.Invalid, "Bad slots response for $op"),
-    }
-}
-
-priv fn slots(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    expect(slot(dir, "stage", "")?.pending == .Some("A"), "first trial")?
-    expect(slot(dir, "boot", "")?.active == .Some("A"), "confirm A")?
-    expect(slot(dir, "stage", "")?.active == .Some("A"), "second trial")?
-    expect(slot(dir, "boot", "")?.active == .Some("B"), "confirm B")?
-    expect(slot(dir, "rollback", "")?.pending == .Some("A"), "rollback trial")?
-    expect(slot(dir, "boot", "")?.active == .Some("A"), "confirm rollback")?
-    let candidate = "$dir/candidate"
-    std.sys.Fs.create_dir(candidate)?
-    for file in ["Image", "rootfs.ext2"] { std.sys.Fs.copy_file("bin/os-daemon/$file", "$candidate/$file")? }
-    let debugfs = std.sys.which("debugfs", .BinaryOnly) ?? "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
-    execute([debugfs.clone(), "-w", "-R", "rm /usr/bin/hemlin-nasd", "$candidate/rootfs.ext2"], [], 0)?
-    execute([debugfs, "-w", "-R", "rm /usr/bin/ferritin-nasd", "$candidate/rootfs.ext2"], [], 0)?
-    let staged = slot(dir, "candidate", "")?
-    expect(staged.slots.get_cloned("A") != staged.slots.get_cloned("B"), "candidate unchanged")?
-    for remaining in [1u64, 0u64] {
-        let state = slot(dir, "boot", "Missing or out of order: FERRITIN_ABI_OK")?
-        expect(state.active == .Some("A") && state.pending == .Some("B") && state.tries == remaining, "readiness attempts")?
-    }
-    expect(slot(dir, "boot", "")?.active == .Some("A"), "readiness fallback")?
-    slot(dir, "stage", "")?
-    std.sys.Fs.write("$dir/B/Image", b"damaged")?
-    for remaining in [1u64, 0u64] {
-        expect(slot(dir, "boot", "integrity check failed")?.tries == remaining, "integrity attempts")?
-    }
-    let state = slot(dir, "boot", "")?
-    expect(state.active == .Some("A") && state.pending is .None && !state.slots.contains("B"), "corruption fallback")?
-}
-
 priv fn suite(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let path = try { (std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()).to_str()? } catch {
         std.Malformed { .. } => fail std.sys.io(.Invalid, "Invalid executable name"),
@@ -282,13 +232,12 @@ priv fn suite(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     let name = path.split("/")
     let tool = name[name.len()-1]
     if tool == "limactl" || tool == "bash" || tool == "curl" { return mock(tool, args)? }
-    expect(args.len() == 1, "expected cli or slots")?
+    expect(args.len() == 1, "expected cli")?
     let op = args[0]
     let tmp = execute(["mktemp", "-d", "/tmp/ferritin-tests.XXXXXXXX"], [], 0)?.stdout.trim().clone()
     let result: Option<std.sys.IoError> = try {
         if op == "cli" { lifecycle(tmp)? }
-        else if op == "slots" { slots(tmp)? }
-        else { fail std.sys.io(.Invalid, "expected cli or slots") }
+        else { fail std.sys.io(.Invalid, "expected cli") }
         .None
     } catch { err => .Some(err) }
     std.sys.Fs.remove_tree(tmp)?

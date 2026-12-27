@@ -1,13 +1,15 @@
 Package {
     name: "hemlin.cli"
     entry: "hemlin.cli.main"
-    // Pin the whole checkout to Blood 0.0.25 (docs/blood-0.0.25-upgrade.md).
-    // Dispatch needs `blood toolchain install 0.0.25` once per machine.
-    toolchain: "0.0.25"
+    // The boot-qualification package is the OS repo's (docs/repo-split.md):
+    // one source for the image contract, consumed here as a path dependency.
+    // The toolchain pin lives in workspace.blood (root-only for members).
     caps: [.Env, .Fs, .Process, .Stdio, .Clock]
+    deps: [Dep { name: "hemlin.boot", source: .Path { path: "../boot" },
+                  caps: [.Env, .Fs, .Process, .Stdio, .Clock] }]
     batches: [
         Batch { name: "hemlin.cli", marks: [.Leaf], include: [
-            "main.blood", "inventory.blood", "boot.blood", "slots.blood", "native.blood", "probe.blood", "host.blood"
+            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/probe.blood", "cli/host.blood"
         ] }
     ]
 }

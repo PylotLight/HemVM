@@ -1,69 +1,45 @@
 namespace hemlin.cli
 
-// Keep commands as argv all the way to exec, including paths with spaces.
-priv fn command_at(dir: str, argv: Vec<str>) -> std.sys.Command {
-    let cmd = std.sys.command(argv[0])
-    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
-    if dir != "" { std.sys.in_dir(mut cmd, dir) }
-    std.sys.timeout(mut cmd, 180000000000u64)
-    cmd
-}
+// The image contract and the shared process/fs helpers live in
+// hemlin.boot — the boot-qualification package the OS repo owns
+// (docs/repo-split.md). The lifecycle CLI consumes them as a path
+// dependency; the aliases below keep the short names the call sites in
+// native.blood, probe.blood, inventory.blood and main.blood use. One
+// source for the contract: edit it in boot/, never here.
 
-priv fn invalid(message: str) -> std.sys.IoError {
-    std.sys.io(.Invalid, message)
-}
+const BOOT_OK: str = hemlin.boot.BOOT_OK
 
-priv fn require(value: bool, message: str) fails { std.sys.IoError } {
-    if !value { fail invalid(message) }
-}
+priv fn command_at(dir: str, argv: Vec<str>) -> std.sys.Command { hemlin.boot.command_at(dir, argv) }
+priv fn checked(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { std.sys.IoError } { hemlin.boot.checked(cmd)? }
+priv fn capture(argv: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } { hemlin.boot.capture(argv)? }
+priv fn say(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.say(message)? }
+priv fn load(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { hemlin.boot.load(path)? }
+priv fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { hemlin.boot.save(path, text)? }
+priv fn scratch() -> str needs { std.sys.Process } fails { std.sys.IoError } { hemlin.boot.scratch()? }
+priv fn clean(dir: str) needs { std.sys.Fs, std.sys.Stdio } { hemlin.boot.clean(dir) }
+priv fn e2tool(tool: str) -> str needs { std.sys.Env, std.sys.Fs } { hemlin.boot.e2tool(tool) }
+priv fn file_hash(path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } { hemlin.boot.file_hash(path)? }
+priv fn image_product(work: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { hemlin.boot.image_product(work)? }
+priv fn debug(work: str, instruction: str, write: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { hemlin.boot.debug(work, instruction, write)? }
+priv fn inject(work: str, source: str, path: str, mode: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { hemlin.boot.inject(work, source, path, mode)? }
+priv fn arm_daemon(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { hemlin.boot.arm_daemon(path)? }
+priv fn require(value: bool, message: str) fails { std.sys.IoError } { hemlin.boot.require(value, message)? }
+priv fn invalid(message: str) -> std.sys.IoError { hemlin.boot.invalid(message) }
+priv fn digit(c: u8) -> bool { hemlin.boot.digit(c) }
+priv fn letter(c: u8) -> bool { hemlin.boot.letter(c) }
+priv fn spawn(dir: str, argv: Vec<str>, serial: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } { hemlin.boot.spawn(dir, argv, serial)? }
+priv fn ready(log: str, marker: str, blood: bool, runtime: bool) -> bool fails { std.sys.IoError } { hemlin.boot.ready(log, marker, blood, runtime)? }
+priv fn seconds(ns: u64) -> str { hemlin.boot.seconds(ns) }
+priv fn enroll(work: str, log: str) needs { std.sys.Fs } fails { std.sys.IoError } { hemlin.boot.enroll(work, log)? }
+priv fn ssh_args(work: str) -> Vec<str> { hemlin.boot.ssh_args(work) }
+priv fn new_client(work: str) needs { std.sys.Process } fails { std.sys.IoError } { hemlin.boot.new_client(work)? }
+priv fn watch_console(watch: std.sys.SignalWatcher, mut child: std.sys.IoChild, marker: str, blood: bool, runtime: bool, timing: str) -> str needs { std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.watch_console(watch, mut child, marker, blood, runtime, timing)? }
+priv fn close_watch(move watch: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } { hemlin.boot.close_watch(move watch) }
+priv fn boot_cmd(args: Vec<str>) needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.boot_cmd(args)? }
+priv fn slots_cmd(args: Vec<str>) needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.slots_cmd(args)? }
 
-priv fn checked(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let result = std.sys.Process.run_status(cmd)?
-    if !ok(result) {
-        let program = cmd.program
-        let error = result.stderr.trim()
-        fail invalid("$program failed $error")
-    }
-    result.stdout
-}
-
-priv fn capture(argv: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    checked(command_at("", argv))?
-}
-
-priv fn say(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(std.bytes.of_str("$message\n"))?
-}
-
-priv fn load(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    try { std.sys.Fs.read_text(path)? } catch {
-        std.Malformed { .. } => fail invalid("Invalid UTF-8 in $path"),
-        _ => ?,
-    }
-}
-
-priv fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write(path, std.bytes.of_str(text))?
-}
-
-priv fn scratch() -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    capture(["mktemp", "-d", "/tmp/ferritin.XXXXXXXX"])?.trim().clone()
-}
-
-priv fn clean(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
-    try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Could not clean $dir ($kind)") }
-}
-
-priv fn e2tool(tool: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    std.sys.which(tool, .BinaryOnly) ?? "/opt/homebrew/opt/e2fsprogs/sbin/$tool"
-}
-
-priv fn file_hash(path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let stat = std.sys.Fs.stat(path)?
-    require(stat.kind == .File && stat.len > 0, "Expected nonempty file $path")?
-    capture(["shasum", "-a", "256", "--", path.clone()])?.split_whitespace()[0].clone()
-}
-
+// The host verbs dispatch to the boot package (boot|efi|slots) and the
+// native launcher surface (native|perf|agent-info).
 priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
     if args[0] == "perf" { perf_cmd(args)?; return }
     if args[0] == "agent-info" { agent_info()?; return }
