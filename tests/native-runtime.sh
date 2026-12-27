@@ -21,16 +21,25 @@ cluster() { kubectl --kubeconfig "$config" "$@"; }
 [[ $(cluster config view --minify -o 'jsonpath={.clusters[0].cluster.server}') == https://127.0.0.1:26443 ]]
 # A warm boot converges through transient k3s restarts: every boot
 # brings a new VZ NAT address, the node record goes stale, and k3s
-# exits once per stale-address update before settling. Wait for the
-# API to accept requests before asserting anything.
-for attempt in $(seq 1 30); do
-    if cluster get --raw=/healthz >/dev/null 2>&1; then break; fi
-    if [[ $attempt == 30 ]]; then
-        echo "Kubernetes API never became reachable"
-        exit 1
+# exits once per stale-address update before settling. The dying
+# instances answer /healthz for seconds too — require three
+# consecutive answers before asserting anything.
+stable=0
+attempt=0
+while [[ $attempt -lt 45 ]]; do
+    attempt=$((attempt + 1))
+    if cluster get --raw=/healthz >/dev/null 2>&1; then
+        stable=$((stable + 1))
+        if [[ $stable -ge 3 ]]; then break; fi
+    else
+        stable=0
     fi
     sleep 2
 done
+if [[ $stable -lt 3 ]]; then
+    echo "Kubernetes API never became stable"
+    exit 1
+fi
 [[ $(engine info --format '{{.Name}}') == ferritin ]]
 [[ $(engine run --rm --network none busybox:1.37.0-musl uname -m) == aarch64 ]]
 cluster wait --for=condition=Ready node/ferritin --timeout=60s
@@ -59,7 +68,10 @@ fi
 cluster -n "$ns" rollout status deployment/nginx --timeout=180s
 cluster -n "$ns" wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' service/nginx --timeout=90s
 [[ -z $(cluster -n "$ns" get service nginx -o 'jsonpath={.spec.ports[0].nodePort}') ]]
-page=$(curl -q --noproxy '*' --retry 8 --retry-delay 1 --retry-all-errors \
+# After a warm boot the svclb pod restarts behind the converged
+# node record: give the LoadBalancer route a minute to answer
+# before failing the gate.
+page=$(curl -q --noproxy '*' --retry 29 --retry-delay 2 --retry-all-errors \
     -fsS --max-time 5 http://127.0.0.1:28081/)
 grep -F 'Welcome to nginx!' <<<"$page"
 if [[ $phase == verify ]]; then
