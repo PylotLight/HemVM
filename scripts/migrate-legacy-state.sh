@@ -185,6 +185,26 @@ else
   inject web/index.html /usr/share/hemlin/web/index.html 0100644
   "$DEBUGFS" -w -R 'rm /usr/libexec/ferritin-workloads' \
     "$runtime_images/rootfs.ext2" >/dev/null 2>&1 || true
+  # The pre-purge image left empty ferritin web dirs behind; rmdir them,
+  # then assert nothing ferritin-named survives anywhere under the
+  # system trees (rmdir tolerating an already-clean image, the find
+  # assertion catching anything else).
+  "$DEBUGFS" -w -R 'rmdir /usr/share/ferritin/web' \
+    "$runtime_images/rootfs.ext2" >/dev/null 2>&1 || true
+  "$DEBUGFS" -w -R 'rmdir /usr/share/ferritin' \
+    "$runtime_images/rootfs.ext2" >/dev/null 2>&1 || true
+  sweep=$(mktemp -d "$root/.hemlin-ferritin-sweep.XXXXXXXX")
+  for tree in /etc /usr /var/lib /opt /lib; do
+    "$DEBUGFS" -R "rdump $tree $sweep$tree" "$runtime_images/rootfs.ext2" >/dev/null 2>&1 || true
+  done
+  if find "$sweep" -mindepth 1 -name '*ferritin*' | grep -q .; then
+    report "ferritin-named paths survive the purge:"
+    find "$sweep" -mindepth 1 -name '*ferritin*'
+    rm -rf -- "$sweep"
+    exit 1
+  fi
+  rm -rf -- "$sweep"
+  report "native rootfs swept: no ferritin-named paths under /etc /usr /var/lib /opt /lib"
   image_hash=$(shasum -a 256 -- "$runtime_images/Image" | awk '{print $1}')
   rootfs_hash=$(shasum -a 256 -- "$runtime_images/rootfs.ext2" | awk '{print $1}')
   perl -pi -e \
