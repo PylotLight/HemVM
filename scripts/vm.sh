@@ -3,7 +3,35 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ ${HOME:-} == /* && $HOME != / ]] || exit 2
 source scripts/lib-instance.sh
-instance=$(ferritin_instance)
+# One optional instance flag anywhere in argv. The flag stays in the
+# positional stream — cli/main.blood owns its semantics (a `delete NAME`
+# flag must agree) — while vm.sh mirrors it to resolve the dedicated home
+# and dispatches its own lock/shell logic on the positional words only.
+instance_arg=""
+rest=()
+pos=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -p|--profile|--instance)
+      [[ $# -ge 2 ]] || { echo "usage: bash scripts/vm.sh [-p NAME] <verb>" >&2; exit 2; }
+      instance_arg=$2
+      rest+=("$1" "$2")
+      shift 2
+      ;;
+    -p=*|--profile=*|--instance=*)
+      instance_arg=${1#*=}
+      rest+=("$1")
+      shift
+      ;;
+    *)
+      rest+=("$1")
+      pos+=("$1")
+      shift
+      ;;
+  esac
+done
+if [[ ${#rest[@]} -gt 0 ]]; then set -- "${rest[@]}"; else set --; fi
+instance=${instance_arg:-$(ferritin_instance)}
 ferritin_valid_name "$instance" || { echo "Invalid Ferritin instance name: $instance" >&2; exit 2; }
 export LIMA_HOME="$(ferritin_home "$instance")"
 export FERRITIN_INSTANCE="$instance"
@@ -16,13 +44,13 @@ for path in "$LIMA_HOME" "$vm" "$vm/lima.yaml" "$vm/sock" "$vm/ssh.config"; do
   fi
 done
 # Interactive SSH needs terminal ownership instead of captured process output.
-if [[ $# == 1 && ( $1 == shell || $1 == ssh ) ]]; then
+if [[ ${#pos[@]} -eq 1 && ( ${pos[0]} == shell || ${pos[0]} == ssh ) ]]; then
   cmp vm/lima.yaml "$vm/lima.yaml"
   [[ $(limactl list --format '{{.Status}}' "$instance") == Running ]] ||
     { echo 'Start the Ferritin guest first' >&2; exit 1; }
   exec limactl shell --workdir=/ "$instance"
 fi
-case ${1:-} in
+case ${pos[0]:-} in
   start|stop|delete|cluster-connect|cluster-up|onboard)
     # macOS shlock reclaims dead owners. Keep the owner alive until the
     # Blood controller exits, including deployment after limactl start.

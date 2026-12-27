@@ -1,10 +1,43 @@
 namespace ferritin.cli
 
-// No user-controlled argv reaches limactl. Only one local instance is managed.
-fn run(program: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+// The instance model and the verb surface live here and only here: the
+// `ferra` rename (queue item 17) touches this file's usage line plus the
+// build/run sites, never the transports. scripts/lib-instance.sh mirrors
+// the home layout for the bash half (docs/instances.md).
+const DEFAULT_INSTANCE: str = "ferritin"
+const HOME_PREFIX: str = ".ferritin-lima-"
+// Reserved: it names the default instance's historical home, so no named
+// guest may claim it.
+const DEFAULT_HOME_SUFFIX: str = "v2"
+
+// One named guest per invocation. Every child process sees exactly this
+// guest's identity and dedicated Lima home.
+struct Scope { instance: str, home: str }
+
+// No user-controlled argv reaches limactl. The child env is the parent's
+// with the instance's own LIMA_HOME and name; first-occurrence-wins would
+// otherwise let an exported LIMA_HOME leak into the wrong guest.
+fn scoped_env(scope: Scope) -> Vec<str> needs { std.sys.Env } {
+    let instance = scope.instance.clone()
+    let home = scope.home.clone()
+    let words: Vec<str> = Vec.new()
+    for pair in std.sys.Env.vars() {
+        let key = pair.0
+        let value = pair.1
+        if key != "LIMA_HOME" && key != "FERRITIN_INSTANCE" {
+            words.push("$key=$value")
+        }
+    }
+    words.push("FERRITIN_INSTANCE=$instance")
+    words.push("LIMA_HOME=$home")
+    words
+}
+
+fn run(program: str, args: Vec<str>, scope: Scope) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for arg in args { std.sys.arg(mut cmd, arg) }
     cmd.stderr = .Inherit
+    cmd.env = .Some(scoped_env(scope))
     std.sys.timeout(mut cmd, 720000000000u64)
     std.sys.Process.run_status(cmd)?
 }
@@ -13,8 +46,8 @@ fn ok(out: std.sys.Output) -> bool {
     !out.timed_out && out.status == std.sys.Exit.Code { code: 0 }
 }
 
-fn step(program: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let out = run(program, args)?
+fn step(program: str, args: Vec<str>, scope: Scope) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let out = run(program, args, scope)?
     if !out.stdout.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(out.stdout))? }
     ok(out)
 }
@@ -30,32 +63,94 @@ priv fn action(exists: bool, matches: bool, status: str) -> Action {
     .Refuse
 }
 
-fn manage(op: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed } {
-    if op == "doctor" { return step("bash", ["cli/doctor.sh"])? }
-    if op == "check" || op == "start" {
-        if !step("bash", ["scripts/guest.sh", "check"])? { return false }
+priv fn digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+priv fn letter(c: u8) -> bool { c >= 97u8 && c <= 122u8 }
+
+// A guest name: 1-32 lowercase alphanumerics and dashes, leading
+// alphanumeric. scripts/lib-instance.sh enforces the same shape.
+fn valid_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 32u64 { return false }
+    if name == DEFAULT_HOME_SUFFIX { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if i == 0u64 {
+            if !digit(c) && !letter(c) { return false }
+        } else if !digit(c) && !letter(c) && c != 45u8 {
+            return false
+        }
     }
-    let config = std.path.join(home, "ferritin/lima.yaml")
+    true
+}
+
+// The default guest keeps its historical home; every named guest owns a
+// dedicated one. One place (with scripts/lib-instance.sh) owns this.
+fn home_for(root: str, name: str) -> str {
+    if name == DEFAULT_INSTANCE {
+        return std.path.join(root, std.text.concat(HOME_PREFIX, DEFAULT_HOME_SUFFIX))
+    }
+    std.path.join(root, std.text.concat(HOME_PREFIX, name))
+}
+
+// Maps a ~/.ferritin-lima-* leaf back to its guest name; None for junk.
+fn mapped_name(leaf: str) -> Option<str> {
+    if !leaf.starts_with(HOME_PREFIX) { return .None }
+    let suffix = leaf.strip_prefix(HOME_PREFIX) ?? ""
+    if suffix == DEFAULT_HOME_SUFFIX { return .Some(DEFAULT_INSTANCE) }
+    if !valid_name(suffix) { return .None }
+    .Some(suffix)
+}
+
+struct Instance { name: str, home: str, present: bool }
+
+// Every dedicated home under root that maps to a valid guest name. The
+// default guest is included whenever its historical home exists.
+fn discover(root: str) -> Vec<Instance> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Instance> = Vec.new()
+    if !std.sys.Fs.exists(root)? { return out }
+    for entry in std.sys.Fs.list(root)? {
+        if !(entry.kind is .Dir) { continue }
+        match mapped_name(entry.name) {
+            .Some(name) => {
+                let home = std.path.join(root, entry.name)
+                let present = std.sys.Fs.exists(std.path.join(home, name))?
+                out.push(Instance { name, home, present })
+            },
+            .None => {},
+        }
+    }
+    out.sort_by_key { instance => instance.name.clone() }
+    out
+}
+
+fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed } {
+    let instance = scope.instance.clone()
+    let home = scope.home.clone()
+    if op == "doctor" { return step("bash", ["cli/doctor.sh"], scope)? }
+    if op == "check" || op == "start" {
+        if !step("bash", ["scripts/guest.sh", "check"], scope)? { return false }
+    }
+    let dir = std.path.join(home, instance)
+    let config = std.path.join(dir, "lima.yaml")
     let exists = std.sys.Fs.exists(config)?
-    if !exists && std.sys.Fs.exists(std.path.join(home, "ferritin"))? {
+    if !exists && std.sys.Fs.exists(dir)? {
         std.sys.Stdio.eprintln("Incomplete Ferritin instance: missing lima.yaml. Inspect the instance directory.")
         return false
     }
     if !exists && (op == "status" || op == "stop" || op == "delete") {
-        std.sys.Stdio.eprintln("Ferritin instance absent")
+        std.sys.Stdio.eprintln("Ferritin instance $instance absent")
         return true
     }
     let same = !exists || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text("vm/lima.yaml")?
     if !same {
         std.sys.Stdio.eprintln("Instance configuration differs from vm/lima.yaml. Inspect drift before continuing.")
-        if op == "status" { return step("limactl", ["list", "ferritin"])? }
+        if op == "status" { return step("limactl", ["list", instance.clone()], scope)? }
         return false
     }
-    if op == "status" { return step("limactl", ["list", "ferritin"])? }
+    if op == "status" { return step("limactl", ["list", instance.clone()], scope)? }
     let status = ""
     if exists {
-        let result = run("limactl", ["list", "--format", "{{.Status}}", "ferritin"])?
+        let result = run("limactl", ["list", "--format", "{{.Status}}", instance.clone()], scope)?
         if !ok(result) { return false }
         status = result.stdout.trim()
     }
@@ -70,51 +165,250 @@ fn manage(op: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, std.s
             std.sys.Stdio.eprintln("Stop Ferritin before deleting its virtual disk")
             return false
         }
-        if !step("bash", ["scripts/k3s.sh", "disconnect"])? { return false }
-        if op == "delete" { return step("limactl", ["delete", "-y", "ferritin"])? }
+        if !step("bash", ["scripts/k3s.sh", "disconnect"], scope)? { return false }
+        if op == "delete" { return step("limactl", ["delete", "-y", instance.clone()], scope)? }
         if next == .Boot { return true }
-        return step("limactl", ["stop", "ferritin"])?
+        return step("limactl", ["stop", instance.clone()], scope)?
     }
     if op != "start" {
         if next != .Deploy {
             std.sys.Stdio.eprintln("Start the Ferritin guest first")
             return false
         }
-        if op == "benchmark" { return step("bash", ["scripts/docker.sh", "benchmark"])? }
-        if op == "cluster-up" { return step("bash", ["scripts/k3s.sh", "up"])? }
-        if op == "cluster-status" { return step("bash", ["scripts/k3s.sh", "status"])? }
-        if op == "cluster-connect" { return step("bash", ["scripts/k3s.sh", "connect"])? }
-        if op == "onboard" { return step("bash", ["scripts/guest.sh", "onboard"])? }
+        if op == "benchmark" { return step("bash", ["scripts/docker.sh", "benchmark"], scope)? }
+        if op == "cluster-up" { return step("bash", ["scripts/k3s.sh", "up"], scope)? }
+        if op == "cluster-status" { return step("bash", ["scripts/k3s.sh", "status"], scope)? }
+        if op == "cluster-connect" { return step("bash", ["scripts/k3s.sh", "connect"], scope)? }
+        if op == "onboard" { return step("bash", ["scripts/guest.sh", "onboard"], scope)? }
         if op != "smoke" { return false }
-        return step("bash", ["scripts/guest.sh", "smoke"])? && step("bash", ["scripts/docker.sh", "smoke"])?
+        return step("bash", ["scripts/guest.sh", "smoke"], scope)? && step("bash", ["scripts/docker.sh", "smoke"], scope)?
     }
-    if next == .Create && !step("limactl", ["start", "-y", "--timeout=10m", "--name=ferritin", "vm/lima.yaml"])? { return false }
-    if next == .Boot && !step("limactl", ["start", "-y", "--timeout=10m", "ferritin"])? { return false }
-    if !step("bash", ["scripts/guest.sh", "ready"])? { return false }
-    if !step("bash", ["scripts/docker.sh", "connect"])? { return false }
-    if !step("bash", ["scripts/build-in-guest.sh"])? { return false }
-    step("bash", ["scripts/guest.sh", "deploy"])? && step("bash", ["scripts/guest.sh", "smoke"])?
+    if next == .Create && !step("limactl", ["start", "-y", "--timeout=10m", "--name=$instance", "vm/lima.yaml"], scope)? { return false }
+    if next == .Boot && !step("limactl", ["start", "-y", "--timeout=10m", instance.clone()], scope)? { return false }
+    if !step("bash", ["scripts/guest.sh", "ready"], scope)? { return false }
+    if !step("bash", ["scripts/docker.sh", "connect"], scope)? { return false }
+    if !step("bash", ["scripts/build-in-guest.sh"], scope)? { return false }
+    step("bash", ["scripts/guest.sh", "deploy"], scope)? && step("bash", ["scripts/guest.sh", "smoke"], scope)?
+}
+
+priv fn column(s: str, width: u64) -> str {
+    let gap = if s.len() >= width { 2u64 } else { width - s.len() + 2u64 }
+    std.text.concat(s, std.text.repeat(" ", gap))
+}
+
+// name / live status / dedicated home. A present guest whose status query
+// fails or answers nothing reads Unknown; an absent one reads Absent.
+fn instance_rows(root: str) -> Vec<(str, str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let instances = discover(root)?
+    let rows: Vec<(str, str, str)> = Vec.new()
+    for instance in instances {
+        let status = if instance.present {
+            let scope = Scope { instance: instance.name.clone(), home: instance.home.clone() }
+            let result = run("limactl", ["list", "--format", "{{.Status}}", instance.name.clone()], scope)?
+            if ok(result) {
+                let trimmed = result.stdout.trim()
+                if trimmed.len() == 0u64 { "Unknown" } else { trimmed }
+            } else {
+                "Unknown"
+            }
+        } else {
+            "Absent"
+        }
+        rows.push((instance.name.clone(), status, instance.home.clone()))
+    }
+    rows
+}
+
+fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let rows = instance_rows(root)?
+    if rows.len() == 0u64 {
+        std.sys.Stdio.write_out("No Ferritin instances found\n")?
+        return true
+    }
+    let name_width = 4u64
+    let status_width = 6u64
+    for row in rows {
+        if row.0.len() > name_width { name_width = row.0.len() }
+        if row.1.len() > status_width { status_width = row.1.len() }
+    }
+    let header = std.text.concat(column("NAME", name_width), std.text.concat(column("STATUS", status_width), "LIMA_HOME"))
+    std.sys.Stdio.write_out("$header\n")?
+    for row in rows {
+        let line = std.text.concat(column(row.0, name_width), std.text.concat(column(row.1, status_width), row.2))
+        std.sys.Stdio.write_out("$line\n")?
+    }
+    true
+}
+
+// The static registry: which guests exist and which pinned template each
+// one rides. No limactl query — that is `list`'s job.
+fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let instances = discover(root)?
+    if instances.len() == 0u64 {
+        std.sys.Stdio.write_out("No Ferritin instances found\n")?
+        return true
+    }
+    let name_width = 4u64
+    let home_width = 9u64
+    for instance in instances {
+        if instance.name.len() > name_width { name_width = instance.name.len() }
+        if instance.home.len() > home_width { home_width = instance.home.len() }
+    }
+    let header = std.text.concat(column("NAME", name_width), std.text.concat(column("LIMA_HOME", home_width), "TEMPLATE"))
+    std.sys.Stdio.write_out("$header\n")?
+    for instance in instances {
+        let line = std.text.concat(column(instance.name, name_width), std.text.concat(column(instance.home, home_width), "vm/lima.yaml"))
+        std.sys.Stdio.write_out("$line\n")?
+    }
+    true
+}
+
+// Clone copies one guest's configuration onto another: the pinned template
+// (or the source's drifted config), never its disk unless asked. The new
+// guest starts like any clone: `start -p <dst>` boots it through the same
+// drift-refused state machine.
+fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src_dir = std.path.join(home_for(root, src), src)
+    let src_config = std.path.join(src_dir, "lima.yaml")
+    if !std.sys.Fs.exists(src_config)? {
+        std.sys.Stdio.eprintln("Ferritin instance $src absent")
+        return false
+    }
+    let dst_dir = std.path.join(home_for(root, dst), dst)
+    let dst_config = std.path.join(dst_dir, "lima.yaml")
+    if std.sys.Fs.exists(dst_config)? {
+        std.sys.Stdio.eprintln("Ferritin instance $dst already exists")
+        return false
+    }
+    std.sys.Fs.make_dir_all(dst_dir)?
+    std.sys.Fs.write(dst_config, std.bytes.of_str(std.sys.Fs.read_text(src_config)?))?
+    if with_disk {
+        let src_disk = std.path.join(src_dir, "disk")
+        if !std.sys.Fs.exists(src_disk)? {
+            std.sys.Stdio.eprintln("Instance $src has no virtual disk to clone")
+            return false
+        }
+        std.sys.Fs.copy_file(src_disk, std.path.join(dst_dir, "disk"))?
+    }
+    std.sys.Stdio.write_out("Cloned Ferritin instance $src to $dst\n")?
+    true
+}
+
+fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: bash scripts/vm.sh [-p NAME] check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete NAME")
+    std.sys.Stdio.eprintln("       bash scripts/vm.sh list | profiles | clone [--disk] SRC DST")
+    std.sys.Stdio.eprintln("       the default guest is ferritin (LIMA_HOME ~/.ferritin-lima-v2); a named guest lives at ~/.ferritin-lima-<name>")
+}
+
+// The explicit flag wins; otherwise FERRITIN_INSTANCE (exported by
+// scripts/vm.sh); otherwise the default guest.
+fn resolve_instance(flagged: Option<str>) -> str needs { std.sys.Env } {
+    let fallback: str = DEFAULT_INSTANCE
+    match flagged {
+        .Some(name) => name.clone(),
+        .None => std.sys.Env.var("FERRITIN_INSTANCE").unwrap_or(fallback),
+    }
+}
+
+// `delete NAME` keeps the type-the-name confirmation: a given flag must
+// agree with the name.
+priv fn flag_agrees(flagged: Option<str>, name: str) -> bool {
+    match flagged {
+        .Some(other) => other == name,
+        .None => true,
+    }
+}
+
+// Validate, enforce the dedicated LIMA_HOME, then run the state machine.
+fn scoped_manage(op: str, root: str, instance: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed } {
+    if !valid_name(instance) {
+        usage()
+        return 2u8
+    }
+    let home = home_for(root, instance)
+    if std.sys.Env.var("LIMA_HOME").unwrap_or("") != home {
+        std.sys.Stdio.eprintln("Run via bash scripts/vm.sh for a dedicated Lima home")
+        return 2u8
+    }
+    let scope = Scope { instance: instance.clone(), home }
+    if manage(op, scope)? { 0u8 } else { 1u8 }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 1 && args[0] == "audit" { return audit_stdin() }
+        // One optional instance flag anywhere in argv; everything else is
+        // positional. --disk only scopes `clone`. std.os.args() carries the
+        // arguments only — no argv[0].
+        let pos: Vec<str> = Vec.new()
+        let flagged: Option<str> = .None
+        let with_disk = false
+        let malformed = false
+        let i = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "-p" || a == "--profile" || a == "--instance" {
+                i += 1
+                if i >= args.len() {
+                    malformed = true
+                    break
+                }
+                flagged = .Some(args[i].clone())
+            } else if a == "--disk" {
+                with_disk = true
+            } else if a.starts_with("-p=") {
+                flagged = .Some(a.strip_prefix("-p=") ?? "")
+            } else if a.starts_with("--profile=") {
+                flagged = .Some(a.strip_prefix("--profile=") ?? "")
+            } else if a.starts_with("--instance=") {
+                flagged = .Some(a.strip_prefix("--instance=") ?? "")
+            } else if a.starts_with("-") {
+                malformed = true
+                break
+            } else {
+                pos.push(a.clone())
+            }
+            i += 1
+        }
+        if malformed || pos.len() == 0 {
+            usage()
+            return 2u8
+        }
+        let verb = pos[0]
+        if verb == "audit" && pos.len() == 1 { return audit_stdin() }
+        let root = std.sys.Env.var("HOME").unwrap_or("")
+        if root.len() == 0u64 {
+            std.sys.Stdio.eprintln("HOME is not set; run via bash scripts/vm.sh")
+            return 2u8
+        }
         let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark",
                                "cluster-up", "cluster-status", "cluster-connect", "onboard", "doctor"]
-        let confirmed = args.len() == 2 && args[0] == "delete" && args[1] == "ferritin"
-        if !confirmed && (args.len() != 1 || !verbs.contains(args[0])) {
-            std.sys.Stdio.eprintln("usage: bash scripts/vm.sh check|start|status|shell|ssh|smoke|benchmark|cluster-up|cluster-status|cluster-connect|onboard|doctor|stop|delete ferritin")
-            return 2u8
-        }
-        let home = std.sys.Env.var("HOME").unwrap_or("")
-        let expected = std.path.join(home, ".ferritin-lima-v2")
-        if home.is_empty() || std.sys.Env.var("LIMA_HOME").unwrap_or("") != expected {
-            std.sys.Stdio.eprintln("Run via bash scripts/vm.sh for a dedicated Lima home")
-            return 2u8
-        }
         try {
-            if manage(args[0], expected)? { 0u8 } else { 1u8 }
+            if verb == "list" {
+                table_list(root)?
+                0u8
+            } else if verb == "profiles" {
+                table_profiles(root)?
+                0u8
+            } else if verb == "clone" {
+                if pos.len() != 3 || !valid_name(pos[1]) || !valid_name(pos[2]) {
+                    usage()
+                    2u8
+                } else if clone(pos[1], pos[2], with_disk, root)? { 0u8 } else { 1u8 }
+            } else if verb == "delete" {
+                if pos.len() != 2 || !valid_name(pos[1]) || !flag_agrees(flagged, pos[1]) {
+                    usage()
+                    2u8
+                } else {
+                    scoped_manage("delete", root, pos[1].clone())?
+                }
+            } else if verbs.contains(verb) {
+                scoped_manage(verb, root, resolve_instance(flagged))?
+            } else {
+                usage()
+                2u8
+            }
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O error at $path"); 1u8 },
             std.Malformed { .. } => { std.sys.Stdio.eprintln("Invalid configuration text"); 1u8 },
@@ -129,4 +423,39 @@ test "only provision known instances" {
     assert action(true, false, "Running") == .Refuse
     assert action(true, true, "Broken") == .Refuse
     assert action(true, true, "") == .Refuse
+}
+
+test "instance names and homes" {
+    assert valid_name("alpha")
+    assert valid_name("ferritin")
+    assert valid_name("a1-b2")
+    assert !valid_name("")
+    assert !valid_name("Alpha")
+    assert !valid_name("-x")
+    assert !valid_name("v2")
+    assert !valid_name("too-many-characters-here-0123456789")
+    assert home_for("/root", "ferritin") == "/root/.ferritin-lima-v2"
+    assert home_for("/root", "alpha") == "/root/.ferritin-lima-alpha"
+}
+
+test "discovery maps homes back to guest names" {
+    assert mapped_name(".ferritin-lima-v2") == .Some("ferritin")
+    assert mapped_name(".ferritin-lima-alpha") == .Some("alpha")
+    assert mapped_name(".ferritin-lima") == .None
+    assert mapped_name(".colima") == .None
+    assert mapped_name(".ferritin-lima-Alpha") == .None
+    assert mapped_name(".ferritin-lima-v2x") == .Some("v2x")
+}
+
+test "scoped env carries the instance and its home" {
+    provide { std.sys.Host } {
+        let words = scoped_env(Scope { instance: "alpha", home: "/h/alpha" })
+        let count = 0u64
+        for word in words {
+            if word.starts_with("LIMA_HOME=") { count += 1u64 }
+        }
+        assert count == 1u64
+        assert words[words.len() - 2u64] == "FERRITIN_INSTANCE=alpha"
+        assert words[words.len() - 1u64] == "LIMA_HOME=/h/alpha"
+    }
 }
