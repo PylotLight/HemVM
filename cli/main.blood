@@ -92,12 +92,15 @@ fn home_for(root: str, name: str) -> str {
 }
 
 // Maps a ~/.ferritin-lima-* leaf back to its guest name; None for junk.
+// The leaf must be the name's own home: home_for round-trips (so an orphan
+// .ferritin-lima-ferritin is not the default guest, whose home is -v2).
 fn mapped_name(leaf: str) -> Option<str> {
     if !leaf.starts_with(HOME_PREFIX) { return .None }
     let suffix = leaf.strip_prefix(HOME_PREFIX) ?? ""
-    if suffix == DEFAULT_HOME_SUFFIX { return .Some(DEFAULT_INSTANCE) }
-    if !valid_name(suffix) { return .None }
-    .Some(suffix)
+    let name = if suffix == DEFAULT_HOME_SUFFIX { DEFAULT_INSTANCE } else { suffix }
+    if !valid_name(name) { return .None }
+    if home_for("", name) != leaf { return .None }
+    .Some(name)
 }
 
 struct Instance { name: str, home: str, present: bool }
@@ -449,6 +452,7 @@ test "discovery maps homes back to guest names" {
     assert mapped_name(".colima") == .None
     assert mapped_name(".ferritin-lima-Alpha") == .None
     assert mapped_name(".ferritin-lima-v2x") == .Some("v2x")
+    assert mapped_name(".ferritin-lima-ferritin") == .None
 }
 
 test "scoped env carries the instance and its home" {
