@@ -270,7 +270,7 @@ priv fn pkg_dispatch(args: Vec<str>) -> u8 needs { thorn.Machine } {
             platform = args[i].clone()
         } else if a == "--home" || a == "--bin" || a == "--registry" {
             i += 1
-            if i >= args.len() { malformed = true; break }
+            if i >= args.len() || args[i].starts_with("-") { malformed = true; break }
             if a == "--home" { home_flag = .Some(args[i].clone()) }
             else if a == "--bin" { bin_flag = .Some(args[i].clone()) }
             else { registry_flag = .Some(args[i].clone()) }
@@ -284,7 +284,10 @@ priv fn pkg_dispatch(args: Vec<str>) -> u8 needs { thorn.Machine } {
         else { positional.push(a.clone()) }
         i += 1
     }
-    if malformed {
+    // In particular, `gc --apply --home="$empty"` must never reach the
+    // default store, and a missing directory must not consume --offline.
+    if malformed || home_flag.clone().unwrap_or("-") == "" || bin_flag.clone().unwrap_or("-") == "" ||
+        registry_flag.clone().unwrap_or("-") == "" {
         std.sys.Stdio.eprintln(PKG_USAGE)
         return 2u8
     }

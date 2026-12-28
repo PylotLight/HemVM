@@ -43,6 +43,8 @@ export default thorn.build({
     assert pkg("refresh", store="warm") == git("rev-parse", "HEAD")
     assert "probe" in pkg("info", "probe", "--registry", repo)
     assert "No packages" in pkg("list")
+    pkg("gc", "--apply", "--home=", ok=False)
+    pkg("refresh", "--registry", "--offline", ok=False)
     pkg("rollback", ok=False)
     pkg("refresh")
     pkg("sync", root, "--platform", "linux-arm64", ok=False)
