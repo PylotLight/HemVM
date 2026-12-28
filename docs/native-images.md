@@ -1,5 +1,28 @@
 # Signed ARM64 bundles and native boot
 
+## Inspect a v2 bootstrap offline (development)
+
+```sh
+bin/hemvm native verify-bootstrap "$images" "$seed" "$trusted_der" "$manifest_sha256" "$generation_sha256"
+```
+
+Supply the Ed25519 public key (DER SubjectPublicKeyInfo) and both
+lowercase SHA-256 pins independently of the bundle. Use OpenSSL 3+,
+e2fsprogs and a private, stable input directory. This command checks
+the signed ARM64 virt MANIFEST against both files, the exact embedded
+header, embedded key and bootstrap file layout. It also verifies
+the signed A2 deployment.lock against the header digest, canonical
+package records, dependency order and each seed blob. The generation
+pin hashes the exact lock bytes. Seed files are named by SHA-256.
+
+This inspects metadata and bytes only. Executable qualification belongs
+to the guest importer. A device policy, service compatibility, authorized
+boot selection and a release index are still required for provisioning.
+The command never opens an instance or installs anything. The v1 native
+boot commands below reject schema 2.
+
+## Boot a v1 image
+
 Build the matching profile in Hemlin with `blood run tools -- build runtime --target runtime`
 or `--target nas-full` on a Linux ARM64 builder. The runtime starts Docker and
 k3s on boot without NAS services. The NAS image starts the portal and restores

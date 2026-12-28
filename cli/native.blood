@@ -47,6 +47,9 @@ priv fn image_field(lines: Vec<str>, key: str) -> str fails { std.sys.IoError } 
 }
 
 priv fn native_payload(lines: Vec<str>) -> bool fails { std.sys.IoError } {
+    for line in lines {
+        require(!line.starts_with("schema=") || line == "schema=1", "Unsupported native boot schema. Use native verify-bootstrap for v2 inspection")?
+    }
     require(image_field(lines, "product")? == "hemlin-os" && image_field(lines, "arch")? == "aarch64" &&
             image_field(lines, "format")? == "ext2", "Expected a Hemlin ARM64 ext2 image")?
     let profile = image_field(lines, "profile")?
@@ -395,8 +398,16 @@ priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.
 }
 
 priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
-    require(args.len() >= 2, "native build|test|test-qemu|qualify|run [--images DIR] [--instance DIR]")?
+    require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap")?
     let mode = args[1]
+    if mode == "verify-bootstrap" {
+        require(args.len() == 7, "native verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256")?
+        verify_bootstrap(args[2], args[3], BootstrapPins {
+            key: args[4].clone(), manifest: args[5].clone(), generation: args[6].clone(),
+        })?
+        say("Verified v2 bootstrap and signed package set. No instance was created or changed.")?
+        return
+    }
     if mode == "build" {
         require(args.len() == 2, "native build takes no arguments")?
         std.sys.Fs.make_dir_all("bin")?
@@ -514,7 +525,7 @@ test "native accepts separate NAS and runtime images and rejects mixed payloads"
     let runtime = nas.replace("nas-full", "runtime").replace("+nasd+portal", "+docker+k3s")
     assert native_payload(runtime.lines())?
     assert native_payload("$runtime+thorn".lines())?
-    for bad in ["variant=base", "$nas\ntarget=nas-full", nas.replace("target=nas-full", "target=cloud-base"),
+    for bad in ["variant=base", "schema=2\n$runtime", "$nas\ntarget=nas-full", nas.replace("target=nas-full", "target=cloud-base"),
                 nas.replace("+portal", ""), nas.replace("profile=nas-full", "profile=runtime"),
                 runtime.replace("+docker", "+nasd+portal+docker"), runtime.replace("target=runtime", "target=nas-full")] {
         let refused = try { let _ = native_payload(bad.lines())?; false } catch { std.sys.IoError { .. } => true }
