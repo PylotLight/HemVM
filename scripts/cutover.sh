@@ -157,8 +157,15 @@ cmd_start() {
     pid_alive "$stale" && fail "supervisor $stale did not exit"
   fi
   bash scripts/build-cli.sh
+  # The CLI and VZ launcher are separate builds. A cached launcher can
+  # still pass a retired boot flag and silently disable S96host.
+  if [[ -z ${HEMVM_VM_LAUNCHER:-} ]]; then
+    bin/hemvm native build
+  fi
   local offset=0
   [[ -f $SUPERVISOR_LOG ]] && offset=$(stat -f%z "$SUPERVISOR_LOG")
+  printf 'cutover cwd=%s launcher=%s images=%s\n' "$PWD" \
+    "${HEMVM_VM_LAUNCHER:-$PWD/bin/hemvm-vm}" "$PWD/bin/runtime" >>"$SUPERVISOR_LOG"
   # A new session: the supervisor must outlive the calling shell's
   # process group (a completing background command TERMs its stragglers,
   # and nohup only covers SIGHUP).
