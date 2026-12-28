@@ -171,7 +171,13 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         std.sys.Stdio.eprintln("HemVM instance $instance absent")
         return true
     }
-    let same = !exists || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text("vm/lima.yaml")?
+    // vm/lima.yaml ships with the source checkout; a brew-installed
+    // hemvm run from elsewhere has no template to compare against, so
+    // drift is skipped instead of failing the I/O error — ssh, shell,
+    // status and the lifecycle verbs still work off the instance itself.
+    let template = "vm/lima.yaml"
+    let template_present = std.sys.Fs.exists(template)?
+    let same = !exists || !template_present || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text(template)?
     if !same {
         std.sys.Stdio.eprintln("Instance configuration differs from vm/lima.yaml. Inspect drift before continuing.")
         if op == "status" { return step("limactl", ["list", instance.clone()], scope)? }
