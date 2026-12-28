@@ -1,5 +1,35 @@
 namespace hemvm.tools
 
+// M1.6: a matching inventory means "review is current", not "licensed".
+// No environment flag, SPDX field or edit to decision= can grant rights.
+// The owner must review the grants or replacement and change this gate.
+fn thorn_inventory(root: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let dirty = hemlin.boot.capture(["git", "-C", root.clone(), "status", "--porcelain", "--untracked-files=all",
+        "--", "thorn", "thorn-packages", "release/thorn.manifest"])?
+    hemlin.boot.require(dirty.is_empty(), "M1.6: uncommitted vendor or review changes")?
+    let revision = hemlin.boot.capture(["git", "-C", root.clone(), "rev-parse", "--verify", "HEAD"])?.trim()
+    let expected = "schema=1\ndecision=blocked\n"
+    for dir in ["thorn", "thorn-packages"] {
+        let key = if dir == "thorn" { "thorn" } else { "registry" }
+        let upstream = if dir == "thorn" { "09cbc7b63f8d21a33768423d40206fd404f372fa" }
+            else { "0c082ef8197c261b6ac26d124c9446b540372205" }
+        let tree = hemlin.boot.capture(["git", "-C", root.clone(), "rev-parse", "--verify", "$revision:$dir"])?.trim()
+        let files = hemlin.boot.capture(["git", "-C", root.clone(), "ls-tree", "-r", "--name-only", tree.clone()])?.lines().len()
+        expected.push("${key}_upstream=$upstream\n${key}_tree=$tree\n${key}_files=$files\n")
+    }
+    let manifest = hemlin.boot.capture(["git", "-C", root.clone(), "show", "$revision:release/thorn.manifest"])?
+    hemlin.boot.require(manifest == expected, "M1.6: stale or invalid Thorn review; inspect vendor changes and rerun T2")?
+    expected
+}
+
+pub fn distribution_check(root: str, inventory_only: bool) needs {
+    std.sys.Process, std.sys.Stdio
+} fails { std.sys.IoError } {
+    let report = thorn_inventory(root)?
+    std.sys.Stdio.write_out(report)?
+    hemlin.boot.require(inventory_only, "M1.6: release blocked pending Thorn and registry grants or replacement")?
+}
+
 // Stage a private snapshot. Authenticate the exact bytes that will be
 // installed and never expose partial payloads under the destination name.
 fn fetch_image_file(src: str, dir: str, name: str, limit: u64) needs {
@@ -54,6 +84,8 @@ fn image_identity(lines: Vec<str>, args: Vec<str>) fails { std.sys.IoError } {
     let payload = manifest_value(lines, "payload=")?
     hemlin.boot.require(!expected.is_empty() && manifest_value(lines, "target=")? == profile
         && (payload == expected || payload == "$expected+thorn"), "Unexpected target or payload")?
+    hemlin.boot.require(args[0] == "acquire" || payload == expected,
+        "M1.6: cannot sign or publish a Thorn manager payload")?
 }
 
 fn absent(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {

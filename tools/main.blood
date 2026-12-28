@@ -22,14 +22,17 @@ Usage:
       Rebuild the CLI and run it with a dedicated home and lifecycle lock.
   run [smoke | --check] [--port N] [--platform P]
       Run the daemon container; smoke curls the API and checks the portal.
-  ci [--strict] [stages...]
+  ci [--strict|--release] [stages...]
       The full HemVM matrix, offline-first; --strict makes skips fatal.
+      --release also requires distribution clearance before any stage.
   test native [--offline]
       The real daemon entry point + HTTP stack with synthetic disks.
   guestagent
       Pin the Lima guest agent on the running reference guest.
   in-hemlin [--check|--efi]
       Boot the OS image inside the running Fedora guest (IMAGES= selects).
+  artifact inventory|check-release
+      Check committed Thorn inventory or enforce distribution clearance.
   artifact sign DIR PRIVATE_PEM
   artifact publish DIR PRIVATE_PEM NEW_DIR
   artifact acquire DIR_OR_HTTPS PUBLIC_PEM PROFILE VERSION NEW_DIR
@@ -132,6 +135,7 @@ fn run_cmd(root: str, args: Vec<str>) -> u8 needs {
 fn ci_cmd(root: str, args: Vec<str>) -> u8 needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
 } fails { std.sys.IoError, std.Malformed } {
+    if args.contains("--release") { distribution_check(root, false)? }
     let strict = false
     let only: Vec<str> = Vec.new()
     for i in 0..args.len() {
@@ -233,6 +237,10 @@ pub fn main() -> u8 {
                     else { std.sys.Stdio.eprintln("usage: in-hemlin [--check|--efi]"); return 2u8 }
                 }
                 nested_boot(root, mode)?
+            }
+            else if verb == "artifact" && rest.len() == 1 && (rest[0] == "inventory" || rest[0] == "check-release") {
+                distribution_check(root, rest[0] == "inventory")?
+                0u8
             }
             else if verb == "artifact" { artifact(rest)? }
             else if verb == "image" {

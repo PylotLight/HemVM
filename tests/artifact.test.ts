@@ -4,6 +4,48 @@ import { mkdirSync, readFileSync, mkdtempSync, rmSync, copyFileSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+test("M1.6 distinguishes a current inventory from permission to distribute", () => {
+  const root = join(import.meta.dir, "..");
+  const dir = mkdtempSync(join(tmpdir(), "hemvm-rights-"));
+  const run = (cwd: string, ...args: string[]) => Bun.spawnSync([join(root, "bin/hemvm-tools"), ...args], {
+    cwd, env: { ...process.env, HEMVM_CHECKOUT: cwd },
+  });
+  try {
+    const inventory = run(root, "artifact", "inventory");
+    expect(inventory.exitCode, inventory.stderr.toString()).toBe(0);
+    expect(inventory.stdout.toString()).toContain("decision=blocked");
+    for (const args of [["artifact", "check-release"], ["ci", "--release", "blood-tools"]]) {
+      const check = run(root, ...args);
+      expect(check.exitCode).not.toBe(0);
+      expect(check.stderr.toString()).toContain("M1.6: release blocked");
+      expect(check.stdout.toString()).not.toContain("==>"); // no CI stage started
+    }
+    // A disposable local clone: dirty changes, edited approval, missing
+    // review and same-count vendor substitutions must all fail closed.
+    const git = (...args: string[]) => {
+      const r = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", ...args],
+                              { cwd: dir, env: { HOME: dir, PATH: process.env.PATH } });
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+    };
+    git("clone", "-q", "--local", root, ".");
+    const path = join(dir, "release/thorn.manifest");
+    writeFileSync(path, inventory.stdout.toString().replace("blocked", "approved"));
+    expect(run(dir, "artifact", "inventory").stderr.toString()).toContain("uncommitted");
+    git("commit", "-qm", "unsupported approval", "--", "release/thorn.manifest");
+    expect(run(dir, "artifact", "inventory").stderr.toString()).toContain("stale or invalid");
+    rmSync(path);
+    git("commit", "-qm", "missing review", "--", "release/thorn.manifest");
+    expect(run(dir, "artifact", "check-release").exitCode).not.toBe(0);
+    writeFileSync(path, inventory.stdout);
+    writeFileSync(join(dir, "thorn-packages/VENDORED"), "different source\n");
+    git("add", "release/thorn.manifest", "thorn-packages/VENDORED");
+    git("commit", "-qm", "same file count, new registry", "--", "release/thorn.manifest", "thorn-packages/VENDORED");
+    expect(run(dir, "artifact", "inventory").stderr.toString()).toContain("stale or invalid");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("signed image acquisition rejects substitution before installation", () => {
   const dir = mkdtempSync(join(tmpdir(), "hemvm-"));
   const run = (...args: string[]) => Bun.spawnSync([join(import.meta.dir, "../bin/hemvm-tools"), "artifact", ...args], { cwd: dir, env: { ...process.env, HEMVM_CHECKOUT: join(import.meta.dir, "..") } });
@@ -18,6 +60,14 @@ test("signed image acquisition rejects substitution before installation", () => 
     for (const file of ["Image", "rootfs.ext2"]) writeFileSync(join(dir, file), "fixture");
     writeFileSync(join(dir, "MANIFEST"), manifest.replace("target=runtime", "target=nas-full"));
     expect(run("publish", ".", "private", "bad").stderr.toString()).toContain("Unexpected target or payload");
+    expect(existsSync(join(dir, "bad"))).toBeFalse();
+    writeFileSync(join(dir, "MANIFEST"), manifest.replace("+k3s", "+k3s+thorn"));
+    for (const args of [["sign", ".", "private"], ["publish", ".", "private", "bad"]]) {
+      const held = run(...args);
+      expect(held.exitCode).not.toBe(0);
+      expect(held.stderr.toString()).toContain("M1.6");
+    }
+    expect(existsSync(join(dir, "MANIFEST.sig"))).toBeFalse();
     expect(existsSync(join(dir, "bad"))).toBeFalse();
     writeFileSync(join(dir, "MANIFEST"), manifest);
     expect(run("publish", ".", "private", "release").exitCode).toBe(0);
