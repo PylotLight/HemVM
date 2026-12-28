@@ -2,7 +2,7 @@
 #
 # One request path, five layers:
 #   Mac (curl 127.0.0.1:18081)
-#     -> SSH tunnel from scripts/k3s.sh connect (-L 18081:GUEST_IP:8081)
+#     -> SSH tunnel from scripts/k3s.sh connect (-L 127.0.0.1:18081:127.0.0.1:8081)
 #     -> hemlin VM (lima, VZ aarch64) networking
 #     -> guest OS (k3s node)
 #     -> k3s ServiceLB (svclb pod; netfilter — Lima socket discovery

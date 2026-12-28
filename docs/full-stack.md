@@ -8,7 +8,7 @@ failure instead of a guess.
 Mac (HemVM host layer)
   curl http://127.0.0.1:18081
     │  SSH mux tunnel — scripts/k3s.sh connect
-    │  -L 18081:GUEST_IP:8081   (tunnel also carries 16443->6443, 18082->8082)
+    │  -L 127.0.0.1:18081:127.0.0.1:8081   (guest loopback)
     ▼
 HemVM (VM manager layer — lima 2.3.2 + VZ today)
   guest networking, eth0 = 192.168.5.15 at write time
@@ -61,13 +61,16 @@ Tear down with `limactl shell hemlin -- sudo k3s kubectl delete -f
 
 1. **ServiceLB uses netfilter, so Lima's socket discovery cannot see its
    hostPorts.** That is why `scripts/k3s.sh` opens explicit `-L` tunnels to
-   the guest IP (8081/8082) instead of relying on lima's automatic port
+   guest loopback (8081–8083) instead of relying on lima's automatic port
    detection. If you add a LoadBalancer service on a new port, you must add
    a matching tunnel (`k3s.sh forward`) — the pod will be Ready and the
    guest-side curl will work, and the Mac will still see nothing.
-2. **The guest IP is discovered at connect time, never hardcoded.** It can
-   change across guest restarts; `k3s.sh` re-reads it (`guest_ip()`). Same
-   for the SSH port — go through limactl/`k3s.sh`, never a pinned number.
+2. **Reconnect after an address change.** `bash scripts/k3s.sh connect`
+   refreshes the lease for migrating older bindings. Fixed forwards use
+   guest loopback so neither pod nor lease changes invalidate them.
+   A stale destination that cannot be cancelled individually can require
+   replacing the dedicated k3s master. This requires proof that it owns
+   the conflicting port and has no unrelated TCP listeners.
 3. **svclb hostPort contention.** Two LoadBalancer services wanting the same
    port collide on the node's hostPorts; the CI k3s stage prunes stray
    `hemlin-test-*` namespaces for exactly this reason. The CI per-arch
@@ -81,10 +84,12 @@ Tear down with `limactl shell hemlin -- sudo k3s kubectl delete -f
 5. **No registry needed single-node.** cri-dockerd shares the Docker image
    store; `nginx:alpine` pulled straight from Docker Hub. An embedded
    registry (registry:2/zot) only becomes interesting at multi-node.
-6. **The tunnel lives with `k3s.sh connect`.** It is a master connection
-   with fixed forwards; `k3s.sh disconnect` unwinds it, and `connect`
-   refuses to double-open (only the invocation that created the master
-   unwinds it on failure).
+6. **The tunnel lives with `k3s.sh connect`.** A healthy portal on 18199
+   stays with its owner. If the guest serves 8199 and the host mapping
+   is missing, the k3s master forwards it too. `k3s.sh disconnect` closes
+   only this master. Verify with `bash scripts/k3s.sh status` (authenticated
+   node and pod reads), `curl -fsS http://127.0.0.1:18199/api/health`
+   and the nginx check above.
 7. **Layer naming** (docs/stack-map.md): Mac side = HemVM host
    (k3s.sh + limactl); VM engine = HemVM (lima consumed today, native
    `hemvm-vm` the north star); guest = the OS layer (Fedora 45 reference
