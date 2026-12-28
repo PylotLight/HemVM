@@ -5,7 +5,7 @@
 local -a verbs
 verbs=(
   'check' 'start' 'status' 'shell' 'ssh' 'ssh-config' 'smoke' 'benchmark'
-  'cluster-up' 'cluster-status' 'cluster-connect' 'onboard' 'doctor'
+  'cluster' 'onboard' 'doctor'
   'stop' 'restart' 'delete' 'list' 'profiles' 'clone'
   'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'version' 'audit' 'logs' 'load' 'pkg'
   '--help' '--version'
@@ -15,7 +15,8 @@ _arguments \
   '(-v --verbose)'{-v,--verbose}'[echo each lifecycle leg argv]' \
   '--very-verbose[also echo the scoped environment handed to each child]' \
   '--disk[clone with the source guest disk]' \
-  '1:verb:->verb' && return
+  '1:verb:->verb' '2:action:->action' && return
 case $state in
   verb) compadd -a verbs ;;
+  action) [[ ${words[2]} == cluster ]] && compadd up status connect ;;
 esac

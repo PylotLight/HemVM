@@ -1404,7 +1404,7 @@ fn ops_k3s_disconnect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Std
 
 fn ops_k3s_status(scope: Scope) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     if !ops_k3s_connected(scope.clone())? {
-        std.sys.Stdio.eprintln("k3s tunnel is not connected; run hemvm cluster-connect")
+        std.sys.Stdio.eprintln("k3s tunnel is not connected; run hemvm cluster connect")
         return false
     }
     let inst = scope.instance.clone()

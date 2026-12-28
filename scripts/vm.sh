@@ -64,7 +64,7 @@ if [[ ${#pos[@]} -eq 1 && ( ${pos[0]} == shell || ${pos[0]} == ssh ) ]]; then
   exec limactl shell --workdir=/ "$instance"
 fi
 case ${pos[0]:-} in
-  start|stop|restart|delete|cluster-connect|cluster-up|onboard)
+  start|stop|restart|delete|cluster|onboard)
     # macOS shlock reclaims dead owners. Keep the owner alive until the
     # Blood controller exits, including deployment after limactl start.
     lock="$HOME/.hemlin-vm.lock"

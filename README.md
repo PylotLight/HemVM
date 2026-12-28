@@ -45,7 +45,7 @@ hemvm stop
 Want Kubernetes? Bring the cluster up on the same guest, then use `kubectl` as normal:
 
 ```bash
-hemvm cluster-up
+hemvm cluster up
 kubectl get nodes
 kubectl run web --image=nginx
 ```
@@ -58,7 +58,7 @@ Images you pull or build with Docker on your Mac are immediately usable in the c
 |---|---|
 | **One-command VMs** | `hemvm start` boots a managed ARM64 guest (2 CPUs, 2 GiB RAM, 32 GiB disk by default) and connects Docker. `status`, `restart` and `stop` do exactly what they say. |
 | **Docker, ready to use** | The `docker` CLI on your Mac talks straight to the guest — `docker run`, `docker build`, `docker ps`, no extra setup after start. |
-| **Kubernetes (k3s)** | `hemvm cluster-up` brings up a local cluster on the guest; `cluster-status` and `cluster-connect` wire up `kubectl`. Locally built or pulled images are shared with the cluster — no registry round-trip. |
+| **Kubernetes (k3s)** | `hemvm cluster up` brings up a local cluster on the guest; `cluster status` and `cluster connect` wire up `kubectl`. Locally built or pulled images are shared with the cluster — no registry round-trip. |
 | **Multiple instances** | Run several guests side by side with `-p NAME` profiles, each with its own disk, home and Docker context. `list` shows them all; `clone` copies a configuration (add `--disk` to copy the disk too). |
 | **A shell, when you want one** | `hemvm ssh` opens a key-only SSH session in the guest; `ssh-config` prints a ready-to-use config block. |
 | **Try an OS image directly** | `hemvm load iso` boots a verified x86_64 live ISO to a console. On Apple silicon, run `hemvm load native --images /path/to/hemlin/bin/nas-full` with a fresh [Hemlin build](https://github.com/PylotLight/hemlin/blob/main/docs/targets.md). Open the printed portal URL after the SSH tunnel is ready. |
@@ -67,13 +67,16 @@ Images you pull or build with Docker on your Mac are immediately usable in the c
 
 ## How it works
 
+For the standalone ARM64 images, see [signed bundles and native boot](docs/native-images.md).
+The runtime image starts Docker and k3s together. The separate nas-full image serves the portal.
+
 ```
 your Mac
 └── hemvm (this CLI)
     └── native VM (Apple Virtualization)        ← one guest per instance
         └── Hemlin OS (pinned, MANIFEST-verified image)
             ├── Docker engine  ── your docker CLI talks to this
-            └── k3s cluster    ── optional, via `hemvm cluster-up`
+            └── k3s cluster    ── optional, via `hemvm cluster up`
 ```
 
 - **Native, not emulated (for the guest).** Lifecycle guests run as native arm64 VMs through Apple's Virtualization framework, started and supervised by HemVM's own launcher — the same code path the installed app uses.
@@ -122,7 +125,7 @@ No. HemVM provides the engine; you only need the `docker` CLI (`brew install doc
 
 <br>
 
-Yes, as an opt-in on the same guest: `hemvm cluster-up` starts a single-node k3s cluster and `hemvm cluster-connect` points your `kubectl` at it. Images pulled or built locally are available to the cluster with no registry and no push.
+Yes, as an opt-in on the same guest: `hemvm cluster up` starts a single-node k3s cluster and `hemvm cluster connect` points your `kubectl` at it. Images pulled or built locally are available to the cluster with no registry and no push.
 
 </details>
 

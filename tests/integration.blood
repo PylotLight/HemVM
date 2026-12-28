@@ -329,12 +329,12 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
         "kubectl --kubeconfig ~/stage-mktemp --context hemlin wait --for=condition=Ready node/hemlin --timeout=120s",
     ]
     let k3s_up = cat_lines(vec_of([ready.clone(), "tar --no-xattrs -cf - scripts/k3s-install.sh vm/hemlin-k3s.service", r#"limactl shell --workdir=/ hemlin env HEMVM_NODE_NAME=hemlin bash -ec work=$(mktemp -d) trap "rm -rf -- \"$work\"" EXIT cd "$w..."#]), k3s_connect.clone())
-    check(home, "cluster-up", "Running", cat_lines(vec_of([inspect.clone()]), k3s_up.clone()), "", 0)?
-    check(home, "cluster-connect", "Running", cat_lines(vec_of([inspect.clone()]), k3s_connect.clone()), "", 0)?
-    check(home, "cluster-status", "Running", [inspect.clone(),
+    check(home, "cluster up", "Running", cat_lines(vec_of([inspect.clone()]), k3s_up.clone()), "", 0)?
+    check(home, "cluster connect", "Running", cat_lines(vec_of([inspect.clone()]), k3s_connect.clone()), "", 0)?
+    check(home, "cluster status", "Running", [inspect.clone(),
         "kubectl --context hemlin get nodes -o wide",
         "kubectl --context hemlin get pods,svc -A"], "", 0)?
-    for op in ["cluster-up", "cluster-connect", "cluster-status", "onboard"] {
+    for op in ["cluster up", "cluster connect", "cluster status", "onboard"] {
         check(home, op, "Stopped", [inspect.clone(), "Start the Hemlin guest first"], "", 1)?
     }
     check(home, "onboard", "Running", [inspect.clone(),
@@ -437,7 +437,7 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     doctor(home, "hemlin", "Running", disks, "", 1, ["Guest configuration missing or changed"])?
     check(home, "start", "Running", [validate.clone(), drift.clone()], "", 1)?
     check(home, "status", "Running", [drift.clone(), "limactl list hemlin"], "", 0)?
-    for op in ["stop", "delete hemlin", "cluster-connect"] { check(home, op, "Stopped", [drift.clone()], "", 1)? }
+    for op in ["stop", "delete hemlin", "cluster connect"] { check(home, op, "Stopped", [drift.clone()], "", 1)? }
 }
 
 priv fn suite(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
