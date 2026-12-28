@@ -359,7 +359,7 @@ if want slots; then
 fi
 
 # The guestagent stage (tests/guestagent.ts + os/board/virt/S97guestagent)
-# is an os/umbrella-matrix stage: a vm clone has neither input, and
+# is an os/hemlin-matrix stage: a vm clone has neither input, and
 # --strict makes the degradation fatal. The vm CI seed never ran it.
 
 # Nested x86-64 init check inside the Fedora guest (needs a built image there).

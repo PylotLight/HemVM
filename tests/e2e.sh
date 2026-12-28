@@ -212,8 +212,14 @@ echo "mongo ServiceLB IP: $lb_line"
 here delete pod mongo-lb --wait=false
 # Mac loopback: a raw OP_QUERY isMaster (admin.$cmd, {ismaster:1}) must come
 # back through the ServiceLB tunnel. Verified against mongod 9.0: 304 bytes.
-hello_bytes=$(printf '\x36\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\xd4\x07\x00\x00admin.$cmd\x00\x00\x00\x00\x00\xff\xff\xff\xff\x13\x00\x00\x00\x10ismaster\x00\x01\x00\x00\x00\x00' |
-  nc -w 3 127.0.0.1 17017 | wc -c | tr -d ' ')
+# Retry while the tunnel and mongod settle under load.
+hello_bytes=0
+for _ in {1..10}; do
+  hello_bytes=$(printf '\x36\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\xd4\x07\x00\x00admin.$cmd\x00\x00\x00\x00\x00\xff\xff\xff\xff\x13\x00\x00\x00\x10ismaster\x00\x01\x00\x00\x00\x00' |
+    nc -w 3 127.0.0.1 17017 | wc -c | tr -d ' ')
+  [[ $hello_bytes -ge 100 ]] && break
+  sleep 1
+done
 [[ $hello_bytes -ge 100 ]] || { echo "mongo isMaster query got $hello_bytes bytes" >&2; exit 1; }
 echo "mongo ServiceLB on 127.0.0.1:17017 answered the OP_QUERY isMaster with $hello_bytes bytes"
 mongo_mem=$(top_mem app=mongo || echo "n/a")
@@ -273,8 +279,13 @@ echo "postgres DNS: $pg_line"
 here delete pod pg-client --wait=false
 # A protocol-3.0 startup message for user/database postgres; the first reply
 # byte must be 'R' (AuthenticationOk under trust).
-pg_first=$(printf '\x00\x00\x00\x29\x00\x03\x00\x00user\x00postgres\x00database\x00postgres\x00\x00' |
-  nc -w 3 127.0.0.1 15432 | head -c 1 | od -An -tx1 | tr -d ' \n')
+pg_first=""
+for _ in {1..10}; do
+  pg_first=$(printf '\x00\x00\x00\x29\x00\x03\x00\x00user\x00postgres\x00database\x00postgres\x00\x00' |
+    nc -w 3 127.0.0.1 15432 | head -c 1 | od -An -tx1 | tr -d ' \n')
+  [[ $pg_first == 52 ]] && break
+  sleep 1
+done
 [[ $pg_first == 52 ]] || { echo "postgres startup reply was $pg_first, expected 52 (R)" >&2; exit 1; }
 echo "postgres ServiceLB on 127.0.0.1:15432 answered the wire startup with R"
 
@@ -330,8 +341,13 @@ pod_finished vk-client 90 || { here logs vk-client --tail=10 || true; exit 1; }
 vk_line=$(expect_log vk-client "dns-ok") || exit 1
 echo "valkey DNS: $(tail -1 <<<"$vk_line")"
 here delete pod vk-client --wait=false
-valkey_local=$(printf 'SET hemlin-e2e mac-ok\r\nGET hemlin-e2e\r\n' |
-  nc -w 3 127.0.0.1 16379 | tr -d '\r')
+valkey_local=""
+for _ in {1..10}; do
+  valkey_local=$(printf 'SET hemlin-e2e mac-ok\r\nGET hemlin-e2e\r\n' |
+    nc -w 3 127.0.0.1 16379 | tr -d '\r')
+  [[ $valkey_local == *mac-ok* ]] && break
+  sleep 1
+done
 [[ $valkey_local == *mac-ok* ]] || { echo "valkey ServiceLB round trip failed: $valkey_local" >&2; exit 1; }
 echo "valkey ServiceLB on 127.0.0.1:16379: SET/GET from the Mac returned mac-ok"
 
@@ -460,8 +476,13 @@ ch_select=$(sql_pod ch-select "SELECT concat(k, toString(v)) FROM e2e")
 [[ $ch_select == hemlin7 ]] || { echo "clickhouse select returned: $ch_select" >&2; exit 1; }
 echo "clickhouse DNS: HTTP SQL created, inserted and selected hemlin7"
 here delete pod ch-select --wait=false
-ch_mac=$(curl -q --noproxy '*' -fsS --max-time 5 -u "default:$ch_pass" --data-binary \
-  "SELECT concat(k, toString(v)) FROM e2e" http://127.0.0.1:18123/)
+ch_mac=""
+for _ in {1..10}; do
+  ch_mac=$(curl -q --noproxy '*' -fsS --max-time 5 -u "default:$ch_pass" --data-binary \
+    "SELECT concat(k, toString(v)) FROM e2e" http://127.0.0.1:18123/ 2>/dev/null || true)
+  [[ $ch_mac == hemlin7 ]] && break
+  sleep 1
+done
 [[ $ch_mac == hemlin7 ]] || { echo "clickhouse ServiceLB returned: $ch_mac" >&2; exit 1; }
 echo "clickhouse ServiceLB on 127.0.0.1:18123 read the same row back: hemlin7"
 clickhouse_mem=$(top_mem app=clickhouse || echo "n/a")

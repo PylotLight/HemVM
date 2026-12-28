@@ -21,7 +21,7 @@ jobs:
       # BLOOD_CACHE_DIR defaults to ~/.cache/blood (~/Library/Caches/blood
       # on some builds) and the pinned compiler to ~/.blood/toolchains/.
       # Caching .blood/ inside the repo would miss both, so cache the user
-      # directories. See the umbrella's docs/blood-0.0.23-upgrade.md.
+      # directories. See https://github.com/PylotLight/hemlin/blob/main/docs/blood-0.0.23-upgrade.md (the second repo after the 2026-12-28 two-repo restructure).
       - name: Restore Blood caches
         uses: actions/cache@v4
         with:
