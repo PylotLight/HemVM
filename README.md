@@ -61,7 +61,7 @@ Images you pull or build with Docker on your Mac are immediately usable in the c
 | **Kubernetes (k3s)** | `hemvm cluster-up` brings up a local cluster on the guest; `cluster-status` and `cluster-connect` wire up `kubectl`. Locally built or pulled images are shared with the cluster — no registry round-trip. |
 | **Multiple instances** | Run several guests side by side with `-p NAME` profiles, each with its own disk, home and Docker context. `list` shows them all; `clone` copies a configuration (add `--disk` to copy the disk too). |
 | **A shell, when you want one** | `hemvm ssh` opens a key-only SSH session in the guest; `ssh-config` prints a ready-to-use config block. |
-| **Try an OS image directly** | `hemvm load iso` boots the Hemlin OS x86_64 live ISO under QEMU in a native window (or `--headless`); `hemvm load native` runs the ARM64 image. ISOs are checksum-verified against their MANIFEST first. |
+| **Try an OS image directly** | `hemvm load iso` boots a verified x86_64 live ISO to a console. On Apple silicon, run `hemvm load native --images /path/to/hemlin/bin/nas-full` with a fresh [Hemlin build](https://github.com/PylotLight/hemlin/blob/main/docs/targets.md). Open the printed portal URL after the SSH tunnel is ready. |
 | **Health checks & logs** | `hemvm doctor` validates host prerequisites and guest health; `hemvm logs` collects launch logs and crash reports in one place. |
 | **Sensible defaults, explicit deletes** | Stopping a guest keeps its disk and data. `delete` is a separate, deliberate step — uninstalling HemVM never touches guest data. |
 

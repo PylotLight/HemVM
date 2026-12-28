@@ -178,7 +178,7 @@ priv fn x86_firmware(explicit: str) -> str needs { std.sys.Fs, std.sys.Env } fai
 
 // Follow the executable through package-manager symlinks. Never search
 // the ISO directory for executable code.
-priv fn console_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn sibling_binary(relative: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     if std.os.argv0_bytes() is .Some(raw) {
         let name = std.bytes.Bytes.into_str_lossy(move raw)
         let exe = std.sys.which(name, .BinaryOnly) ?? ""
@@ -186,7 +186,7 @@ priv fn console_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.
         let path = std.path.resolve(exe)?
         let dir = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail invalid("Cannot locate HemVM executable directory") }
         if dir.is_empty() { return "" }
-        return std.sys.which("$dir/HemVM.app/Contents/MacOS/HemVM", .BinaryOnly) ?? ""
+        return std.sys.which("$dir/$relative", .BinaryOnly) ?? ""
     }
     ""
 }
@@ -273,7 +273,7 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     require(load_media_ok(media), "load iso --media must be ide-cd or usb-storage")?
     let helper = ""
     if display == "auto" || display == "native" {
-        helper = console_path()?
+        helper = sibling_binary("HemVM.app/Contents/MacOS/HemVM")?
         if display == "auto" { display = if helper.is_empty() { "cocoa" } else { "native" } }
         require(display != "native" || !helper.is_empty(), "Missing HemVM.app beside hemvm. Run bash scripts/build-cli.sh on macOS or use --display cocoa")?
     }

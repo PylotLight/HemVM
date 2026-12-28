@@ -33,9 +33,35 @@ priv fn prepare_state(work: str, size: str) needs { std.sys.Process, std.sys.Fs,
     require(std.sys.Fs.stat(key)?.kind == .File && std.sys.Fs.stat(state)?.kind == .File, "Incomplete instance")?
 }
 
+priv fn image_field(lines: Vec<str>, key: str) -> str fails { std.sys.IoError } {
+    let value = ""
+    for line in lines {
+        if line.starts_with("$key=") {
+            require(value.is_empty(), "Duplicate $key in image manifest")?
+            value = line.strip_prefix("$key=") ?? ""
+            require(!value.is_empty(), "Empty $key in image manifest")?
+        }
+    }
+    require(!value.is_empty(), "Missing $key in image manifest. Build a fresh nas-full image")?
+    value
+}
+
+priv fn native_payload(lines: Vec<str>) -> bool fails { std.sys.IoError } {
+    require(image_field(lines, "product")? == "hemlin-os" && image_field(lines, "arch")? == "aarch64" &&
+            image_field(lines, "format")? == "ext2" && image_field(lines, "target")? == "nas-full",
+            "Native portal access needs a Hemlin ARM64 nas-full image")?
+    let profile = image_field(lines, "profile")?
+    require(profile == "nas-full" || profile == "runtime", "Unsupported NAS profile")?
+    let expected = "kernel+rootfs+ssh+nasd+portal"
+    if profile == "runtime" { expected = "$expected+docker+k3s" }
+    let payload = image_field(lines, "payload")?
+    require(payload == expected || payload == "$expected+thorn", "NAS payload does not match profile")?
+    profile == "runtime"
+}
+
 priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let manifest = load("$images/MANIFEST")?.lines()
-    let runtime = manifest.contains("profile=runtime")
+    let runtime = native_payload(manifest)?
     for name in ["Image", "rootfs.ext2"] {
         let dst = "$work/$name"
         std.sys.Fs.copy_file("$images/$name", dst)?
@@ -52,22 +78,17 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
     let product = image_product(work)?
     let daemon = "/usr/bin/${product}-nasd"
     let portal = "/usr/share/$product/web/index.html"
-    if !runtime && manifest.contains("variant=base") {
-        arm_daemon("bin/hemlin-nasd")?
-        for dir in ["/usr/share/$product", "/usr/share/$product/web"] {
-            if !debug(work, "stat $dir", false)?.contains("Type: directory") {
-                debug(work, "mkdir $dir", true)?
-            }
-        }
-        inject(work, "bin/hemlin-nasd", daemon.clone(), "0100755")?
-        inject(work, "web/index.html", portal.clone(), "0100644")?
-    }
-    let files: Vec<str> = [daemon, portal, "/etc/init.d/S96host"]
+    let payload = image_field(manifest, "payload")?
+    let embedded = debug(work, "cat /usr/share/hemlin/MANIFEST", false)?
+    require(embedded.trim() == "target=nas-full\npayload=$payload", "Image and deploy manifests disagree")?
+    let files: Vec<str> = [daemon, portal, "/etc/init.d/S96host", "/usr/libexec/hemlin-reconcile",
+                           "/usr/libexec/hemlin-restore-nas"]
+    if payload.ends_with("+thorn") { files.push("/usr/bin/thorn") }
     if runtime {
         for file in ["/usr/bin/dockerd", "/usr/bin/docker", "/usr/bin/k3s", "/usr/libexec/hemlin-workloads"] {
             files.push(file.clone())
         }
-    } else { inject(work, "os/board/virt/S96host", "/etc/init.d/S96host", "0100755")? }
+    }
     for file in files {
         require(debug(work, "stat $file", false)?.contains("Type: regular"), "Image lacks $file")?
     }
@@ -75,21 +96,18 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
     runtime
 }
 
-// Launcher discovery: an explicit HEMVM_VM_LAUNCHER (the brew formula
-// points it at libexec/hemvm-vm) wins; otherwise the newest in-tree
-// binary, with the pre-N1b names still recognised.
-priv fn pick_launcher(override: str, hemvm: bool, hemlin: bool) -> str {
-    if !override.is_empty() { return override.clone() }
-    if hemvm { return "bin/hemvm-vm" }
-    if hemlin { return "bin/hemlin-vm" }
-    "bin/hemvm-vm"
+// The installed formula supplies an absolute path. Source builds put
+// the signed binary beside hemvm, independently of the caller's CWD.
+priv fn native_launcher() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let path = std.sys.Env.var("HEMVM_VM_LAUNCHER") ?? ""
+    if path.is_empty() { path = sibling_binary("hemvm-vm")? }
+    require(!path.is_empty() && std.sys.Fs.exists(path)?, "Missing hemvm-vm. Run hemvm native build in the HemVM checkout or set HEMVM_VM_LAUNCHER")?
+    std.path.resolve(path)?
 }
 
 priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if mode != "test-qemu" {
-        let launcher = pick_launcher(std.sys.Env.var("HEMVM_VM_LAUNCHER") ?? "",
-            std.sys.Fs.exists("bin/hemvm-vm")?, std.sys.Fs.exists("bin/hemlin-vm")?)
-        return [std.path.resolve(launcher)?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
+        return [native_launcher()?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
     }
     ["qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-accel", "tcg", "-m", "768",
      "-display", "none", "-monitor", "none", "-no-reboot", "-kernel", "Image", "-append",
@@ -354,7 +372,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     }
     let running = mode == "run" || mode == "qualify"
     require(running || mode == "test" || mode == "test-qemu", "Unknown native VM mode")?
-    let images = if running { "bin/runtime" } else { "bin/os" }
+    let images = if mode == "qualify" { "bin/runtime" } else { "bin/nas-full" }
     let home = std.sys.Env.var("HOME") ?? ""
     let dir = "$home/.hemlin-vm/native"
     let i = 2u64
@@ -367,6 +385,9 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     }
     if mode == "run" {
         require(!home.is_empty(), "HOME required")?
+        require(std.sys.Fs.exists("$images/MANIFEST")?, "Missing $images/MANIFEST. Pass --images DIR with the nas-full build from Hemlin")?
+        let _ = native_payload(load("$images/MANIFEST")?.lines())?
+        let _ = native_launcher()?
         instance_run(images, dir, "run", "")?
     } else if mode == "qualify" {
         require(load("$images/MANIFEST")?.lines().contains("profile=runtime"), "Qualification requires a runtime image")?
@@ -405,11 +426,14 @@ test "runtime forwards are local and scoped to the new VM" {
     assert kube_config("server: https://127.0.0.1:6443")? == "server: https://127.0.0.1:26443"
 }
 
-test "launcher discovery prefers the env override, then the newest in-tree binary" {
-    assert pick_launcher("/opt/libexec/hemvm-vm", true, true) == "/opt/libexec/hemvm-vm"
-    assert pick_launcher("", true, true) == "bin/hemvm-vm"
-    assert pick_launcher("", false, true) == "bin/hemlin-vm"
-    assert pick_launcher("", false, false) == "bin/hemvm-vm"
+test "missing image fails before first setup creates the instance" {
+    provide { std.sys.Host } {
+        let work = scratch()?
+        defer clean(work)
+        let refused = try { native_cmd(["native", "run", "--images", work.clone(), "--instance", "$work/new"])?; false }
+            catch { std.sys.IoError { path, .. } => path.contains("nas-full") }
+        assert refused && !std.sys.Fs.exists("$work/new")?
+    }
 }
 
 test "runtime boot refuses missing and out-of-order markers" {
@@ -436,6 +460,18 @@ test "guest IP may change while the enrolled host key stays fixed" {
             assert refused
         }
         assert load("$work/hosts")? == "hemlin-native ssh-ed25519 AAAB\n"
+    }
+}
+
+test "native accepts only complete NAS images and never upgrades a base image" {
+    let meta = "product=hemlin-os\narch=aarch64\nformat=ext2\ntarget=nas-full\n"
+    let nas = "${meta}profile=nas-full\npayload=kernel+rootfs+ssh+nasd+portal"
+    assert !native_payload(nas.lines())?
+    assert native_payload(nas.replace("profile=nas-full", "profile=runtime").replace("+portal", "+portal+docker+k3s").lines())?
+    for bad in ["variant=base", "$nas\ntarget=nas-full", nas.replace("target=nas-full", "target=cloud-base"),
+                nas.replace("+portal", ""), nas.replace("profile=nas-full", "profile=runtime")] {
+        let refused = try { let _ = native_payload(bad.lines())?; false } catch { std.sys.IoError { .. } => true }
+        assert refused
     }
 }
 
