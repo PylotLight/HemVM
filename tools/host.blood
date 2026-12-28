@@ -3,8 +3,7 @@ namespace hemvm.tools
 // Shared host plumbing for the Blood tooling: checkout resolution, the
 // HEMVM_*/HEMLIN_* environment policy, the dependency probes every CI
 // stage degrades on, and the Lima guest transport the build paths share
-// (the port of scripts/lib-env.sh + scripts/lib-instance.sh + the
-// limactl-shell legs of the scripts, docs/instances.md).
+// (docs/instances.md).
 //
 // The process vocabulary (command_at, checked, capture, scratch, clean,
 // say, load, save, file_hash, require, invalid) is the boot-qualification
@@ -31,7 +30,7 @@ pub fn tool_root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoEr
 
 // --- environment policy --------------------------------------------------
 
-// Resolve a public HemVM setting (the port of scripts/lib-env.sh):
+// Resolve a public HemVM setting:
 // HEMVM_<suffix> is primary and HEMLIN_<suffix> the OS-product alias.
 // If two present keys disagree, report the pair — never guess. The
 // bash contract exits 2 on the conflict; the callers turn Conflict into
@@ -109,7 +108,7 @@ pub fn blood_flags() -> str needs { std.sys.Env, std.sys.Stdio } {
     }
 }
 
-// --- instance identity (scripts/lib-instance.sh) ---------------------------
+// --- instance identity ---------------------------
 
 // Instance identity is HEMVM_INSTANCE; HEMLIN_INSTANCE is the single
 // compatibility alias. Any disagreement is reported and fails with 2 —

@@ -1,12 +1,6 @@
 namespace hemvm.tools
 
-// The build, run, guest and test verbs — the port of scripts/build.sh,
-// build-boot.sh, build-cli.sh, thorn-sdk.sh, build-linux.sh, run.sh,
-// guestagent.sh, hemlin-in-hemlin.sh, image.sh, workspace.sh, de.sh,
-// display-fit.sh, share-packages.sh, share-publish.sh, guest.sh,
-// build-in-guest.sh, docker.sh, test-native.sh, cutover.sh and
-// migrate-legacy-state.sh. Every verb keeps its bash contract: the same
-// arguments, the same outputs, the same exit codes.
+// Host build, guest transport and qualification commands.
 
 // --- staleness and packaging helpers ----------------------------------------
 
@@ -94,7 +88,7 @@ fn expect_elf(path: str, machine: str) -> bool needs { std.sys.Process, std.sys.
     false
 }
 
-// --- build sdk (scripts/thorn-sdk.sh) -----------------------------------------
+// --- build sdk -----------------------------------------
 
 // Build the vendored Thorn SDK the CLI links against (M2 in
 // docs/package-management.md). Rebuilds only when the vendored sources
@@ -161,7 +155,10 @@ pub fn build_sdk(root: str) -> u8 needs {
     } catch { std.sys.IoError { .. } => false }
     let root_abs = std.path.resolve(root)?
     let sdk_abs = "$root_abs/thorn/sdk"
-    let sdk_env = env_with(["BLOOD=$blood", "XDG_CACHE_HOME=$root_abs/thorn/.cache"])
+    let sdk_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN", "BLOOD", "XDG_CACHE_HOME"])
+    sdk_env.push("BLOOD_TOOLCHAIN=0.0.25")
+    sdk_env.push("BLOOD=$blood")
+    sdk_env.push("XDG_CACHE_HOME=$root_abs/thorn/.cache")
     let built = leg(["./build.sh", "--library", sdk_abs], "$root/thorn", sdk_env, 0u64)?
     if !built {
         std.sys.Stdio.eprintln("The Thorn SDK build failed")
@@ -290,7 +287,7 @@ pub fn build_cli(root: str) -> u8 needs {
     0u8
 }
 
-// --- build linux (scripts/build-linux.sh) ---------------------------------------
+// --- build linux ---------------------------------------
 
 // Static linux-x86_64 hemvm for the x86_64 live guest (M2's guest proof,
 // docs/package-management.md). One-shot builder: the x86_64 colima
@@ -380,7 +377,7 @@ fn vendor_dir(picked: Platform) -> str needs { std.sys.Env } {
 }
 
 // Build hemlin-nasd with the vendored Blood compiler inside a container
-// (scripts/build.sh): the Fedora builder needs a network on first use;
+// The Fedora builder needs a network on first use;
 // the toolchain is mounted and compilation runs offline.
 pub fn build_nasd(root: str, platform: str, check: bool) -> u8 needs {
     std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio
@@ -449,7 +446,7 @@ cd /tmp/nasd && /blood/blood build --release $BLOOD_BUILD_FLAGS -o "/out/$1""#,
     0u8
 }
 
-// Run the PoC daemon in a container and smoke-test it (scripts/run.sh).
+// Run the PoC daemon in a container and smoke-test it.
 pub fn run_daemon(root: str, platform: str, smoke: bool, check: bool, port: str) -> u8 needs {
     std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock
 } fails { std.sys.IoError, std.Malformed } {
@@ -638,7 +635,7 @@ echo "guest agent pinned: $got (installed and running)""#
 // --- in-hemlin --------------------------------------------------------------------
 
 // Boot the Hemlin OS image inside the running Fedora guest: hemlin in
-// hemlin (scripts/hemlin-in-hemlin.sh). Nothing is mounted. The images
+// hemlin. Nothing is mounted. The images
 // are streamed over SSH, booted under QEMU TCG and qualified from their
 // serial console. The host VM keeps its k3s cluster.
 const NESTED_CHECK: str = r#"set -euo pipefail
@@ -868,7 +865,7 @@ pub fn nested_boot(root: str, mode: str) -> u8 needs {
     0u8
 }
 
-// --- image (scripts/image.sh) ------------------------------------------------------
+// --- image ------------------------------------------------------
 
 // Pin a registry image to one Linux platform in Hemlin's shared
 // Docker/k3s store. The arg shapes are the bash regexes:
@@ -989,7 +986,7 @@ pub fn image_pin(root: str, platform: str, source: str, target: str) -> u8 needs
     0u8
 }
 
-// --- docker (scripts/docker.sh) -----------------------------------------------------
+// --- docker -----------------------------------------------------
 
 // The engine environment: the ambient copy of every Docker routing key
 // is dropped, never shadowed (the script's unset contract).
@@ -1218,7 +1215,7 @@ fn docker_benchmark(root: str, inst: str, home: str, engine_env: Vec<str>) -> u8
     0u8
 }
 
-// --- workspace (scripts/workspace.sh) --------------------------------------------
+// --- workspace --------------------------------------------
 
 // One disposable VZ VM per invocation. The command runs on the Mac.
 struct Workspace {
@@ -1590,7 +1587,7 @@ pub fn workspace_vm(root: str, args: Vec<str>) -> u8 needs {
     outcome.rc
 }
 
-// --- de / display-fit (scripts/de.sh, scripts/display-fit.sh) --------------------
+// --- de / display-fit --------------------
 
 const DE_INSTALL: str = r#"dnf -y install weston foot labwc grim seatd \
   xorg-x11-server-Xorg openbox xterm scrot
@@ -1988,7 +1985,7 @@ pub fn share_publish(root: str, inst: str) -> u8 needs {
     if pushed { 0u8 } else { 1u8 }
 }
 
-// --- guest (scripts/guest.sh + scripts/build-in-guest.sh) -----------------------
+// --- guest -----------------------
 
 const BUILD_IN_GUEST: str = r#"source /etc/os-release
 [[ "$ID" == fedora && "$VERSION_ID" == 45 && $(uname -m) == aarch64 ]]
@@ -2199,7 +2196,7 @@ pub fn guest_op(root: str, verb: str) -> u8 needs {
     }
 }
 
-// --- test native (scripts/test-native.sh) --------------------------------------------
+// --- test native --------------------------------------------
 
 // Exercise the real Blood entry point and HTTP stack with synthetic
 // disks. --offline stops after the inventory legs.
@@ -2344,7 +2341,7 @@ fn clean_tree_local(path: str) needs { std.sys.Fs, std.sys.Stdio } {
     try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Could not clean $path ($kind)") }
 }
 
-// --- cutover (scripts/cutover.sh) --------------------------------------------------
+// --- cutover --------------------------------------------------
 
 // Gate 4 — the Fedora-free cutover: the hemlin-os runtime guest becomes
 // the reference guest. The legacy Fedora guest keeps serving (and its
@@ -3264,7 +3261,7 @@ pub fn cutover(root: str, verb: str) -> u8 needs {
     2u8
 }
 
-// --- migrate (scripts/migrate-legacy-state.sh) -------------------------------------
+// --- migrate -------------------------------------
 
 // N5 on-disk migration — the legacy ferritin identities move to the
 // Hemlin names. Idempotent and path-limited: the purged code reads

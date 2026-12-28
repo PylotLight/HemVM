@@ -1,0 +1,36 @@
+namespace hemvm.bootstrap
+
+// A fresh checkout cannot load the workspace until its generated Thorn
+// members exist. Run this single file from the checkout root first.
+fn stage() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = std.path.resolve(".")?
+    let sdk = "$root/thorn/sdk"
+    if std.sys.Fs.exists("$sdk/src/package.blood")? && std.sys.Fs.exists("$sdk/build-app")?
+        && std.sys.Fs.exists("$sdk/psychoscript/package.blood")? { return 0u8 }
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let blood = std.sys.Env.var("BLOOD").unwrap_or("$home/.blood/toolchains/v0.0.25/blood")
+    let cmd = std.sys.command("env")
+    for arg in ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN=0.0.25", "BLOOD=$blood", "XDG_CACHE_HOME=$root/thorn/.cache", "./build.sh", "--library", sdk.clone()] {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, "$root/thorn")
+    cmd.timeout_ns = 0u64
+    cmd.stderr = .Inherit
+    cmd.stdout = .Inherit
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { return 1u8 }
+    let uname = std.sys.command("uname")
+    std.sys.arg(mut uname, "-sm")
+    let host = std.sys.Process.run_status(uname)?
+    if host.status != (std.sys.Exit.Code { code: 0 }) { return 1u8 }
+    std.sys.Fs.write("$sdk/.stamp", std.bytes.of_str(host.stdout))?
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { stage()? } catch {
+            std.sys.IoError { kind, path, .. } => { std.sys.Stdio.eprintln("$kind at $path"); 1u8 }
+        }
+    }
+}

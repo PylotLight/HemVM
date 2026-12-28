@@ -1,6 +1,6 @@
 namespace hemvm.tools
 
-// The full HemVM matrix (scripts/ci.sh), offline-first. Every stage
+// The full HemVM matrix, offline-first. Every stage
 // degrades to SKIPPED with a reason when a dependency or artifact is
 // missing — qemu, debugfs, blood, the live guest, a build artifact —
 // and --strict makes skips fatal too. Each stage is timed (the perf item

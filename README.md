@@ -96,7 +96,7 @@ brew install hemvm
 
 The Blood toolchain is a build-time prerequisite (HemVM is built from source by the formula); if it's missing, the install stops and tells you exactly what to run. For everyday use you'll also want the Docker CLI (`brew install docker`) and, for Kubernetes, `kubectl` (`brew install kubectl`).
 
-**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, and run `blood run tools -- build cli` — same prerequisites as above.
+**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, and run `blood run bootstrap.blood` followed by `blood run tools -- build cli` — same prerequisites as above.
 
 Then: `hemvm start`, `docker run hello-world`, done. Remove it any time with `brew uninstall hemvm` — your guest disks and data are left untouched.
 
@@ -167,6 +167,7 @@ User-facing docs live with the OS in [PylotLight/hemlin](https://github.com/Pylo
 
 ### Source tooling
 
+On a fresh checkout, run `blood run bootstrap.blood` to stage Thorn before loading the workspace. The vendor build needs its native dependency cache or network access.
 Run `blood run tools -- --help` from the checkout root. For repeated use, run
 `(cd tools && blood build -o ../bin/hemvm-tools)` and invoke
 `bin/hemvm-tools` with the same arguments. The CI command builds this binary
