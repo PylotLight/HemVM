@@ -1356,7 +1356,10 @@ fn ops_k3s_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
             "-o", "ServerAliveCountMax=3",
             "-fNT",
         ]
-        for forward in forwards { tunnel_args.push(forward.clone()) }
+        for forward in forwards {
+            tunnel_args.push("-L")
+            tunnel_args.push(forward.clone())
+        }
         let opened = ops_tunnel(scope.clone(), tunnel_args, true)?
         if !ok(opened) {
             unlink_quiet(stage.clone())
