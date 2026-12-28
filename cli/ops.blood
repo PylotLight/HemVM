@@ -1299,7 +1299,7 @@ fn ops_k3s_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         return false
     }
     if ops_k3s_connected(scope.clone())? {
-        let first = ops_tunnel(scope.clone(), ["-O", "forward", "-L", forwards[1].clone()], true)?
+        let first = ops_tunnel(scope.clone(), ["-O", "forward", "-L", forwards[0].clone()], true)?
         if !ok(first) {
             unlink_quiet(stage.clone())
             return false

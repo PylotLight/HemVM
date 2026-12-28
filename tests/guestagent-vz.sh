@@ -19,22 +19,22 @@ cd "$(dirname "$0")/.."
 export LIMA_HOME="$HOME/.hemlin-lima-hemlin"
 cmp vm/lima.yaml "$LIMA_HOME/hemlin/lima.yaml"
 [[ $(limactl list --format '{{.Status}}' hemlin) == Running ]] || { echo "Hemlin is not running" >&2; exit 1; }
-bash scripts/build-cli.sh
+if [[ ${BASH_ENV:-} != "$PWD/tests/lima-offline.sh" ]]; then bin/hemvm-tools build cli; fi
 rc=0
 output=$(limactl shell --workdir=/ hemlin sudo -n unshare --mount --propagation private bash -s <<'OUTER'
 set -euo pipefail
-# Same digest as os/external.mk, tests/guestagent.ts and scripts/guestagent.sh.
+# Same digest as os/external.mk, tests/guestagent.ts and bin/hemvm-tools guestagent.
 pin=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
 exec 9>/run/hemlin-agent.lock
 flock -w 60 9
 got=$(sha256sum /usr/local/bin/lima-guestagent | cut -d " " -f1)
-[[ $got == "$pin" ]] || { echo "guest agent $got != $pin — run scripts/guestagent.sh" >&2; exit 1; }
+[[ $got == "$pin" ]] || { echo "guest agent $got != $pin — run bin/hemvm-tools guestagent" >&2; exit 1; }
 unit=lima-guestagent.service
 systemctl is-active --quiet "$unit"
 pid=$(systemctl show -p MainPID --value "$unit")
 [[ $pid =~ ^[1-9][0-9]*$ ]] || { echo "no agent MainPID" >&2; exit 1; }
 running=$(sha256sum "/proc/$pid/exe" | cut -d " " -f1)
-[[ $running == "$pin" ]] || { echo "running agent $running != $pin — run scripts/guestagent.sh" >&2; exit 1; }
+[[ $running == "$pin" ]] || { echo "running agent $running != $pin — run bin/hemvm-tools guestagent" >&2; exit 1; }
 # ss may prefix the state with a Netid column. Match both endpoints and
 # require the service PID on both rows of a single socket snapshot.
 ss -H -a -n -p --vsock | awk -v pid="$pid" '

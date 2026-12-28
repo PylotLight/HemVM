@@ -11,7 +11,7 @@
 # is deleted on exit, like tests/lifecycle.sh --disposable.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PLATFORM=linux/arm64 bash scripts/run.sh --check
+PLATFORM=linux/arm64 bin/hemvm-tools run --check
 scratch=$(mktemp -d /private/tmp/hemlin-share.XXXXXXXX)
 export LIMA_HOME="$scratch"
 inst=hemlin
@@ -37,7 +37,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - bin/hemlin-nasd web/index.html vm/hemli
 # The scripted publication path (packages + drop-ins + services) before
 # onboarding: the share job below must run with the publication
 # environment already in place.
-bash scripts/share-publish.sh "$inst"
+bin/hemvm-tools share-publish "$inst"
 
 guest sudo -n bash -seu <<'BOUNDARY'
 for path in /etc /home /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/subuid /etc/subgid; do
@@ -96,18 +96,18 @@ FRAGMENTS
 # unit the guest actually has.
 stamp() { guest bash -c 'u=hemlin-nasd; [[ -f /etc/systemd/system/hemlin.service ]] && u=hemlin; systemctl show "$u" -p InvocationID --value'; }
 before=$(stamp)
-out=$(bash scripts/share-publish.sh "$inst")
+out=$(bin/hemvm-tools share-publish "$inst")
 grep -qF 'admin joined shareteam' <<<"$out" || { echo "$out" >&2; exit 1; }
 [[ $(stamp) == "$before" ]] || { echo "second run restarted hemlin" >&2; exit 1; }
 guest id -nG admin | grep -qw shareteam
-out=$(bash scripts/share-publish.sh "$inst")
+out=$(bin/hemvm-tools share-publish "$inst")
 grep -qF 'share publication converged' <<<"$out" || { echo "$out" >&2; exit 1; }
 [[ $(stamp) == "$before" ]]
 echo "second run joined the ACL group without restarting; third converged"
 
 # Simulate an interrupted publication after the unit was already installed.
 guest sudo -n rm -f /etc/exports.d/hemlin.exports /etc/samba/hemlin/hemlin.conf
-bash scripts/share-publish.sh "$inst"
+bin/hemvm-tools share-publish "$inst"
 [[ $(stamp) != "$before" ]]
 guest sudo -n grep -qF '/var/lib/hemlin/mnt/data0/data' /etc/exports.d/hemlin.exports
 guest sudo -n grep -qF '[data]' /etc/samba/hemlin/hemlin.conf

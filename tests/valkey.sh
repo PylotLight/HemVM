@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export KUBECONFIG="$HOME/.hemlin-lima-hemlin/hemlin/kubeconfig"
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_DEFAULT_PLATFORM
-bash scripts/k3s.sh connect
+bin/hemvm cluster connect
 ns=hemlin-valkey-$$-$RANDOM
 cluster() { kubectl --context hemlin "$@"; }
 here() { cluster -n "$ns" "$@"; }
@@ -27,8 +27,8 @@ cleanup() {
 }
 trap cleanup EXIT
 # Valkey 8.0.14 and BusyBox 1.37.0-musl multi-arch indexes.
-bash scripts/image.sh amd64 valkey/valkey@sha256:26ee2f6b081262599637dc529105c70e068d35419dcb825de969874db6b153ac "$ns:server"
-bash scripts/image.sh arm64 busybox@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d "$ns:client"
+bin/hemvm-tools image amd64 valkey/valkey@sha256:26ee2f6b081262599637dc529105c70e068d35419dcb825de969874db6b153ac "$ns:server"
+bin/hemvm-tools image arm64 busybox@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d "$ns:client"
 # Keep Valkey's mappings below the x86-64 user address limit under qemu-user.
 here run cache --env=QEMU_GUEST_BASE=0x800000000000 --image="$ns:server" \
   --image-pull-policy=Never --restart=Never --port=6379 --expose -- --save '' --appendonly no

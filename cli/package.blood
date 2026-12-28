@@ -6,7 +6,7 @@ Package {
     // The toolchain pin lives in workspace.blood (root-only for members).
     //
     // The thorn dependency is the vendored SDK's staged src member
-    // (workspace member thorn/sdk/src — scripts/thorn-sdk.sh generates
+    // (workspace member thorn/sdk/src — blood run tools -- build sdk generates
     // it; M2 in docs/package-management.md). Its caps mirror the thorn
     // package's own declaration; the package-level caps grow by the same
     // three (additive — nothing else in the CLI uses them yet).

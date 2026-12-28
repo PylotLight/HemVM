@@ -13,7 +13,7 @@ has plumbing that is attached but undriven.
 | CPU | `cpus:` is a **cap, not a reservation** — VZ time-slices vCPUs onto pCPUs; an idle guest costs ~0 | **Yes, already** |
 | Disk | Sparse image that grows with data — the 32 GiB is virtual; actual usage is what was written (Colima's 50 GiB worked the same way) | **Yes, already** |
 | Memory | `memory:` is fixed at boot — **the one static knob** (see below) | Plumbing exists, undriven |
-| Per-job | Disposable-instance pattern (`scripts/workspace.sh`, share tests, `hemlin-prov`): small VM per workload, torn down after | **Yes, already** |
+| Per-job | Disposable-instance pattern (`blood run tools -- workspace`, share tests, `hemlin-prov`): small VM per workload, torn down after | **Yes, already** |
 
 ### Memory: attached, idle, and the upgrade path
 

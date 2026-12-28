@@ -7,7 +7,7 @@ failure instead of a guess.
 ```
 Mac (HemVM host layer)
   curl http://127.0.0.1:18081
-    │  SSH mux tunnel — scripts/k3s.sh connect
+    │  SSH mux tunnel — bin/hemvm cluster connect
     │  -L 127.0.0.1:18081:127.0.0.1:8081   (guest loopback)
     ▼
 HemVM (VM manager layer — lima 2.3.2 + VZ today)
@@ -43,7 +43,7 @@ directly as a hostPort.
 
 ```sh
 # 1. tunnel + kubeconfig (idempotent; fails closed on drift)
-bash scripts/k3s.sh connect
+bin/hemvm cluster connect
 
 # 2. deploy
 limactl copy deploy/nginx.yaml hemlin:/tmp/nginx.yaml
@@ -55,17 +55,17 @@ curl http://127.0.0.1:18081        # Welcome to nginx!
 
 Tear down with `limactl shell hemlin -- sudo k3s kubectl delete -f
 /tmp/nginx.yaml`. For other ServiceLB TCP ports while the showcase lives:
-`bash scripts/k3s.sh forward GUEST_PORT HOST_PORT` (lasts until Ctrl-C).
+`bin/hemvm cluster forward GUEST_PORT HOST_PORT` (lasts until Ctrl-C).
 
 ## Things to be aware of
 
 1. **ServiceLB uses netfilter, so Lima's socket discovery cannot see its
-   hostPorts.** That is why `scripts/k3s.sh` opens explicit `-L` tunnels to
+   hostPorts.** That is why `bin/hemvm cluster` opens explicit `-L` tunnels to
    guest loopback (8081–8083) instead of relying on lima's automatic port
    detection. If you add a LoadBalancer service on a new port, you must add
    a matching tunnel (`k3s.sh forward`) — the pod will be Ready and the
    guest-side curl will work, and the Mac will still see nothing.
-2. **Reconnect after an address change.** `bash scripts/k3s.sh connect`
+2. **Reconnect after an address change.** `bin/hemvm cluster connect`
    refreshes the lease for migrating older bindings. Fixed forwards use
    guest loopback so neither pod nor lease changes invalidate them.
    A stale destination that cannot be cancelled individually can require
@@ -87,7 +87,7 @@ Tear down with `limactl shell hemlin -- sudo k3s kubectl delete -f
 6. **The tunnel lives with `k3s.sh connect`.** A healthy portal on 18199
    stays with its owner. If the guest serves 8199 and the host mapping
    is missing, the k3s master forwards it too. `k3s.sh disconnect` closes
-   only this master. Verify with `bash scripts/k3s.sh status` (authenticated
+   only this master. Verify with `bin/hemvm cluster status` (authenticated
    node and pod reads), `curl -fsS http://127.0.0.1:18199/api/health`
    and the nginx check above.
 7. **Layer naming** (docs/stack-map.md): Mac side = HemVM host
@@ -97,7 +97,7 @@ Tear down with `limactl shell hemlin -- sudo k3s kubectl delete -f
    hemlin-nasd. The showcase exercises the first four; nasd governs
    disks/shares/users underneath.
 8. **Display note** (P1): the lima display window is aspect-locked to the
-   guest scanout — run `scripts/display-fit.sh` after each guest start.
+   guest scanout — run `blood run tools -- display-fit` after each guest start.
 9. **Pure LoadBalancer path.** `allocateLoadBalancerNodePorts: false`
    stops k3s auto-allocating a nodePort alongside the LB (the default
    shows as `8081:30xxx/TCP`). svclb verified to route fine without it.

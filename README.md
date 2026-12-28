@@ -96,7 +96,7 @@ brew install hemvm
 
 The Blood toolchain is a build-time prerequisite (HemVM is built from source by the formula); if it's missing, the install stops and tells you exactly what to run. For everyday use you'll also want the Docker CLI (`brew install docker`) and, for Kubernetes, `kubectl` (`brew install kubectl`).
 
-**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, and run `bash scripts/build-cli.sh` — same prerequisites as above.
+**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, and run `blood run tools -- build cli` — same prerequisites as above.
 
 Then: `hemvm start`, `docker run hello-world`, done. Remove it any time with `brew uninstall hemvm` — your guest disks and data are left untouched.
 
@@ -165,7 +165,16 @@ User-facing docs live with the OS in [PylotLight/hemlin](https://github.com/Pylo
 - [End-to-end containers → Kubernetes proof](https://github.com/PylotLight/hemlin/blob/main/docs/e2e.md) · [Instances](https://github.com/PylotLight/hemlin/blob/main/docs/instances.md)
 - [Status & open gates](https://github.com/PylotLight/hemlin/blob/main/docs/status.md) · [Blockers](https://github.com/PylotLight/hemlin/blob/main/docs/blockers.md)
 
-<sub>Development: build from source with `bash scripts/build-cli.sh` (needs Blood 0.0.25, see Install), run `bin/hemvm --help`, and see this repo's `cli/`, `vm/` and `tests/` for the implementation. The full developer docs — build matrices, qualification runbooks, naming and migration records — live in the [hemlin repo's docs](https://github.com/PylotLight/hemlin/tree/main/docs).</sub>
+### Source tooling
+
+Run `blood run tools -- --help` from the checkout root. For repeated use, run
+`(cd tools && blood build -o ../bin/hemvm-tools)` and invoke
+`bin/hemvm-tools` with the same arguments. The CI command builds this binary
+for the offline fixtures. Run `blood run tools -- ci --strict blood-tools docker-mock workspace-mock lima-offline cli-lifecycle`
+to test without a running guest. See [signed bundles](docs/native-images.md)
+for the signing and acquisition commands.
+
+<sub>Development: build from source with `blood run tools -- build cli` (needs Blood 0.0.25, see Install), run `bin/hemvm --help`, and see this repo's `cli/`, `vm/` and `tests/` for the implementation. The full developer docs — build matrices, qualification runbooks, naming and migration records — live in the [hemlin repo's docs](https://github.com/PylotLight/hemlin/tree/main/docs).</sub>
 
 ## License
 

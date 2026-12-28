@@ -1,0 +1,202 @@
+namespace hemvm.tools
+
+// The tools package's own suite: the pure contracts the build, guest and
+// CI verbs are built on — the environment policy, the instance shapes,
+// the image argument shapes, the CI column padding, the staleness gate
+// and the CI stage probes. The probes run for real (cc, blood, the
+// checkout's tests/); the live fleet — guest, k3s, the native reference
+// — is never touched.
+
+test "env_pick takes the conflict policy" {
+    match env_pick_from("X", .None, .None, "fallback") {
+        .Ok(value) => assert value == "fallback",
+        .Conflict(_, _) => assert false,
+    }
+    match env_pick_from("X", .Some("primary"), .None, "fallback") {
+        .Ok(value) => assert value == "primary",
+        .Conflict(_, _) => assert false,
+    }
+    match env_pick_from("X", .None, .Some("alias"), "fallback") {
+        .Ok(value) => assert value == "alias",
+        .Conflict(_, _) => assert false,
+    }
+    // Equal keys agree; the value is the one they share.
+    match env_pick_from("X", .Some("same"), .Some("same"), "fallback") {
+        .Ok(value) => assert value == "same",
+        .Conflict(_, _) => assert false,
+    }
+    // A disagreement names the pair — never guessed.
+    match env_pick_from("BUILD_FLAGS", .Some("a"), .Some("b"), "fallback") {
+        .Ok(_) => assert false,
+        .Conflict(a, b) => {
+            assert a == "HEMVM_BUILD_FLAGS"
+            assert b == "HEMLIN_BUILD_FLAGS"
+        },
+    }
+    // Set-but-empty still counts as present (the printenv contract).
+    match env_pick_from("X", .Some(""), .Some("b"), "fallback") {
+        .Ok(_) => assert false,
+        .Conflict(_, _) => assert true,
+    }
+}
+
+test "valid_name takes the instance shape" {
+    assert valid_name("alpha")
+    assert valid_name("hemlin")
+    assert valid_name("v2")
+    assert valid_name("a1-b2")
+    assert !valid_name("")
+    assert !valid_name("Alpha")
+    assert !valid_name("-x")
+    assert !valid_name("too-many-characters-here-0123456789")
+}
+
+test "instance_home is the dedicated Lima home" {
+    assert instance_home("/root", "hemlin") == "/root/.hemlin-lima-hemlin"
+    assert instance_home("/root", "alpha") == "/root/.hemlin-lima-alpha"
+    assert native_context() == "hemlin-native"
+}
+
+test "split_words splits codegen flags" {
+    let words = split_words("--opt z --lto full")
+    assert words.len() == 4u64
+    assert words[0] == "--opt"
+    assert words[1] == "z"
+    assert words[3] == "full"
+    assert split_words("").len() == 0u64
+    assert split_words("   ").len() == 0u64
+}
+
+test "pad pads the summary columns" {
+    assert pad("ab", 5) == "ab   "
+    assert pad("abcdef", 3) == "abcdef"
+    assert pad("", 2) == "  "
+}
+
+test "the image argument shapes" {
+    assert source_shape("busybox:1.37.0-musl")
+    assert source_shape("valkey/valkey@sha256:26ee2f6b")
+    assert !source_shape("")
+    assert !source_shape(":leading")
+    assert !source_shape("bad space")
+    assert target_shape("citest:server")
+    assert target_shape("ns:client")
+    assert !target_shape("")
+    assert !target_shape("NoTag")
+    // The name is lower-case; the tag may carry upper-case (Docker's rule).
+    assert !target_shape("Upper:tag")
+    assert target_shape("citest:Server")
+    assert !target_shape("a:b:c")
+    assert digest_shape("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert !digest_shape("sha256:0123")
+    assert !digest_shape("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+}
+
+test "the workspace project path shape" {
+    assert workspace_path_ok("/Users/dev/project")
+    assert workspace_path_ok("/private/tmp/fw.abc")
+    assert workspace_path_ok("/a+b@c-d_e.f/g")
+    assert !workspace_path_ok("relative")
+    assert !workspace_path_ok("/has,comma")
+    assert !workspace_path_ok("")
+}
+
+test "platform_for resolves the vendor platforms" {
+    match platform_for("linux/arm64") {
+        .Some(picked) => {
+            assert picked.artifact == "hemlin-nasd"
+            assert picked.machine == "aarch64"
+        },
+        .None => assert false,
+    }
+    match platform_for("linux/amd64") {
+        .Some(picked) => assert picked.artifact == "hemlin-nasd-amd64",
+        .None => assert false,
+    }
+    match platform_for("windows/arm64") {
+        .Some(_) => assert false,
+        .None => assert true,
+    }
+}
+
+test "the output shapers" {
+    assert cut_first_field("abc123  path\n") == "abc123"
+    assert cut_first_field("") == ""
+    assert cut_last_line("a\nb\nc") == "c"
+    assert cut_last_line("") == ""
+    assert cut_first_line("  hemlin Running \nother") == "hemlin Running"
+    assert digest_pin_line("images:\n  - location: x\n    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n")
+    assert !digest_pin_line("images:\n    digest: sha256:short\n")
+}
+
+// --- staleness, packaging and the CI probes --------------------------------
+
+test "the staleness gate follows -nt" {
+    provide { std.sys.Host } {
+        let dir = hemlin.boot.scratch()?
+        defer hemlin.boot.clean(dir)
+        let pkg = "$dir/pkg"
+        std.sys.Fs.make_dir_all(pkg)?
+        hemlin.boot.save("$pkg/a.blood", "namespace a\n")?
+        hemlin.boot.save("$pkg/b.blood", "namespace b\n")?
+        hemlin.boot.save("$pkg/package.lock", "lock\n")?
+        hemlin.boot.save("$pkg/notes.txt", "not an input\n")?
+        let found = glob_files(pkg, ".blood")?
+        assert found.len() == 2u64
+        let inputs = package_inputs(pkg)?
+        assert inputs.len() == 3u64
+        // A missing output always rebuilds...
+        let stale = needs_rebuild("$pkg/out.bin", inputs.clone())?
+        assert stale
+        hemlin.boot.save("$pkg/out.bin", "built\n")?
+        // ...and a fresh output does not.
+        let fresh = needs_rebuild("$pkg/out.bin", inputs.clone())?
+        assert !fresh
+        // A newer input rebuilds again — the mtime contract is set
+        // directly instead of slept for.
+        std.sys.Fs.set_times("$pkg/out.bin", .Omit, .At { value: std.time.Timestamp { ns: 0 } })?
+        let stale_again = needs_rebuild("$pkg/out.bin", inputs.clone())?
+        assert stale_again
+        // The recursive walk sees nested files (the thorn/sdk contract).
+        std.sys.Fs.make_dir_all("$pkg/nested/deep")?
+        hemlin.boot.save("$pkg/nested/deep/c.blood", "c\n")?
+        // out.bin sits at epoch 0; c.blood was just written — newer.
+        assert walk_newer("$pkg/nested", "$pkg/out.bin")?
+        // Pin c.blood to the epoch too: nothing is newer.
+        std.sys.Fs.set_times("$pkg/nested/deep/c.blood", .Omit, .At { value: std.time.Timestamp { ns: 0 } })?
+        assert !walk_newer("$pkg/nested", "$pkg/out.bin")?
+        // A missing directory is nothing (the bash `2>/dev/null`).
+        assert !walk_newer("$pkg/absent", "$pkg/out.bin")?
+    }
+}
+
+fn probe_ctx() -> Context {
+    Context { root: "..", tools: ".", seed: "seed.img", firmware: "fw.fd",
+        archive: "agent.gz", version: "0.3.4", root_abs: ".." }
+}
+
+test "ci probes plan stages and degrade" {
+    provide { std.sys.Host } {
+        // host-c: this clone carries the fixture but not the OS-side
+        // runner — the stage degrades with its documented reason.
+        let host_c = stage_plan("host-c", probe_ctx())?
+        match host_c.skip {
+            .Some(reason) => {
+                assert reason == "host-c belongs to the Hemlin checkout"
+                assert host_c.steps.len() == 0u64
+            },
+            .None => {
+                assert false
+            },
+        }
+        // An unknown stage skips with its reason.
+        let unknown = stage_plan("nope", probe_ctx())?
+        assert unknown.skip.unwrap_or("") == "unknown stage"
+        // A gated stage plans when 0.0.25 is installed; without the
+        // toolchain the gate degrades it to a skip.
+        let gated = stage_plan_gated("blood-boot", probe_ctx())?
+        if gated.skip.is_none() { assert gated.steps.len() == 4u64 }
+        let tools = stage_plan("blood-tools", probe_ctx())?
+        assert tools.steps.len() == 3u64
+    }
+}

@@ -1,0 +1,279 @@
+namespace hemvm.tools
+
+// The Blood tooling of the hemvm checkout (queue item 33): one package
+// replacing the scripts/ shell surface — the build verbs, the guest
+// transport, the CI matrix and the test legs. Every verb keeps its bash
+// contract: the same arguments, outputs and exit codes.
+//
+//   cd tools && blood run -- <verb> [options]
+//   blood run tools -- <verb>   (from the checkout root)
+
+const USAGE: str = r#"HemVM tools — the Blood tooling of the hemvm checkout.
+
+Usage:
+  cd tools && blood run -- <verb> [options]
+  blood run tools -- <verb>   (from the checkout root)
+
+  build sdk|boot|cli|linux|nasd [--check] [--platform P]
+      sdk: the vendored Thorn SDK (thorn/sdk); boot: bin/hemlin-boot;
+      cli: bin/hemvm + the Mac console app; linux: the static
+      x86_64 hemvm; nasd: the builder-container daemon build.
+  vm [-p NAME] COMMAND [ARG ...]
+      Rebuild the CLI and run it with a dedicated home and lifecycle lock.
+  run [smoke | --check] [--port N] [--platform P]
+      Run the daemon container; smoke curls the API and checks the portal.
+  ci [--strict] [stages...]
+      The full HemVM matrix, offline-first; --strict makes skips fatal.
+  test native [--offline]
+      The real daemon entry point + HTTP stack with synthetic disks.
+  guestagent
+      Pin the Lima guest agent on the running reference guest.
+  in-hemlin [--check|--efi]
+      Boot the OS image inside the running Fedora guest (IMAGES= selects).
+  artifact sign DIR PRIVATE_PEM
+  artifact publish DIR PRIVATE_PEM NEW_DIR
+  artifact acquire DIR_OR_HTTPS PUBLIC_PEM PROFILE VERSION NEW_DIR
+  image arm64|amd64 REGISTRY_IMAGE LOCAL_NAME:TAG
+      Pin a registry image to one platform in the shared Docker store.
+  workspace --writable PROJECT -- COMMAND [ARG ...]
+      One disposable VZ guest per invocation; the command runs on the Mac.
+  de install|start [x|wayland]|stop|shot [name]|window|status
+      The guest desktop (docs/de.md).
+  display-fit
+      Re-fit the lima display window to the mac screen.
+  share [instance]
+      The optional share packages on a guest.
+  share-publish [instance]
+      Guest-local share publication state (docs/shares.md).
+  docker connect|smoke|benchmark
+      The instance Docker context, isolation smoke and benchmark.
+  guest check|ready|build|deploy|smoke|onboard
+      The fixed transport helpers the lifecycle controller calls.
+  cutover start|restart|a3-restart|gates|backup|replay|verify|switch|status
+      Gate 4 — the Fedora-free cutover (docs/native-vm.md).
+  migrate
+      The N5 on-disk migration: the ferritin identities to Hemlin names.
+
+Environment:
+  HEMVM_* / HEMLIN_*   the public settings — a disagreement is reported,
+                        never guessed (HEMVM_* is primary)
+  HEMVM_BLOOD_BUILD_FLAGS  codegen flags (the perf default)
+  HEMVM_GUESTAGENT         the compressed Lima guest agent archive
+  HEMVM_SEED / HEMVM_FIRMWARE  seed image / EDK II firmware overrides
+  HEMVM_CUTOVER_INSTANCE / HEMVM_CUTOVER_BACKUP / HEMVM_DEBUGFS
+  HEMVM_VM_LAUNCHER, IMAGES, PLATFORM, PORT, BLOOD_DIR, BLOOD,
+  HEMVM_CHECKOUT
+"#
+
+fn arg_flag(args: Vec<str>, flag: str) -> bool {
+    for i in 0..args.len() { if args[i] == flag { return true } }
+    false
+}
+
+fn build_cmd(root: str, args: Vec<str>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
+} fails { std.sys.IoError, std.Malformed } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("usage: build sdk|boot|cli|linux|nasd [--check] [--platform P]")
+        return 2u8
+    }
+    let what = args[0].clone()
+    if what != "nasd" && args.len() != 1 { return 2u8 }
+    if what == "sdk" { return build_sdk(root)? }
+    if what == "boot" { return build_boot(root)? }
+    if what == "cli" { return build_cli(root)? }
+    if what == "linux" { return build_linux(root)? }
+    if what == "nasd" {
+        let check = arg_flag(args, "--check")
+        let platform = std.sys.Env.var("PLATFORM").unwrap_or("linux/arm64")
+        let skip = false
+        for i in 1..args.len() {
+            if skip { skip = false; continue }
+            if args[i] == "--platform" {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("--platform needs a value"); return 2u8 }
+                platform = args[i + 1u64].clone()
+                skip = true
+            } else if args[i] != "--check" { return 2u8 }
+        }
+        return build_nasd(root, platform, check)?
+    }
+    std.sys.Stdio.eprintln("Use build sdk|boot|cli|linux|nasd")
+    2u8
+}
+
+fn run_cmd(root: str, args: Vec<str>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
+} fails { std.sys.IoError, std.Malformed } {
+    let smoke = false
+    let check = false
+    let port = std.sys.Env.var("PORT").unwrap_or("8199")
+    let platform = std.sys.Env.var("PLATFORM").unwrap_or("linux/arm64")
+    let skip = false
+    for i in 0..args.len() {
+        if skip { skip = false; continue }
+        if args[i] == "smoke" { smoke = true }
+        else if args[i] == "--check" { check = true }
+        else if args[i] == "--port" {
+            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("--port needs a value"); return 2u8 }
+            port = args[i + 1u64].clone()
+            skip = true
+        } else if args[i] == "--platform" {
+            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("--platform needs a value"); return 2u8 }
+            platform = args[i + 1u64].clone()
+            skip = true
+        } else {
+            std.sys.Stdio.eprintln("usage: run [--check|smoke] [--port N] [--platform P]")
+            return 2u8
+        }
+    }
+    run_daemon(root, platform, smoke, check, port)?
+}
+
+fn ci_cmd(root: str, args: Vec<str>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
+} fails { std.sys.IoError, std.Malformed } {
+    let strict = false
+    let only: Vec<str> = Vec.new()
+    for i in 0..args.len() {
+        if args[i] == "--strict" || args[i] == "--release" { strict = true }
+        else { only.push(args[i].clone()) }
+    }
+    ci(root, strict, only)?
+}
+
+fn test_cmd(root: str, args: Vec<str>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
+} fails { std.sys.IoError, std.Malformed } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("usage: test native [--offline]")
+        return 2u8
+    }
+    if args[0] == "native" {
+        let offline = false
+        for i in 1..args.len() {
+            if args[i] == "--offline" { offline = true }
+            else { std.sys.Stdio.eprintln("usage: test native [--offline]"); return 2u8 }
+        }
+        return native_daemon_test(root, offline)?
+    }
+    std.sys.Stdio.eprintln("usage: test native [--offline]")
+    2u8
+}
+
+fn source_vm(root: str, args: Vec<str>) -> u8 needs {
+    std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio
+} fails { std.sys.IoError, std.Malformed } {
+    let home = home_dir()
+    if !home.starts_with("/") || home == "/" { return 2u8 }
+    let lock = "$home/.hemlin-vm.lock"
+    let verb = ""
+    let skip = false
+    for arg in args {
+        if skip { skip = false; continue }
+        if arg == "-p" || arg == "--profile" || arg == "--instance" { skip = true; continue }
+        if !arg.starts_with("-") { verb = arg.clone(); break }
+    }
+    let mutations: Vec<str> = ["start", "stop", "restart", "delete", "cluster", "onboard", "clone"]
+    let locked = mutations.contains(verb)
+    if locked {
+        if !absent(lock)? && std.sys.Fs.lstat(lock)?.kind == .Symlink { return 1u8 }
+        let pid = std.sys.Process.pid()
+        let out = std.sys.Process.run_status(hemlin.boot.command_at("", ["/usr/bin/shlock", "-f", lock.clone(), "-p", "$pid"]))?
+        if !exit_ok(out) { std.sys.Stdio.eprintln("Another HemVM operation is active"); return 1u8 }
+    }
+    defer {
+        if locked {
+            let _ = try { std.sys.Fs.remove(lock)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    let built = build_cli(root)?
+    if built != 0u8 { return built }
+    let cmd = hemlin.boot.command_at(root, ["bin/hemvm"])
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    cmd.env = .Some(env_minus(["LIMA_HOME", "LIMA_INSTANCE"]))
+    cmd.timeout_ns = 0u64
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Inherit
+    opts.stdout = .Inherit
+    opts.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, opts)?
+    match child.wait()? { .Code { code } => code, _ => 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2u8
+        }
+        if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+            try {
+                std.sys.Stdio.write_out(std.bytes.of_str(USAGE))?
+                return 0u8
+            } catch { std.sys.IoError { .. } => return 1u8 }
+        }
+        let verb = args[0].clone()
+        let rest: Vec<str> = args.slice(1, args.len())
+        let root = try { std.path.resolve(tool_root()?)? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot locate the checkout"); return 1u8 }
+        }
+        let code = try {
+            if verb == "build" { build_cmd(root, rest)? }
+            else if verb == "vm" { source_vm(root, rest)? }
+            else if verb == "run" { run_cmd(root, rest)? }
+            else if verb == "ci" { ci_cmd(root, rest)? }
+            else if verb == "test" { test_cmd(root, rest)? }
+            else if verb == "guestagent" { pin_guestagent(root)? }
+            else if verb == "in-hemlin" {
+                let mode = "base"
+                for i in 0..rest.len() {
+                    if rest[i] == "--check" { mode = "check" }
+                    else if rest[i] == "--efi" { mode = "efi" }
+                    else { std.sys.Stdio.eprintln("usage: in-hemlin [--check|--efi]"); return 2u8 }
+                }
+                nested_boot(root, mode)?
+            }
+            else if verb == "artifact" { artifact(rest)? }
+            else if verb == "image" {
+                if rest.len() != 3u64 {
+                    std.sys.Stdio.eprintln("usage: image arm64|amd64 REGISTRY_IMAGE LOCAL_NAME:TAG")
+                    return 2u8
+                }
+                image_pin(root, rest[0].clone(), rest[1].clone(), rest[2].clone())?
+            }
+            else if verb == "workspace" { workspace_vm(root, rest)? }
+            else if verb == "de" { desktop(root, rest)? }
+            else if verb == "display-fit" { display_fit()? }
+            else if verb == "share" {
+                let inst = if rest.is_empty() { "hemlin" } else { rest[0].clone() }
+                share_packages(root, inst)?
+            }
+            else if verb == "share-publish" {
+                let inst = if rest.is_empty() { "hemlin" } else { rest[0].clone() }
+                share_publish(root, inst)?
+            }
+            else if verb == "docker" {
+                if rest.len() != 1u64 { return 2u8 }
+                docker_op(root, rest[0].clone())?
+            }
+            else if verb == "guest" {
+                if rest.is_empty() { std.sys.Stdio.eprintln("usage: guest check|ready|build|deploy|smoke|onboard"); return 2u8 }
+                guest_op(root, rest[0].clone())?
+            }
+            else if verb == "cutover" {
+                if rest.len() != 1 {
+                    std.sys.Stdio.eprintln("usage: cutover start|restart|a3-restart|gates|backup|replay|verify|switch|status")
+                    return 2u8
+                }
+                cutover(root, rest[0].clone())?
+            }
+            else if verb == "migrate" && rest.is_empty() { migrate(root)? }
+            else { std.sys.Stdio.eprintln(USAGE); 2u8 }
+        } catch {
+            std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("$kind at $path"); 1u8 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("Invalid UTF-8 in an input"); 1u8 },
+        }
+        code
+    }
+}

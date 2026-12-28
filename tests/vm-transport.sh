@@ -12,6 +12,7 @@ export log="$HOME/calls" master="$HOME/master" portal="$HOME/portal"
 unset LIMA_HOME HEMVM_INSTANCE HEMLIN_INSTANCE
 limactl() {
   case "$*" in
+    'list --format {{.Status}} hemlin') echo Running ;;
     'shell --workdir=/ hemlin ip -4 -o addr show dev eth0 scope global')
       echo "2: eth0 inet $lease/24 scope global eth0" ;;
     'shell --workdir=/ hemlin curl '*)
@@ -58,7 +59,12 @@ kubectl() {
   [[ $* == *'--context hemlin wait --for=condition=Ready node/hemlin '* &&
      $mode != timeout && $mode != existing ]]
 }
-export -f limactl ssh kubectl curl lsof
+mkdir "$HOME/tools"
+for tool in limactl ssh kubectl curl lsof; do
+  { echo '#!/bin/bash'; declare -f "$tool"; echo "$tool \"\$@\""; } > "$HOME/tools/$tool"
+  chmod +x "$HOME/tools/$tool"
+done
+export PATH="$HOME/tools:/usr/bin:/bin"
 for mode in busy duplicate timeout existing success undeployed occupied migrate pod dhcp foreign shared; do
   export mode lease=192.0.2.12
   rm -f "$master" "$portal"
@@ -74,7 +80,7 @@ for mode in busy duplicate timeout existing success undeployed occupied migrate 
   case $mode in success|undeployed|migrate|pod|dhcp) expected=pass ;; esac
   : >"$log"
   echo original >"$vm/kubeconfig"
-  if bash scripts/k3s.sh connect; then
+  if bin/hemvm cluster connect; then
     [[ $expected == pass ]]
     grep -Fxq '    server: https://127.0.0.1:16443' "$vm/kubeconfig"
   else
@@ -98,7 +104,7 @@ for mode in busy duplicate timeout existing success undeployed occupied migrate 
   fi
   if [[ $expected == pass ]]; then
     [[ -f $master && ! -s $master ]]
-    bash scripts/k3s.sh connect
+    bin/hemvm cluster connect
     [[ $(grep -c -- '-fNT' "$log" || true) -le 1 ]]
   fi
   if [[ $mode == duplicate || $mode == busy ]]; then

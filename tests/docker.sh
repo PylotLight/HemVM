@@ -7,7 +7,7 @@ digest=$(printf '%064d' 1)
 cid=$(printf '%064d' 2)
 
 docker() {
-  echo "docker $*" >&3
+  echo "docker $*" >>"$fixture/trace"
   [[ -z ${DOCKER_CONTEXT-}${DOCKER_HOST-}${BUILDX_BUILDER-}${BUILDKIT_HOST-} ]] || exit 33
   case "$*" in
     'context ls --format {{.Name}}')
@@ -20,6 +20,9 @@ docker() {
     '--context hemlin version --format '*|'--context hemlin info --format '*) ;;
     '--context hemlin build --quiet -')
       definition=$(cat)
+      token=$(sed -n 's/.*echo \([^ ]*\) > .*/\1/p' <<< "$definition")
+      [[ -n $token ]]
+      echo "$token" > "$fixture/token"
       [[ $definition == *"echo $token > /www/index.html"* ]] || exit 32
       echo "sha256:$digest" ;;
     '--context hemlin run --detach '*'--publish 127.0.0.1:8080:8080 sha256:'"$digest")
@@ -37,26 +40,40 @@ limactl() {
 }
 
 curl() {
-  echo "curl $*" >&3
+  echo "curl $*" >>"$fixture/trace"
   case "$*" in
     *"--unix-socket ${expected#unix://} "*"http://localhost/_ping")
       if [[ $mode == unavailable ]]; then exit 7; fi
       echo OK ;;
     *"http://127.0.0.1:18080/")
-      if [[ $mode == stale ]]; then echo unrelated; else echo "$token"; fi ;;
+      if [[ $mode == stale ]]; then echo unrelated; else cat "$fixture/token"; fi ;;
     *) exit 30 ;;
   esac
 }
+
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+export fixture digest cid expected
+for tool in curl docker limactl; do
+  { echo '#!/bin/bash'; declare -f "$tool"; echo "$tool \"\$@\""; } > "$fixture/$tool"
+  chmod +x "$fixture/$tool"
+done
 
 exercise() {
   local mode=$1 op=$2 expected_status=$3 rc
   set +e
   trace=$(
-    exec 3>&1 2>&1
+    exec 2>&1
+    export mode PATH="$fixture:/usr/bin:/bin"
+    unset LIMA_HOME LIMA_INSTANCE
+    : > "$fixture/trace"
     export HOME=/mock-home DOCKER_CONTEXT=colima DOCKER_HOST=unix:///wrong HEMLIN_INSTANCE=hemlin
     unset HEMVM_INSTANCE HEMLIN_INSTANCE
     export BUILDX_BUILDER=elsewhere BUILDKIT_HOST=tcp://wrong
-    source scripts/docker.sh "$op"
+    bin/hemvm-tools docker "$op"
+    rc=$?
+    cat "$fixture/trace"
+    exit "$rc"
   )
   rc=$?
   set -e
@@ -85,10 +102,4 @@ exercise ready benchmark 0
 [[ $(grep -c 'ping_seconds' <<<"$trace") == 5 ]]
 exercise ready unknown 2
 
-# The native endpoint has one canonical context name.
-(
-  source scripts/lib-instance.sh
-  [[ $(hemvm_native_context "$expected") == hemlin-native ]]
-  [[ $(hemvm_native_context unix:///other) == hemlin-native ]]
-)
 echo "Docker context, isolation, smoke cleanup and benchmark tests passed"

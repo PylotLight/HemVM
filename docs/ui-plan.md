@@ -12,7 +12,7 @@ Status: 2026-12-27 overnight (qwen shift, astra reviews).
 - The portal is `web/index.html` — one static file served by nasd's C host
   (`GET /`, `HEMLIN_WEB` override, 4 MiB cap). No other asset is served;
   the same file is installed into the OS image (`os/external.mk`,
-  `vm/install.sh`) and tarred into the guest by `scripts/guest.sh deploy`.
+  `vm/install.sh`) and tarred into the guest by `blood run tools -- guest deploy`.
 - API surface at this stage: `/api/health`, `/api/inventory`, `/api/system`,
   `/api/jobs` (GET/POST), `/api/users` (GET/POST/DELETE), `/api/disks`
   (GET/POST/DELETE, candidates carry audit reasons), `/api/shares`
@@ -179,8 +179,8 @@ Contract and suite:
 
 - `bash tests/portal.sh` — 31 static checks (screens, API routes, tokens,
   components, a11y/reduce-transparency); wired as the `portal` stage of
-  `scripts/ci.sh`.
-- `bash scripts/test-host.sh` — C handler suite (users/disks/shares/
+  `blood run tools -- ci`.
+- `blood run tools -- test host` — C handler suite (users/disks/shares/
   onboarding) green against the same daemon build.
-- `bash scripts/guest.sh onboard` — the guest passes end-to-end over the
+- `blood run tools -- guest onboard` — the guest passes end-to-end over the
   redeployed daemon.

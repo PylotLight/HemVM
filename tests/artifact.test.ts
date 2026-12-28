@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync, copyFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, mkdtempSync, rmSync, copyFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 test("signed image acquisition rejects substitution before installation", () => {
   const dir = mkdtempSync(join(tmpdir(), "hemvm-"));
-  const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/artifact.ts"), ...args], { cwd: dir });
+  const run = (...args: string[]) => Bun.spawnSync([join(import.meta.dir, "../bin/hemvm-tools"), "artifact", ...args], { cwd: dir, env: { ...process.env, HEMVM_CHECKOUT: join(import.meta.dir, "..") } });
   try {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     writeFileSync(join(dir, "private"), privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
@@ -22,6 +22,7 @@ test("signed image acquisition rejects substitution before installation", () => 
     writeFileSync(join(dir, "MANIFEST"), manifest);
     expect(run("publish", ".", "private", "release").exitCode).toBe(0);
     expect(existsSync(join(dir, "release/private"))).toBeFalse();
+    expect(run("acquire", "http://invalid", "public", "runtime", "1", "unsafe").exitCode).not.toBe(0);
     expect(run("acquire", "release", "public", "runtime", "1", "verified").exitCode).toBe(0);
     expect(run("sign", ".", "private").exitCode).toBe(0);
     const acquire = (version = "1") => run("acquire", ".", "public", "runtime", version, "installed");
@@ -37,5 +38,83 @@ test("signed image acquisition rejects substitution before installation", () => 
     expect(acquire().stderr.toString()).toContain("Destination already exists");
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+test("offline migration keeps the original ext4 disk and the data inode", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hemvm-state-"));
+  try {
+    const native = join(dir, ".ferritin-vm/native");
+    const tree = join(dir, "tree");
+    mkdirSync(native, {recursive: true});
+    for (const sub of ["lib/ferritin/disks", "lib/ferritin/exports", "lib/rancher/k3s"])
+      mkdirSync(join(tree, sub), {recursive: true});
+    writeFileSync(join(tree, "format"), "ferritin-host-v1\n");
+    writeFileSync(join(tree, "lib/ferritin/state.json"), '"/var/lib/ferritin/disks"\n');
+    writeFileSync(join(tree, "lib/ferritin/disks/demo"), "precious");
+    writeFileSync(join(tree, "lib/ferritin/exports/ferritin.conf"), "ferritin\n");
+    writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 0\n", {mode: 0o700});
+    const env = {HOME: dir, PATH: dir + ":/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin:/usr/sbin:/usr/bin:/bin"};
+    const command = (...argv: string[]) => {
+      const result = Bun.spawnSync(argv, {env, cwd: join(import.meta.dir, "..")});
+      expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
+      return result.stdout.toString().trim();
+    };
+    command("mke2fs", "-q", "-t", "ext4", "-d", tree, join(native, "state.ext4"), "16M");
+    const disk = join(dir, ".hemlin-vm/native/state.ext4");
+    command("bin/hemvm-tools", "migrate");
+    expect(command("debugfs", "-R", "cat /lib/hemlin/disks/demo", disk)).toBe("precious");
+    expect(command("debugfs", "-R", "cat /lib/hemlin/exports/hemlin.conf", disk)).toBe("hemlin");
+    expect(command("debugfs", "-R", "cat /lib/hemlin/state.json", disk)).toBe('"/var/lib/hemlin/disks"');
+    expect(command("debugfs", "-R", "cat /format", disk)).toBe("hemlin-host-v1");
+    expect(command("debugfs", "-R", "cat /lib/ferritin/disks/demo", disk + ".pre-hemlin")).toBe("precious");
+    command("bin/hemvm-tools", "migrate");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cutover preserves binary archives and publishes only complete backups", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hemvm-backup-"));
+  try {
+    for (const sub of ["bin", "nasd"]) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, "nasd/main.blood"), "");
+    const mock = (name: string, body: string) =>
+      writeFileSync(join(dir, "bin", name), "#!/bin/bash\nset -eu\n" + body, { mode: 0o700 });
+    mock("hemvm", '[[ "$*" == "cluster connect" ]]');
+    mock("kubectl", '[[ $fail != cluster ]] && echo "{}"');
+    mock("limactl", `case "$*" in
+      *"docker info"*) echo hemlin ;;
+      *"ss -Htn"*) [[ $fail != sessions ]] ;;
+      *"tar cf"*) [[ $fail != nas ]] && cat "$HOME/data" ;;
+      *) exit 90 ;;
+    esac`);
+    mock("docker", `case "$3" in
+      ps) [[ $fail != ps ]] ;;
+      images) printf "demo:latest\\t123\\t2MB\\n" ;;
+      save) [[ $4 == --output && $6 == demo:latest ]]; cat "$HOME/data" > "$5" ;;
+      volume) if [[ $4 == ls ]]; then echo demo; fi ;;
+      run) cat "$HOME/data" ;;
+      *) exit 91 ;;
+    esac`);
+    const data = Buffer.from([0, 255, 1, 128, 10, 0, 42]);
+    writeFileSync(join(dir, "data"), data);
+    for (const fail of ["ps", "sessions", "nas", "cluster", "none"]) {
+      const backup = join(dir, fail);
+      const result = Bun.spawnSync([join(import.meta.dir, "../bin/hemvm-tools"), "cutover", "backup"], {
+        cwd: dir, env: { PATH: dir + "/bin:/usr/bin:/bin", HOME: dir, HEMVM_CUTOVER_BACKUP: backup, fail },
+      });
+      if (fail !== "none") {
+        expect(result.exitCode).not.toBe(0);
+        expect(existsSync(join(backup, "MANIFEST"))).toBeFalse();
+        continue;
+      }
+      expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
+      for (const name of ["images/all.tar", "volumes/demo.tar", "nas/nas.tar"])
+        expect(readFileSync(join(backup, name))).toEqual(data);
+      expect(Bun.spawnSync(["shasum", "-a", "256", "-c", "MANIFEST"], {cwd: backup}).exitCode).toBe(0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

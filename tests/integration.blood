@@ -154,7 +154,7 @@ priv fn vec_of(rows: Vec<str>) -> Vec<str> { rows.clone() }
 
 priv fn wrapper(home: str, op: str, state: str, code: u8) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let path = std.sys.Env.var("PATH") ?? ""
-    let args: Vec<str> = ["/bin/bash", "scripts/vm.sh"]
+    let args: Vec<str> = ["bin/hemvm-tools", "vm"]
     for arg in op.split_whitespace() { args.push(arg.clone()) }
     execute(args, ["PATH=$home/tools:$path", "HOME=$home", "MOCK_STATE=$state", "MOCK_FAIL=", "LIMA_HOME=/foreign"], code)?.stderr.trim_end().clone()
 }
@@ -322,7 +322,7 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     let k3s_connect: Vec<str> = [
         "limactl shell --workdir=/ hemlin ip -4 -o addr show dev eth0 scope global",
         "limactl shell --workdir=/ hemlin sudo -n cat /etc/rancher/k3s/k3s.yaml",
-        "ssh -F ~/.hemlin-lima-hemlin/hemlin/ssh.config -S ~/.hemlin-lima-hemlin/hemlin/sock/k3s.sock -O forward -L 127.0.0.1:1808...",
+        "ssh -F ~/.hemlin-lima-hemlin/hemlin/ssh.config -S ~/.hemlin-lima-hemlin/hemlin/sock/k3s.sock -O forward -L 127.0.0.1:1644...",
         "ssh -F ~/.hemlin-lima-hemlin/hemlin/ssh.config -S ~/.hemlin-lima-hemlin/hemlin/sock/k3s.sock -O forward -L 127.0.0.1:1808...",
         "ssh -F ~/.hemlin-lima-hemlin/hemlin/ssh.config -S ~/.hemlin-lima-hemlin/hemlin/sock/k3s.sock -O forward -L 127.0.0.1:1808...",
         "ssh -F ~/.hemlin-lima-hemlin/hemlin/ssh.config -S ~/.hemlin-lima-hemlin/hemlin/sock/k3s.sock -O forward -L 127.0.0.1:1808...",
@@ -435,6 +435,12 @@ priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<st
     std.sys.Fs.symlink("$root/README.md", config)?
     expect(wrapper(home, "ssh", "Running", 1)?.contains("Refusing redirected"), "redirected ssh")?
     doctor(home, "hemlin", "Running", disks, "", 1, ["Guest configuration missing or changed"])?
+    for op in ["start", "status", "stop", "delete hemlin", "cluster connect"] {
+        let refused = invoke(home, op, "Running", "", 1)?
+        expect(refused.stderr.contains("Refusing redirected HemVM path"), op)?
+    }
+    std.sys.Fs.remove(config)?
+    std.sys.Fs.write(config, b"# drifted\n")?
     check(home, "start", "Running", [validate.clone(), drift.clone()], "", 1)?
     check(home, "status", "Running", [drift.clone(), "limactl list hemlin"], "", 0)?
     for op in ["stop", "delete hemlin", "cluster connect"] { check(home, op, "Stopped", [drift.clone()], "", 1)? }

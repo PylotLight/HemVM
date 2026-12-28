@@ -7,9 +7,9 @@ active=$(docker context show)
 guest() { limactl shell --workdir=/ hemlin "$@"; }
 case "${1:-}" in
   --restart)
-    bash scripts/guest.sh ready ;;
+    bin/hemvm-tools guest ready ;;
   --disposable)
-    PLATFORM=linux/arm64 bash scripts/run.sh --check
+    PLATFORM=linux/arm64 bin/hemvm-tools run --check
     scratch=$(mktemp -d /private/tmp/hemlin-cycle.XXXXXXXX)
     export LIMA_HOME="$scratch"
     cleanup() {
@@ -57,7 +57,7 @@ if [[ $1 == --disposable ]]; then
   curl -q --noproxy '*' -fsS --max-time 5 --retry 5 --retry-connrefused \
     http://127.0.0.1:18299/api/health | grep -F '"name":"hemlin"'
 else
-  bash scripts/vm.sh smoke
+  bin/hemvm-tools vm smoke
 fi
 [[ $(docker context show) == "$active" ]]
 echo "Reboot, service autostart, guest bind mount, persistence and Docker context passed"

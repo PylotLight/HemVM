@@ -2,7 +2,7 @@
 #
 # One request path, five layers:
 #   Mac (curl 127.0.0.1:18081)
-#     -> SSH tunnel from scripts/k3s.sh connect (-L 127.0.0.1:18081:127.0.0.1:8081)
+#     -> SSH tunnel from bin/hemvm cluster connect (-L 127.0.0.1:18081:127.0.0.1:8081)
 #     -> hemlin VM (lima, VZ aarch64) networking
 #     -> guest OS (k3s node)
 #     -> k3s ServiceLB (svclb pod; netfilter — Lima socket discovery
@@ -13,7 +13,7 @@
 #   limactl copy deploy/nginx.yaml hemlin:/tmp/nginx.yaml
 #   limactl shell hemlin -- sudo k3s kubectl apply -f /tmp/nginx.yaml
 # Reach:
-#   bash scripts/k3s.sh connect   # ensures the 16443/18081/18082 tunnels
+#   bin/hemvm cluster connect   # ensures the 16443/18081/18082 tunnels
 #   curl http://127.0.0.1:18081   # -> nginx welcome page
 #
 # The Service port is 8081 so svclb binds it as a node hostPort that the

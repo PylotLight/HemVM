@@ -15,14 +15,14 @@ ln -s "$HOME" "$scratch/home"
 ln -s "$project" "$scratch/link"
 
 # Guard tests cannot start a VM, even on a regression.
+mkdir "$scratch/guards"
+for tool in docker limactl; do ln -s /usr/bin/false "$scratch/guards/$tool"; done
 reject() {
   local expected=$1 rc=0
   shift
   (
     trap - EXIT
-    limactl() { exit 99; }
-    docker() { exit 99; }
-    source scripts/workspace.sh "$@"
+    PATH="$scratch/guards:/usr/bin:/bin" bin/hemvm-tools workspace "$@"
   ) 2>/dev/null || rc=$?
   [[ $rc == "$expected" ]] || { echo "unexpected status $rc for $*" >&2; exit 1; }
 }
@@ -79,7 +79,7 @@ printf '%s\n' "$token" > "$project/input"
 # Exercise a real host build, then change the source to distinguish the live
 # mount from a copy baked into the image. No pre-existing project is used.
 DOCKER_CONTEXT=invalid DOCKER_HOST=unix:///wrong BUILDX_BUILDER=invalid BUILDKIT_HOST=tcp://wrong \
-  bash scripts/workspace.sh --writable "$scratch/link" -- bash -seu -- "$project" "$token" <<'COMMAND'
+  bin/hemvm-tools workspace --writable "$scratch/link" -- bash -seu -- "$project" "$token" <<'COMMAND'
 [[ $PWD == "$1" && $LIMA_HOME == /private/tmp/fw.* ]]
 [[ $DOCKER_HOST == "unix://$LIMA_HOME/dev/sock/docker.sock" && -z ${DOCKER_CONTEXT-} ]]
 [[ -z ${BUILDX_BUILDER-}${BUILDKIT_HOST-} ]]

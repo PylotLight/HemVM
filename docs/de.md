@@ -10,8 +10,8 @@ option. Everything below is measured on the live guest, not planned.
 
 Repro: set `video.display: vz` in `vm/lima.yaml` (the template is
 headless by default), restart the guest once, then
-`scripts/de.sh install && scripts/de.sh start && scripts/de.sh shot NAME
-&& scripts/de.sh window`.
+`blood run tools -- de install && blood run tools -- de start && blood run tools -- de shot NAME
+&& blood run tools -- de window`.
 
 ## What lima 2.3.2 exposes (the investigation)
 
@@ -83,7 +83,7 @@ wants `render,video,input,tty`. Note also that an ssh ControlMaster
 caches session groups — after a `usermod`, drop the mux or the new
 groups never arrive.)
 
-## The two session shapes (`scripts/de.sh`)
+## The two session shapes (`blood run tools -- de`)
 
 | Shape | Stack | Measured RSS | In the lima window? | Screenshot |
 |---|---|---|---|---|
@@ -155,7 +155,7 @@ point screen (a 3456x2234 Retina panel at 2x): the window is clipped on both
 sides and, being larger than the screen, effectively cannot be dragged back.
 The VZ window is **aspect-locked to the guest scanout**, so resizing it lets
 the width auto-compute; on a 1728x1117 screen a requested 1728x1092 lands at
-1684x1092 and fits entirely on screen. `scripts/display-fit.sh` re-applies
+1684x1092 and fits entirely on screen. `blood run tools -- display-fit` re-applies
 that fit via System Events (the window ignores hand drags); run it after
 `limactl start`. Idempotent. This is a mac-side convenience, not a guest
 change — the scanout itself is untouched.

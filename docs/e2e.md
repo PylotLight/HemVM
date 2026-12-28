@@ -37,14 +37,14 @@ retained namespace without changing the workload exit status.
 
 `tests/e2e-cleanup.sh` is the deferred retry path. It deletes stale
 `hemlin-e2e-*` namespaces with retries and removes `hemlin-e2e-app:*`
-images. `scripts/ci.sh` runs it as the `e2e-cleanup` stage directly after
+images. `blood run tools -- ci` runs it as the `e2e-cleanup` stage directly after
 `e2e`:
 
 ```sh
 bash tests/e2e.sh
 bash tests/e2e-cleanup.sh
 # or both:
-bash scripts/ci.sh e2e e2e-cleanup
+blood run tools -- ci e2e e2e-cleanup
 ```
 
 Use `--keep` when the namespace, images and ServiceLB tunnels should all

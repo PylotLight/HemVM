@@ -9,6 +9,7 @@ record() { printf '%s ' "$1" >> "$root/actions"; }
 uname() { echo 'Darwin arm64'; }
 docker() { exit 99; }
 mktemp() {
+  if [[ $* == '-d /tmp/hemlin.XXXXXXXX' ]]; then /usr/bin/mktemp "$@"; return; fi
   [[ $* == '-d /private/tmp/fw.XXXXXXXX' ]] || exit 99
   mkdir -m 700 "$root/session"
   touch "$root/session/marker"
@@ -24,16 +25,16 @@ limactl() {
       mkdir "$LIMA_HOME/dev"
       cat > "$LIMA_HOME/dev/lima.yaml"
       [[ $scenario != partial ]] || return 22
-      state=Stopped ;;
+      echo Stopped > "$root/state" ;;
     list)
       local src=$expected_project
       [[ $scenario != wrong_source ]] || src=/wrong
-      echo "$state virtiofs $src:$expected_project:true" ;;
+      echo "$(cat "$root/state") virtiofs $src:$expected_project:true" ;;
     start)
       [[ $* == 'start --tty=false dev' ]] || exit 99
       [[ $scenario != start_error ]] || return 23
       [[ $scenario != drift ]] || echo changed >> "$LIMA_HOME/dev/lima.yaml"
-      [[ $scenario == wrong_state ]] || state=Running ;;
+      [[ $scenario == wrong_state ]] || echo Running > "$root/state" ;;
     shell)
       local mode=rw
       [[ $scenario != readonly ]] || mode=ro
@@ -67,4 +68,9 @@ host_command() {
   esac
 }
 export DOCKER_CONTEXT=wrong
-source scripts/workspace.sh --writable "$link" -- host_command
+export scenario root expected_project
+for tool in uname docker mktemp limactl curl host_command; do
+  { echo '#!/bin/bash'; declare -f record "$tool"; echo "$tool \"\$@\""; } > "$root/$tool"
+  chmod +x "$root/$tool"
+done
+PATH="$root:/usr/bin:/bin" bin/hemvm-tools workspace --writable "$link" -- host_command

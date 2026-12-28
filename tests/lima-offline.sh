@@ -141,11 +141,15 @@ fi
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bash scripts/build-cli.sh
+bin/hemvm-tools build cli
 HOME=$(mktemp -d)
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
 export BASH_ENV="$PWD/tests/lima-offline.sh" IMAGES="$HOME/images" HEMVM_CI_STRICT=1
+mkdir "$HOME/tools"
+printf '#!/bin/bash\nlimactl "$@"\n' > "$HOME/tools/limactl"
+chmod +x "$HOME/tools/limactl"
+export PATH="$HOME/tools:$PATH"
 export HEMVM_GUESTAGENT="$HOME/archive.gz"
 export mock_digest=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
 kernel_pin() { sed -n 's/^BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="\([0-9.]*\)"$/\1/p' "$1"; }
@@ -163,7 +167,11 @@ gzip -c "$HOME/agent" > "$HEMVM_GUESTAGENT"
 run_case() {
   local rc=0
   rm -f "$HOME/locked" "$HOME/x86count"
-  scenario=$1 bash "$2" > "$HOME/result" 2>&1 || rc=$?
+  if [[ $2 == guestagent ]]; then
+    scenario=$1 bin/hemvm-tools guestagent > "$HOME/result" 2>&1 || rc=$?
+  else
+    scenario=$1 bash "$2" > "$HOME/result" 2>&1 || rc=$?
+  fi
   if [[ $rc != "$3" ]]; then
     cat "$HOME/result" >&2
     echo "$2 $1 returned $rc, expected $3" >&2
@@ -177,8 +185,9 @@ run_case legacy tests/hemlin-in-hemlin.sh 0
 # Exercise the actual tar stream without relying on the checkout's bin/.
 (
   unset IMAGES
-  mkdir -p "$HOME/checkout"/{bin/os,bin/os-daemon,scripts,tests,vm,os/configs}
-  cp scripts/hemlin-in-hemlin.sh "$HOME/checkout/scripts/"
+  mkdir -p "$HOME/checkout"/{bin/os,bin/os-daemon,nasd,tests,vm,os/configs}
+  touch "$HOME/checkout/nasd/main.blood"
+  ln -s "$PWD/bin/hemvm-tools" "$HOME/checkout/bin/hemvm-tools"
   cp tests/hemlin-in-hemlin.sh "$HOME/checkout/tests/"
   cp vm/lima.yaml "$HOME/checkout/vm/"
   cp os/configs/hemlin_virt_defconfig "$HOME/checkout/os/configs/"
@@ -200,9 +209,9 @@ run_case wrong-peer tests/guestagent-vz.sh 1
 run_case missing-rpc tests/guestagent-vz.sh 1
 run_case truncated-rpc tests/guestagent-vz.sh 1
 run_case stale tests/guestagent-vz.sh 1
-run_case bad-archive scripts/guestagent.sh 1
-run_case good scripts/guestagent.sh 0
+run_case bad-archive guestagent 1
+run_case good guestagent 0
 [[ ! -e $HOME/restarted ]]
-run_case stale scripts/guestagent.sh 0
+run_case stale guestagent 0
 [[ -e $HOME/restarted ]]
-run_case stuck scripts/guestagent.sh 1
+run_case stuck guestagent 1

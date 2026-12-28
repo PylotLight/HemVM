@@ -8,25 +8,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -f "$HOME/.hemlin-lima-hemlin/hemlin/lima.yaml" ]] ||
   { echo "No hemlin guest to clone" >&2; exit 1; }
-name=citest
-source scripts/lib-instance.sh
-home=$(hemvm_home "$name")
-# Idempotent pre-clean: an absent guest deletes with a message, rc 0.
-bash scripts/vm.sh delete "$name" >/dev/null
-rm -rf -- "$home"
-home=$(hemvm_home "$name")
-bash scripts/vm.sh clone hemlin "$name"
+name=citest-$
+home="$HOME/.hemlin-lima-$name"
+[[ ! -e "$home" && ! -L "$home" ]] || exit 1
+bin/hemvm-tools vm clone hemlin "$name"
 [[ -f "$home/$name/lima.yaml" ]] ||
   { echo "Clone left no config behind" >&2; exit 1; }
 cmp vm/lima.yaml "$home/$name/lima.yaml"
-bash scripts/vm.sh list | grep -q "^$name " ||
+bin/hemvm-tools vm list | grep -q "^$name " ||
   { echo "list did not show the named guest" >&2; exit 1; }
-bash scripts/vm.sh profiles | grep -q "^$name " ||
+bin/hemvm-tools vm profiles | grep -q "^$name " ||
   { echo "profiles did not show the named guest" >&2; exit 1; }
 # A config-only clone is Stopped; the verb scopes to its dedicated home.
-bash scripts/vm.sh -p "$name" status | grep -q "$name" ||
+bin/hemvm-tools vm -p "$name" status | grep -q "$name" ||
   { echo "scoped status did not show the guest" >&2; exit 1; }
-bash scripts/vm.sh delete "$name" >/dev/null
+bin/hemvm-tools vm delete "$name" >/dev/null
 [[ -d "$home" ]] ||
   { echo "Delete removed the whole home; the shared Lima state should remain" >&2; exit 1; }
 rm -rf -- "$home"

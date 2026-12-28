@@ -275,7 +275,7 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     if display == "auto" || display == "native" {
         helper = sibling_binary("HemVM.app/Contents/MacOS/HemVM")?
         if display == "auto" { display = if helper.is_empty() { "cocoa" } else { "native" } }
-        require(display != "native" || !helper.is_empty(), "Missing HemVM.app beside hemvm. Run bash scripts/build-cli.sh on macOS or use --display cocoa")?
+        require(display != "native" || !helper.is_empty(), "Missing HemVM.app beside hemvm. Run blood run tools -- build cli on macOS or use --display cocoa")?
     }
     require(display == "native" || display == "cocoa" || display == "windowed" || display == "none",
             "load iso --display must be native, cocoa, windowed or none")?

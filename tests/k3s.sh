@@ -10,8 +10,8 @@ context=$(kubectl config current-context || true)
 config=$HOME/.hemlin-lima-hemlin/hemlin/kubeconfig
 cluster() { kubectl --kubeconfig "$config" --context hemlin "$@"; }
 engine() { docker --context hemlin "$@"; }
-bash scripts/docker.sh connect
-bash scripts/k3s.sh connect
+bin/hemvm-tools docker connect
+bin/hemvm cluster connect
 [[ $(cluster get node hemlin -o jsonpath='{.status.nodeInfo.architecture}') == arm64 ]]
 ns=hemlin-test-$$-$RANDOM
 cluster create namespace "$ns"

@@ -33,8 +33,8 @@ guest_ip() {
   echo "$address"
 }
 
-bash scripts/docker.sh connect
-bash scripts/k3s.sh connect
+bin/hemvm-tools docker connect
+bin/hemvm cluster connect
 node_ip=$(guest_ip)
 
 ns=hemlin-e2e-$$-$RANDOM
@@ -59,7 +59,7 @@ tunnel_up() { # name guest_port host_port
   return 1
 }
 tunnel_down() { # name
-  # -O needs the destination even on macOS ssh (same pattern as scripts/k3s.sh).
+  # -O needs the destination even on macOS ssh (same pattern as bin/hemvm cluster).
   ssh -F "$vm/ssh.config" -S "$vm/sock/e2e-$1.sock" -O exit lima-hemlin >/dev/null 2>&1 || true
   rm -f "$vm/sock/e2e-$1.sock"
 }
