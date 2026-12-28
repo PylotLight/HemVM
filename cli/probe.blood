@@ -49,13 +49,118 @@ priv fn agent_ports(frame: [u8]) -> u64 fails { std.sys.IoError } {
     count
 }
 
-priv fn agent_info() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let input = std.sys.Stdio.read_all_bytes(4194304)?
-    let data = try { std.text.from_hex(input.to_str()?.trim())? } catch {
+// The live probe, adapted from tests/guestagent-vz.sh: the pinned
+// agent binary's vsock listener accepts only the host CID, so a
+// second instance on its unix-socket listener (in a private mount
+// namespace) answers GetInfo locally. Prints exactly one frame line.
+const AGENT_PROBE_SCRIPT: str = r#"set -euo pipefail
+pin=30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c
+exec 9>/run/hemlin-agent.lock
+flock -w 60 9
+got=$(sha256sum /usr/local/bin/lima-guestagent | cut -d " " -f1)
+[[ $got == "$pin" ]] || exit 1
+mount -t tmpfs -o mode=0700,nosuid,nodev tmpfs /run
+tmp=$(mktemp -d /run/frt-agent.XXXXXX)
+/usr/local/bin/lima-guestagent daemon --runtime-dir="$tmp" >/dev/null 2>&1 &
+agent=$!
+cleanup() { kill "$agent" 2>/dev/null || true; wait "$agent" || true; }
+trap cleanup EXIT
+for _ in $(seq 1 50); do [ -S /run/lima-guestagent.sock ] && break; sleep 0.1; done
+[ -S /run/lima-guestagent.sock ] || exit 1
+printf '\000\000\000\000\000' | curl -q --noproxy '*' --http2-prior-knowledge \
+  --unix-socket /run/lima-guestagent.sock --max-time 15 -fsS \
+  -D "$tmp/headers" -o "$tmp/body" -H 'Content-Type: application/grpc' \
+  -H 'te: trailers' --data-binary @- http://localhost/GuestService/GetInfo
+tr -d '\r' < "$tmp/headers" | grep -Ei '^grpc-status:[[:space:]]*0[[:space:]]*$' >/dev/null
+printf 'HEMLIN_GUESTAGENT_FRAME '
+od -An -v -tx1 "$tmp/body" | tr -d ' \n'
+echo
+"#
+
+fn agent_instance_from(flagged: Option<str>, primary: Option<str>, alias: Option<str>) -> Option<str> {
+    match flagged {
+        .Some(name) => .Some(name.clone()),
+        .None => match primary {
+            .Some(name) => match alias {
+                .Some(other) => if other == name { .Some(name.clone()) } else { .None },
+                .None => .Some(name.clone()),
+            },
+            .None => match alias {
+                .Some(name) => .Some(name.clone()),
+                .None => .Some(DEFAULT_INSTANCE.clone()),
+            },
+        },
+    }
+}
+
+// `hemvm agent-info` with a hex GetInfo frame on stdin keeps its
+// original filter contract (tests/guestagent-vz.sh pipes the frame
+// in). With no stdin data (or a terminal) it queries the running
+// guest itself and parses the answer the same way, instead of
+// failing on an empty frame.
+priv fn agent_info(args: Vec<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) {
+        let input = std.sys.Stdio.read_all_bytes(4194304)?
+        let text = try { input.to_str()?.trim().clone() } catch {
+            std.Malformed { .. } => fail invalid("Invalid GetInfo encoding"),
+        }
+        if !text.is_empty() {
+            let data = try { std.text.from_hex(text.clone())? } catch {
+                std.Malformed { .. } => fail invalid("Invalid GetInfo encoding"),
+            }
+            let n = agent_ports(data)?
+            say("HEMLIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=$n")?
+            return
+        }
+    }
+    let flagged: Option<str> = .None
+    let i = 1u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-p" || a == "--profile" || a == "--instance" {
+            if i + 1u64 < args.len() { flagged = .Some(args[i + 1u64].clone()) }
+            i += 1u64
+        } else if a.starts_with("--profile=") {
+            flagged = .Some(a.strip_prefix("--profile=") ?? "")
+        } else if a.starts_with("--instance=") {
+            flagged = .Some(a.strip_prefix("--instance=") ?? "")
+        } else if a.starts_with("-p=") {
+            flagged = .Some(a.strip_prefix("-p=") ?? "")
+        }
+        i += 1u64
+    }
+    let instance = match agent_instance_from(flagged.clone(), std.sys.Env.var("HEMVM_INSTANCE"), std.sys.Env.var("HEMLIN_INSTANCE")) {
+        .Some(name) => name,
+        .None => fail invalid("HEMVM_INSTANCE and HEMLIN_INSTANCE disagree"),
+    }
+    if !valid_name(instance.clone()) { fail invalid("Invalid HemVM instance name") }
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    if home.is_empty() { fail invalid("HOME is not set") }
+    let scope = Scope { instance: instance.clone(), home: home_for(home.clone(), instance.clone()), verbose: 0 }
+    let status = run("limactl", ["list", "--format", "{{.Status}}", instance.clone()], scope)?
+    if !ok(status) || status.stdout.trim() != "Running" { fail invalid("Hemlin guest is not running") }
+    let probe = run("limactl", ["shell", "--workdir=/", instance.clone(), "sudo", "-n", "unshare", "--mount", "--propagation", "private", "bash", "-ec", AGENT_PROBE_SCRIPT.clone()], scope)?
+    if !ok(probe) { fail invalid("Guest agent probe failed") }
+    let frame_hex = ""
+    for line in probe.stdout.lines() {
+        if line.starts_with("HEMLIN_GUESTAGENT_FRAME ") {
+            frame_hex = (line.strip_prefix("HEMLIN_GUESTAGENT_FRAME ") ?? "").trim().clone()
+        }
+    }
+    if frame_hex.is_empty() { fail invalid("Guest agent probe returned no frame") }
+    let data = try { std.text.from_hex(frame_hex.clone())? } catch {
         std.Malformed { .. } => fail invalid("Invalid GetInfo encoding"),
     }
     let n = agent_ports(data)?
-    say("HEMLIN_GUESTAGENT_UNIX_GETINFO_OK instance=isolated local_ports=$n")?
+    say("HEMLIN_GUESTAGENT_UNIX_GETINFO_OK instance=$instance local_ports=$n")?
+}
+
+test "agent-info instance resolution prefers flag, then env, then default" {
+    assert agent_instance_from(.Some("flagged"), .Some("primary"), .Some("alias")) == .Some("flagged")
+    assert agent_instance_from(.None, .Some("primary"), .Some("primary")) == .Some("primary")
+    assert agent_instance_from(.None, .Some("primary"), .Some("alias")) == .None
+    assert agent_instance_from(.None, .None, .Some("alias")) == .Some("alias")
+    assert agent_instance_from(.None, .None, .None) == .Some("hemlin")
 }
 
 test "GetInfo requires a complete frame and a port address" {

@@ -152,13 +152,13 @@ fn discover(root: str) -> Vec<Instance> needs { std.sys.Fs } fails { std.sys.IoE
     out
 }
 
-fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     let instance = scope.instance.clone()
     let home = scope.home.clone()
-    if op == "doctor" { return step("bash", ["cli/doctor.sh"], scope)? }
+    if op == "doctor" { return ops_doctor(scope)? }
     if op == "check" || op == "start" {
-        if !step("bash", ["scripts/guest.sh", "check"], scope)? { return false }
+        if !ops_guest_check(scope)? { return false }
     }
     let dir = std.path.join(home, instance)
     let config = std.path.join(dir, "lima.yaml")
@@ -171,13 +171,10 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         std.sys.Stdio.eprintln("HemVM instance $instance absent")
         return true
     }
-    // vm/lima.yaml ships with the source checkout; a brew-installed
-    // hemvm run from elsewhere has no template to compare against, so
-    // drift is skipped instead of failing the I/O error — ssh, shell,
-    // status and the lifecycle verbs still work off the instance itself.
-    let template = "vm/lima.yaml"
-    let template_present = std.sys.Fs.exists(template)?
-    let same = !exists || !template_present || std.sys.Fs.read_text(config)? == std.sys.Fs.read_text(template)?
+    // The template is the checkout's vm/lima.yaml when one is present
+    // and the embedded copy otherwise (ops.blood), so the drift check
+    // works from any directory, brew installs included.
+    let same = !exists || std.sys.Fs.read_text(config)? == template_text()?
     if !same {
         std.sys.Stdio.eprintln("Instance configuration differs from vm/lima.yaml. Inspect drift before continuing.")
         if op == "status" { return step("limactl", ["list", instance.clone()], scope)? }
@@ -201,7 +198,7 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
             std.sys.Stdio.eprintln("Stop HemVM before deleting its virtual disk")
             return false
         }
-        if !step("bash", ["scripts/k3s.sh", "disconnect"], scope)? { return false }
+        if !ops_k3s_disconnect(scope)? { return false }
         if op == "delete" { return step("limactl", ["delete", "-y", instance.clone()], scope)? }
         if next == .Boot { return true }
         return step("limactl", ["stop", instance.clone()], scope)?
@@ -217,20 +214,20 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         if op == "shell" || op == "ssh" {
             return step_attached("limactl", ["shell", "--workdir=/", instance.clone()], scope)?
         }
-        if op == "benchmark" { return step("bash", ["scripts/docker.sh", "benchmark"], scope)? }
-        if op == "cluster-up" { return step("bash", ["scripts/k3s.sh", "up"], scope)? }
-        if op == "cluster-status" { return step("bash", ["scripts/k3s.sh", "status"], scope)? }
-        if op == "cluster-connect" { return step("bash", ["scripts/k3s.sh", "connect"], scope)? }
-        if op == "onboard" { return step("bash", ["scripts/guest.sh", "onboard"], scope)? }
+        if op == "benchmark" { return ops_docker_benchmark(scope)? }
+        if op == "cluster-up" { return ops_k3s_up(scope)? }
+        if op == "cluster-status" { return ops_k3s_status(scope)? }
+        if op == "cluster-connect" { return ops_k3s_connect(scope)? }
+        if op == "onboard" { return ops_onboard(scope)? }
         if op != "smoke" { return false }
-        return step("bash", ["scripts/guest.sh", "smoke"], scope)? && step("bash", ["scripts/docker.sh", "smoke"], scope)?
+        return ops_guest_smoke(scope)? && ops_docker_smoke(scope)?
     }
-    if next == .Create && !step("limactl", ["start", "-y", "--timeout=10m", "--name=$instance", "vm/lima.yaml"], scope)? { return false }
+    if next == .Create && !ops_create_instance(scope)? { return false }
     if next == .Boot && !step("limactl", ["start", "-y", "--timeout=10m", instance.clone()], scope)? { return false }
-    if !step("bash", ["scripts/guest.sh", "ready"], scope)? { return false }
-    if !step("bash", ["scripts/docker.sh", "connect"], scope)? { return false }
-    if !step("bash", ["scripts/build-in-guest.sh"], scope)? { return false }
-    step("bash", ["scripts/guest.sh", "deploy"], scope)? && step("bash", ["scripts/guest.sh", "smoke"], scope)?
+    if !ops_ready(scope)? { return false }
+    if !ops_docker_connect(scope)? { return false }
+    if !ops_build_in_guest(scope)? { return false }
+    ops_deploy(scope)? && ops_guest_smoke(scope)?
 }
 
 priv fn column(s: str, width: u64) -> str {
@@ -257,8 +254,8 @@ fn template_value(text: str, key: str) -> Option<str> {
 
 // The pinned template is the fallback for guests lima cannot describe
 // (stopped, absent, or a failed query).
-fn template_defaults() -> Template needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let text = if std.sys.Fs.exists("vm/lima.yaml")? { std.sys.Fs.read_text("vm/lima.yaml")? } else { "" }
+fn template_defaults() -> Template needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let text = template_text()?
     Template {
         arch: template_value(text, "arch").unwrap_or("aarch64"),
         cpus: template_value(text, "cpus").unwrap_or("2"),
@@ -494,7 +491,7 @@ priv fn flag_agrees(flagged: Option<str>, name: str) -> bool {
 }
 
 // Validate, enforce the dedicated LIMA_HOME, then run the state machine.
-fn scoped_manage(op: str, root: str, instance: str, verbose: u8) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn scoped_manage(op: str, root: str, instance: str, verbose: u8) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     if !valid_name(instance) {
         usage()
