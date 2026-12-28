@@ -42,28 +42,35 @@ priv fn image_field(lines: Vec<str>, key: str) -> str fails { std.sys.IoError } 
             require(!value.is_empty(), "Empty $key in image manifest")?
         }
     }
-    require(!value.is_empty(), "Missing $key in image manifest. Build a fresh nas-full image")?
+    require(!value.is_empty(), "Missing $key in image manifest. Build a fresh image")?
     value
 }
 
 priv fn native_payload(lines: Vec<str>) -> bool fails { std.sys.IoError } {
     require(image_field(lines, "product")? == "hemlin-os" && image_field(lines, "arch")? == "aarch64" &&
-            image_field(lines, "format")? == "ext2" && image_field(lines, "target")? == "nas-full",
-            "Native portal access needs a Hemlin ARM64 nas-full image")?
+            image_field(lines, "format")? == "ext2", "Expected a Hemlin ARM64 ext2 image")?
     let profile = image_field(lines, "profile")?
-    require(profile == "nas-full" || profile == "runtime", "Unsupported NAS profile")?
-    let expected = "kernel+rootfs+ssh+nasd+portal"
-    if profile == "runtime" { expected = "$expected+docker+k3s" }
+    require((profile == "nas-full" || profile == "runtime") && image_field(lines, "target")? == profile,
+            "Expected matching nas-full or runtime target and profile")?
+    let expected = if profile == "runtime" { "kernel+rootfs+ssh+docker+k3s" } else { "kernel+rootfs+ssh+nasd+portal" }
     let payload = image_field(lines, "payload")?
-    require(payload == expected || payload == "$expected+thorn", "NAS payload does not match profile")?
+    require(payload == expected || payload == "$expected+thorn", "Image payload does not match profile")?
     profile == "runtime"
 }
 
 priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let manifest = load("$images/MANIFEST")?.lines()
     let runtime = native_payload(manifest)?
+    let profile = image_field(manifest, "profile")?
+    if std.sys.Fs.exists("$work/state.ext4")? {
+        require(std.sys.Fs.exists("$work/profile")? && load("$work/profile")?.trim() == profile,
+                "Unidentified or different state profile. Select a fresh --instance directory")?
+    }
+    // Validate both candidates before replacing either installed file.
+    let staged = capture(["mktemp", "-d", "$work/.image.XXXXXXXX"])?.trim()
+    defer clean(staged)
     for name in ["Image", "rootfs.ext2"] {
-        let dst = "$work/$name"
+        let dst = "$staged/$name"
         std.sys.Fs.copy_file("$images/$name", dst)?
         let digest = file_hash(dst)?
         let count = 0u64
@@ -75,25 +82,54 @@ priv fn prepare_vm(images: str, work: str, size: str) -> bool needs { std.sys.Pr
         }
         require(count == 1, "Expected exactly one digest for $name")?
     }
-    let product = image_product(work)?
+    let product = image_product(staged)?
     let daemon = "/usr/bin/${product}-nasd"
-    let portal = "/usr/share/$product/web/index.html"
+    let portal = "/usr/share/$product/web/portal/index.html"
     let payload = image_field(manifest, "payload")?
-    let embedded = debug(work, "cat /usr/share/hemlin/MANIFEST", false)?
-    require(embedded.trim() == "target=nas-full\npayload=$payload", "Image and deploy manifests disagree")?
-    let files: Vec<str> = [daemon, portal, "/etc/init.d/S96host", "/usr/libexec/hemlin-reconcile",
-                           "/usr/libexec/hemlin-restore-nas"]
+    let embedded = debug(staged, "cat /usr/share/hemlin/MANIFEST", false)?
+    require(embedded.trim() == "target=$profile\npayload=$payload", "Image and deploy manifests disagree")?
+    let files: Vec<str> = ["/etc/init.d/S96host", "/usr/libexec/hemlin-reconcile"]
+    let nas = [daemon, portal, "/usr/libexec/hemlin-restore-nas"]
     if payload.ends_with("+thorn") { files.push("/usr/bin/thorn") }
     if runtime {
+        for file in nas {
+            require(!debug(staged, "stat $file", false)?.contains("Inode:"), "Unexpected NAS file in runtime: $file")?
+        }
         for file in ["/usr/bin/dockerd", "/usr/bin/docker", "/usr/bin/k3s", "/usr/libexec/hemlin-workloads"] {
             files.push(file.clone())
         }
+    } else {
+        for file in nas { files.push(file.clone()) }
     }
     for file in files {
-        require(debug(work, "stat $file", false)?.contains("Type: regular"), "Image lacks $file")?
+        require(debug(staged, "stat $file", false)?.contains("Type: regular"), "Image lacks $file")?
     }
+    if !std.sys.Fs.exists("$work/state.ext4")? { save("$work/profile", "$profile\n")? }
     prepare_state(work, size)?
+    for name in ["Image", "rootfs.ext2"] {
+        std.sys.Fs.rename("$staged/$name", "$work/$name")?
+    }
     runtime
+}
+
+test "invalid upgrades and profile switches preserve installed images and state" {
+    provide { std.sys.Host } {
+        let work = scratch()?
+        defer clean(work)
+        let images = "$work/release"
+        std.sys.Fs.create_dir(images)?
+        save("$work/Image", "installed")?
+        save("$work/state.ext4", "state")?
+        save("$images/Image", "candidate")?
+        save("$images/MANIFEST", "product=hemlin-os\narch=aarch64\nformat=ext2\ntarget=runtime\nprofile=runtime\npayload=kernel+rootfs+ssh+docker+k3s\nsha256 Image wrong\n")?
+        for previous in ["", "nas-full", "runtime"] {
+            if !previous.is_empty() { save("$work/profile", previous)? }
+            let refused = try { let _ = prepare_vm(images, work, "64M")?; false }
+                catch { std.sys.IoError { path, .. } => if previous == "runtime" { path.contains("Manifest mismatch") } else { path.contains("state profile") } }
+            assert refused
+            assert load("$work/Image")? == "installed" && load("$work/state.ext4")? == "state"
+        }
+    }
 }
 
 // The installed formula supplies an absolute path. Source builds put
@@ -135,7 +171,7 @@ priv fn guest_ip(log: str) -> str fails { std.sys.IoError } {
         }
         return ip
     }
-    fail invalid("Guest did not report portal readiness")
+    fail invalid("Guest did not report host readiness")
 }
 
 priv fn poweroff(mut guest: std.sys.IoChild) fails { std.sys.IoError } {
@@ -148,8 +184,10 @@ priv fn poweroff(mut guest: std.sys.IoChild) fails { std.sys.IoError } {
 priv fn forward_args(work: str, ip: str, runtime: bool, probe: bool) -> Vec<str> {
     let ssh = ssh_args(work)
     ssh.push("-NT")
-    ssh.push("-L")
-    ssh.push(if probe { "./portal.sock:127.0.0.1:8199" } else { "127.0.0.1:28199:127.0.0.1:8199" })
+    if !runtime {
+        ssh.push("-L")
+        ssh.push(if probe { "./portal.sock:127.0.0.1:8199" } else { "127.0.0.1:28199:127.0.0.1:8199" })
+    }
     if runtime {
         for forward in ["127.0.0.1:28080:127.0.0.1:8080", "127.0.0.1:28081:$ip:8081",
                         "127.0.0.1:28082:$ip:8082", "127.0.0.1:26443:127.0.0.1:6443",
@@ -256,13 +294,15 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     }
     let base = if probe { "http://localhost" } else { "http://127.0.0.1:28199" }
     let local = if probe { sock.clone() } else { "" }
-    require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
-    let page = request(work, "$base/", local)?.ascii_lower_str()
-    require(page.contains("hemlin"), "Missing portal page")?
+    if !runtime {
+        require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
+        let page = request(work, "$base/", local)?.ascii_lower_str()
+        require(page.contains("/portal/assets/live."), "Missing Blood portal page")?
+    }
     let ping = if runtime { request(work, "http://localhost/_ping", sock)? } else { "" }
     require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
     if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
-    say("Portal $base")?
+    if !runtime { say("Portal $base")? }
     if runtime {
         publish_clients(work, yaml, ping)?
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
@@ -284,7 +324,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
 
 priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime: bool,
                   phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
-    let log = watch_console(watch, mut guest, BOOT_OK, true, runtime, "BOOTTIMING")?
+    let log = watch_console(watch, mut guest, BOOT_OK, !runtime, runtime, "BOOTTIMING")?
     let ip = guest_ip(log)?
     enroll(work, log)?
     if mode != "run" {
@@ -402,6 +442,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     } else {
         let work = scratch()?
         defer clean(work)
+        require(!native_payload(load("$images/MANIFEST")?.lines())?, "Use native qualify for runtime images")?
         let _ = prepare_vm(images, work, "64M")?
         for marker in ["HEMLIN_STATE_WRITTEN", "HEMLIN_STATE_VERIFIED"] {
             native_boot(work, mode, false, marker, "")?
@@ -421,6 +462,8 @@ test "portal rejects missing fields, errors and malformed JSON" {
 test "runtime forwards are local and scoped to the new VM" {
     let forwards = forward_args("/tmp/instance", "192.0.2.4", true, false)
     assert forwards.contains("./docker.sock:/var/run/docker.sock")
+    assert !forwards.contains("127.0.0.1:28199:127.0.0.1:8199")
+    assert forward_args("/tmp/test", "192.0.2.4", false, false).contains("127.0.0.1:28199:127.0.0.1:8199")
     assert forwards.contains("127.0.0.1:26443:127.0.0.1:6443")
     assert forwards.contains("127.0.0.1:28081:192.0.2.4:8081")
     assert kube_config("server: https://127.0.0.1:6443")? == "server: https://127.0.0.1:26443"
@@ -437,10 +480,11 @@ test "missing image fails before first setup creates the instance" {
 }
 
 test "runtime boot refuses missing and out-of-order markers" {
-    let log = "HEMLIN_DOCKER_READY\nHEMLIN_K3S_READY\nHEMLIN_ABI_OK\nHEMLIN_INVENTORY_OK\nHEMLIN_BLOOD_OK\nHEMLIN_BOOT_OK\n"
-    for bad in [log.replace("HEMLIN_K3S_READY", ""), log.replace("HEMLIN_BLOOD_OK", ""),
-                log.replace("HEMLIN_ABI_OK\nHEMLIN_INVENTORY_OK", "HEMLIN_INVENTORY_OK\nHEMLIN_ABI_OK")] {
-        let refused = try { let _ = ready(bad, BOOT_OK, true, true)?; false } catch { std.sys.IoError { .. } => true }
+    let log = "HEMLIN_DOCKER_READY\nHEMLIN_K3S_READY\nHEMLIN_BOOT_OK\n"
+    assert ready(log, BOOT_OK, false, true)?
+    for bad in [log.replace("HEMLIN_K3S_READY", ""), log.replace("HEMLIN_DOCKER_READY", ""),
+                "HEMLIN_K3S_READY\nHEMLIN_DOCKER_READY\nHEMLIN_BOOT_OK\n"] {
+        let refused = try { let _ = ready(bad, BOOT_OK, false, true)?; false } catch { std.sys.IoError { .. } => true }
         assert refused
     }
 }
@@ -463,13 +507,16 @@ test "guest IP may change while the enrolled host key stays fixed" {
     }
 }
 
-test "native accepts only complete NAS images and never upgrades a base image" {
+test "native accepts separate NAS and runtime images and rejects mixed payloads" {
     let meta = "product=hemlin-os\narch=aarch64\nformat=ext2\ntarget=nas-full\n"
     let nas = "${meta}profile=nas-full\npayload=kernel+rootfs+ssh+nasd+portal"
     assert !native_payload(nas.lines())?
-    assert native_payload(nas.replace("profile=nas-full", "profile=runtime").replace("+portal", "+portal+docker+k3s").lines())?
+    let runtime = nas.replace("nas-full", "runtime").replace("+nasd+portal", "+docker+k3s")
+    assert native_payload(runtime.lines())?
+    assert native_payload("$runtime+thorn".lines())?
     for bad in ["variant=base", "$nas\ntarget=nas-full", nas.replace("target=nas-full", "target=cloud-base"),
-                nas.replace("+portal", ""), nas.replace("profile=nas-full", "profile=runtime")] {
+                nas.replace("+portal", ""), nas.replace("profile=nas-full", "profile=runtime"),
+                runtime.replace("+docker", "+nasd+portal+docker"), runtime.replace("target=runtime", "target=nas-full")] {
         let refused = try { let _ = native_payload(bad.lines())?; false } catch { std.sys.IoError { .. } => true }
         assert refused
     }

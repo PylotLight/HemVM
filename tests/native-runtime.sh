@@ -46,7 +46,6 @@ case $(engine info --format '{{.Name}}') in
 esac
 [[ $(engine run --rm --network none busybox:1.37.0-musl uname -m) == aarch64 ]]
 cluster wait --for=condition=Ready node/hemlin --timeout=60s
-curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:28199/api/health | grep -E '"name":"hemlin"'
 ns="hemlin-native-${token:-$$-$RANDOM}"
 volume="$ns-data"
 if [[ $phase == verify ]]; then
@@ -81,4 +80,4 @@ if [[ $phase == verify ]]; then
     cluster delete namespace "$ns" --timeout=120s
     engine volume rm "$volume"
 fi
-echo 'Native Docker, portal, k3s and ServiceLB passed'
+echo 'Native Docker, k3s and ServiceLB passed'
