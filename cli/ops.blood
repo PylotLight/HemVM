@@ -595,11 +595,13 @@ fn ops_doctor_disk_report(text: str) -> Option<str> {
         }
         let candidates = doc.field("candidates")?
         if candidates.kind()? != .Array { return .None }
-        // opt_field conflates absent with null; field() raises Bad
-        // (caught by the outer handler) only when the key is absent,
-        // which is exactly the jq has/candidates_error distinction.
+        // The jq contract: a non-null candidates_error keeps the
+        // unmounted line and reports the audit as unavailable; an
+        // absent key fails the whole response (jq has() guard).
         let err = doc.field("candidates_error")?
-        if err.kind()? != .Null { return .None }
+        if err.kind()? != .Null {
+            return .Some("Unmounted managed disks: $unmounted\nDisk audit unavailable")
+        }
         let total = 0u64
         let groups: Vec<ReasonCount> = Vec.new()
         loop {
@@ -715,6 +717,7 @@ test "doctor disk report mirrors the jq shape" {
     assert ops_doctor_disk_report("[1,2]") == .None
     assert ops_doctor_disk_report(r#"{"disks":[],"candidates":[]}"#) == .None
     assert ops_doctor_disk_report("not json") == .None
+    assert ops_doctor_disk_report(r#"{"disks":[{"name":"x","mounted":false}],"candidates":[],"candidates_error":"boom"}"#) == .Some("Unmounted managed disks: 1\nDisk audit unavailable")
 }
 
 // --- environment and process plumbing -----------------------------------
@@ -773,13 +776,21 @@ fn ops_wait_child(mut child: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Pr
 // Pump a producer's stdout into a consumer's stdin (the tar pipelines
 // the bash scripts built), optionally redirecting the consumer's
 // stdout to a file. Both must exit 0.
-fn ops_pump(producer_cmd: std.sys.Command, consumer_cmd: std.sys.Command, stdout_file: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
-    let popts = std.sys.SpawnOptions.piped()
-    popts.stdin = .Null
-    popts.stdout = .Capture
-    popts.stderr = .Inherit
-    let producer = std.sys.spawn_io(producer_cmd, popts)?
-    defer std.sys.IoChild.abort(move producer)
+// Two-phase pipe: run the producer to completion into a payload file
+// (its stderr echo lands first, matching the bash pipeline's visible
+// order), then feed the payload to the consumer's stdin. The consumer's
+// stdout goes to stdout_file when given, else inherits.
+fn ops_pump(producer_cmd: std.sys.Command, consumer_cmd: std.sys.Command, stdout_file: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let work = scratch()?
+    defer clean(work)
+    let payload = "$work/payload"
+    let pcmd = producer_cmd
+    pcmd.stdout = .File { path: payload.clone(), append: false }
+    pcmd.stderr = .Inherit
+    pcmd.timeout_ns = 720000000000u64
+    let pstatus = std.sys.Process.run_status(pcmd)?
+    if pstatus.timed_out || pstatus.status != (std.sys.Exit.Code { code: 0 }) { return false }
+    let data = std.bytes.Bytes.from_vec(std.sys.Fs.read(payload)?)
     let copts = std.sys.SpawnOptions.piped()
     copts.stdin = .Pipe
     copts.stderr = .Inherit
@@ -790,31 +801,14 @@ fn ops_pump(producer_cmd: std.sys.Command, consumer_cmd: std.sys.Command, stdout
     }
     let consumer = std.sys.spawn_io(consumer_cmd, copts)?
     defer std.sys.IoChild.abort(move consumer)
-    let broken = false
-    loop {
-        let block = std.bytes.Bytes.new()
-        let n = try { producer.read_stdout_within(mut block, 1000000000u64)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue,
-            _ => ?,
-        }
-        if n == 0u64 {
-            if producer.try_wait()? is .Some { break }
-            continue
-        }
-        let wrote = try { consumer.write_all(block.view_of())?; true } catch {
-            std.sys.IoError { kind: .BrokenPipe, .. } => false,
-            _ => ?,
-        }
-        if !wrote { broken = true; break }
+    let wrote = try { consumer.write_all(data.view_of())?; true } catch {
+        std.sys.IoError { kind: .BrokenPipe, .. } => false,
+        _ => ?,
     }
-    let pcode = if broken {
-        std.sys.Exit.Signal { number: 0 }
-    } else {
-        ops_wait_child(mut producer)?
-    }
+    if !wrote { return false }
     consumer.close_stdin()
     let ccode = ops_wait_child(mut consumer)?
-    !broken && pcode == std.sys.Exit.Code { code: 0 } && ccode == std.sys.Exit.Code { code: 0 }
+    ccode == std.sys.Exit.Code { code: 0 }
 }
 
 // --- checkout and template resolution -----------------------------------
@@ -1312,9 +1306,9 @@ fn ops_k3s_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         }
         for port in ["8081", "8082", "8083"] {
             let spec = "127.0.0.1:1$port:127.0.0.1:$port"
-            let forwarded = ops_tunnel(scope.clone(), ["-O", "forward", "-L", spec.clone()], false)?
+            let forwarded = ops_tunnel(scope.clone(), ["-O", "forward", "-L", spec.clone()], true)?
             if ok(forwarded) { continue }
-            let cancelled = ops_tunnel(scope.clone(), ["-O", "cancel", "-L", "127.0.0.1:1$port:$guest_ip:$port"], false)?
+            let cancelled = ops_tunnel(scope.clone(), ["-O", "cancel", "-L", "127.0.0.1:1$port:$guest_ip:$port"], true)?
             if ok(cancelled) {
                 let retried = ops_tunnel(scope.clone(), ["-O", "forward", "-L", spec.clone()], true)?
                 if !ok(retried) {
@@ -1396,7 +1390,7 @@ fn ops_k3s_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
 
 fn ops_tunnel_exit_quiet(scope: Scope) needs { std.sys.Process, std.sys.Stdio, std.sys.Env } {
     try {
-        let _ = ops_tunnel(scope.clone(), ["-O", "exit"], false)?
+        let _ = ops_tunnel(scope.clone(), ["-O", "exit"], true)?
     } catch { std.sys.IoError { .. } => {} }
 }
 
@@ -1460,15 +1454,16 @@ fn ops_build_in_guest(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs,
     let stage = capture(["mktemp", "$root/bin/.hemlin-nasd.XXXXXXXX"])?.trim().clone()
     defer unlink_quiet(stage.clone())
     let tar_args: Vec<str> = ["-cf", "-"]
-    let found = false
+    let inputs: Vec<str> = Vec.new()
     for entry in std.sys.Fs.list("$root/nasd")? {
         if entry.kind is .Dir { continue }
         if nasd_input_ok(entry.name.clone()) {
-            tar_args.push("nasd/${entry.name}")
-            found = true
+            inputs.push("nasd/${entry.name}")
         }
     }
-    if !found {
+    inputs.sort_by_key { path => path.clone() }
+    for input in inputs { tar_args.push(input.clone()) }
+    if inputs.is_empty() {
         std.sys.Stdio.eprintln("No nasd build inputs found under $root/nasd")
         return false
     }
@@ -1632,7 +1627,7 @@ fn ops_doctor(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys
     match report {
         .Some(text) => {
             std.sys.Stdio.write_out("$text\n")?
-            if !text.starts_with("Unmounted managed disks: 0\n") && text != "Unmounted managed disks: 0" {
+            if !text.starts_with("Unmounted managed disks: 0\nDisk audit: ") {
                 result = false
             }
         },
