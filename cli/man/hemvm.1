@@ -126,7 +126,19 @@ drives the vendored Thorn package store through Thorn's library API
 .BR search ,
 .B info
 and
-.BR versions ,
+.BR versions .
+Use
+.B lock DIR
+to pin project.js, then
+.BR "build DIR" ", " "pack DIR CACHE" " or " "sync DIR" .
+Only sync replaces the user profile. Use update DIR to refresh pins.
+Lock, update, build and pack accept \-\-platform (e.g. linux-arm64).
+Restore with
+.B restore CACHE SHA256
+using a trusted index digest. Build, pack, restore, lock, update and gc
+report JSON on stdout. gc previews by default; gc \-\-apply removes unused
+records while protecting both profiles. refresh uses THORN_REGISTRY_URL.
+Configure the engine
 with
 .B \-\-home
 (store directory),

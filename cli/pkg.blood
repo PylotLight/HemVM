@@ -13,7 +13,7 @@ namespace hemvm.cli
 // (~/.local/share/thorn), so a store built by the Thorn CLI is this
 // verb's store and vice versa.
 
-const PKG_USAGE: str = "usage: hemvm pkg <verb> [packages] [options]\n\nThorn package store verbs:\n  list                 List installed packages\n  install NAME...      Install packages (name or name@version)\n  uninstall NAME...    Remove packages from the profile\n  rollback             Swap back to the previous profile\n  search TERM          Search the registry\n  info NAME            Show one package (name or name@version)\n  versions NAME        List the releases a package has\n\nOptions:\n  --home DIR           Store directory (default $$HOME/.local/share/thorn)\n  --bin DIR            Profile bin directory (default $$HOME/.local/bin)\n  --registry DIR       Local registry checkout (mirror / air-gap)\n  --offline            Fetch nothing: registry + cache only\n  --quiet, -q          Warnings only\n  --help, -h           Show this help\n\nEnvironment: HEMVM_THORN_HOME / HEMLIN_THORN_HOME (then THORN_HOME),\nHEMVM_THORN_BIN, HEMVM_THORN_REGISTRY / HEMLIN_THORN_REGISTRY (then\nTHORN_REGISTRY), HEMVM_THORN_OFFLINE, HEMVM_THORN_CORES.\nExit codes mirror thorn: 2 usage, 3 build failure, 130 cancelled, 1 other.\n"
+const PKG_USAGE: str = "usage: hemvm pkg <verb> [packages] [options]\n\nThorn package store verbs:\n  list                 List installed packages\n  install NAME...      Install packages (name or name@version)\n  uninstall NAME...    Remove packages from the profile\n  rollback             Swap back to the previous profile\n  search TERM          Search the registry\n  info NAME            Show one package (name or name@version)\n  versions NAME        List the releases a package has\n  refresh              Update the registry from THORN_REGISTRY_URL\n  lock PROJECT         Pin project.js inputs into thorn.lock\n  update PROJECT       Refresh project pins\n  build PROJECT        Build locked outputs (JSON)\n  sync PROJECT         Replace local profile from a locked project\n  pack PROJECT CACHE   Export locked closure and index digest (JSON)\n  restore CACHE SHA256 Verify and restore from directory or HTTPS (JSON)\n  gc [--apply]         Preview unused records; --apply deletes them\n\nOptions:\n  --platform TARGET    Cross target for lock, update, build and pack\n  --home DIR           Store directory (default $$HOME/.local/share/thorn)\n  --bin DIR            Profile bin directory (default $$HOME/.local/bin)\n  --registry DIR       Local registry checkout (mirror / air-gap)\n  --offline            Disable downloads (local builds still possible)\n  --quiet, -q          Warnings only on stderr; results on stdout\n  --help, -h           Show this help\n\nEnvironment: HEMVM_THORN_HOME / HEMLIN_THORN_HOME (then THORN_HOME),\nHEMVM_THORN_BIN, HEMVM_THORN_REGISTRY / HEMLIN_THORN_REGISTRY (then\nTHORN_REGISTRY), HEMVM_THORN_OFFLINE, HEMVM_THORN_CORES.\nExit codes mirror thorn: 2 usage, 3 build failure, 130 cancelled, 1 other.\n"
 
 // HEMVM_* wins over the HEMLIN_* alias; both present and different is a
 // usage error. Neither present is "" (the caller falls back).
@@ -103,14 +103,14 @@ priv layer PkgRenderer: thorn.Events needs { std.sys.Stdio } {
             .Restored => "restored $name",
             .Reuse => "reuse    $name",
         }
-        let _ = try std.sys.Stdio.write_out("$line\n")
+        std.sys.Stdio.eprintln(line)
     }
 }
 
 priv layer PkgQuietRenderer: thorn.Events needs { std.sys.Stdio } {
     fn emit(update: thorn.Progress) {
         if update.phase is .Warning {
-            let _ = try std.sys.Stdio.write_out("thorn: ${update.message}\n")
+            std.sys.Stdio.eprintln("thorn: ${update.message}")
         }
     }
 }
@@ -165,13 +165,58 @@ priv fn pkg_show_versions(name: str, idx: thorn.Versions) needs { std.sys.Stdio 
     for alias in idx.aliases { std.sys.Stdio.write_out("${alias.name} → ${alias.version}\n")? }
 }
 
-priv fn pkg_run(verb: str, packages: Vec<str>, settings: PkgSettings)
+priv fn pkg_run(verb: str, packages: Vec<str>, settings: PkgSettings, platform: str, apply: bool)
     needs { thorn.Machine } fails { thorn.Problem, std.sys.IoError } {
+    let cross = verb == "lock" || verb == "update" || verb == "build" || verb == "pack"
+    if platform != "" && !cross { fail thorn.fault(.Usage, "--platform needs lock, update, build or pack", "") }
+    if apply && verb != "gc" { fail thorn.fault(.Usage, "--apply needs gc", "") }
+    let mirror = pkg_env_choice("HEMVM_THORN_REGISTRY_URL", "HEMLIN_THORN_REGISTRY_URL")?
+    if mirror == "" { mirror = std.sys.Env.var("THORN_REGISTRY_URL").unwrap_or("https://github.com/anomalyco/thorn-packages.git") }
     let engine = thorn.open(thorn.Options {
         home: settings.home.clone(), bin: settings.bin.clone(), registry: settings.registry.clone(),
+        registry_url: mirror,
         offline: settings.offline, cores: settings.cores, cancel_on_signal: true,
     })?
-    if verb == "list" {
+    if cross || verb == "sync" {
+        if verb == "pack" {
+            if packages.len() != 2 { fail thorn.fault(.Usage, "usage: hemvm pkg pack PROJECT CACHE", "") }
+        } else if packages.len() != 1 { fail thorn.fault(.Usage, "usage: hemvm pkg $verb PROJECT", "") }
+        let project = packages[0].clone()
+        let target = thorn.Target { directory: project.clone(), recipe: "project.js", platform: platform.clone() }
+        if verb == "lock" {
+            let result = engine.lock(target)?
+            std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        } else {
+            if !std.sys.Fs.exists("$project/thorn.lock")? {
+                fail thorn.fault(.Unlocked, "missing thorn.lock", "run hemvm pkg lock $project")
+            }
+            if verb == "update" {
+                let result = engine.update(target, "")?
+                std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+            } else if verb == "sync" {
+                let changes = engine.sync(target)?
+                pkg_show_changes(changes, settings.bin)?
+            } else if verb == "build" {
+                let result = engine.build(target)?
+                std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+            } else {
+                let result = engine.pack(packages[1], target)?
+                std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+            }
+        }
+    } else if verb == "restore" {
+        if packages.len() != 2 { fail thorn.fault(.Usage, "usage: hemvm pkg restore CACHE SHA256", "") }
+        let result = engine.restore(packages[0], packages[1])?
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    } else if verb == "refresh" {
+        if packages.len() != 0 { fail thorn.fault(.Usage, "usage: hemvm pkg refresh", "") }
+        let revision = engine.refresh()?
+        std.sys.Stdio.write_out("$revision\n")?
+    } else if verb == "gc" {
+        if packages.len() != 0 { fail thorn.fault(.Usage, "usage: hemvm pkg gc [--apply]", "") }
+        let entries = engine.gc(apply)?
+        std.sys.Stdio.write_out("${std.json.encode(entries)}\n")?
+    } else if verb == "list" {
         if packages.len() != 0 { fail thorn.fault(.Usage, "usage: hemvm pkg list", "") }
         let installed = engine.list()?
         pkg_show_list(installed)?
@@ -210,13 +255,20 @@ priv fn pkg_dispatch(args: Vec<str>) -> u8 needs { thorn.Machine } {
     let bin_flag: Option<str> = .None
     let registry_flag: Option<str> = .None
     let offline = false
+    let apply = false
+    let platform = ""
     let help = false
     let malformed = false
     let positional: Vec<str> = Vec.new()
     let i = 1u64
     while i < args.len() {
         let a = args[i].clone()
-        if a == "--home" || a == "--bin" || a == "--registry" {
+        if a == "--apply" { apply = true }
+        else if a == "--platform" {
+            i += 1
+            if i >= args.len() || args[i] == "" || platform != "" { malformed = true; break }
+            platform = args[i].clone()
+        } else if a == "--home" || a == "--bin" || a == "--registry" {
             i += 1
             if i >= args.len() { malformed = true; break }
             if a == "--home" { home_flag = .Some(args[i].clone()) }
@@ -248,7 +300,7 @@ priv fn pkg_dispatch(args: Vec<str>) -> u8 needs { thorn.Machine } {
     try {
         let settings = pkg_settings(home_flag.unwrap_or(""), bin_flag.unwrap_or(""),
             registry_flag.unwrap_or(""), offline)?
-        pkg_run(verb, packages, settings)?
+        pkg_run(verb, packages, settings, platform, apply)?
         0u8
     } catch {
         thorn.Problem { message, kind, hint, .. } => {

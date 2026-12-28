@@ -18,5 +18,9 @@ _arguments \
   '1:verb:->verb' '2:action:->action' && return
 case $state in
   verb) compadd -a verbs ;;
-  action) [[ ${words[2]} == cluster ]] && compadd up status connect ;;
+  action)
+    case ${words[2]} in
+      cluster) compadd up status connect ;;
+      pkg) compadd list install uninstall rollback search info versions refresh lock update build sync pack restore gc ;;
+    esac ;;
 esac
