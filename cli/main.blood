@@ -238,25 +238,43 @@ priv fn column(s: str, width: u64) -> str {
     std.text.concat(s, std.text.repeat(" ", gap))
 }
 
-// name / live status / dedicated home. A present guest whose status query
-// fails or answers nothing reads Unknown; an absent one reads Absent.
-fn instance_rows(root: str) -> Vec<(str, str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+// The rich per-guest facts `list` renders, in colima's table shape: one
+// limactl --format call per guest, pipe-separated; memory and disk are byte
+// counts there and integer GiB here.
+const LIST_FORMAT: str = "{{.Name}}|{{.Status}}|{{.Arch}}|{{.CPUs}}|{{.Memory}}|{{.Disk}}|{{.Dir}}"
+
+struct ListRow { name: str, status: str, arch: str, cpus: str, memory: str, disk: str, dir: str }
+
+// Integer GiB the way colima renders memory and disk (2147483648 -> 2GiB).
+fn human_gib(text: str) -> str {
+    let num = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if digit(c) { num = num * 10u64 + c.to_u64() - 48u64 }
+    }
+    let gib = num / 1073741824u64
+    std.text.concat("$gib", "GiB")
+}
+
+// name / live status / arch / cpus / memory / disk / instance dir. A present
+// guest whose query fails or answers nothing reads Unknown with dashes; an
+// absent one reads Absent with dashes.
+fn instance_rows(root: str) -> Vec<ListRow> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let instances = discover(root)?
-    let rows: Vec<(str, str, str)> = Vec.new()
+    let rows: Vec<ListRow> = Vec.new()
     for instance in instances {
-        let status = if instance.present {
-            let scope = Scope { instance: instance.name.clone(), home: instance.home.clone(), verbose: 0 }
-            let result = run("limactl", ["list", "--format", "{{.Status}}", instance.name.clone()], scope)?
-            if ok(result) {
-                let trimmed = result.stdout.trim()
-                if trimmed.len() == 0u64 { "Unknown" } else { trimmed }
-            } else {
-                "Unknown"
-            }
-        } else {
-            "Absent"
+        if !instance.present {
+            rows.push(ListRow { name: instance.name.clone(), status: "Absent", arch: "-", cpus: "-", memory: "-", disk: "-", dir: instance.home.clone() })
+            continue
         }
-        rows.push((instance.name.clone(), status, instance.home.clone()))
+        let scope = Scope { instance: instance.name.clone(), home: instance.home.clone(), verbose: 0 }
+        let result = run("limactl", ["list", "--format", LIST_FORMAT, instance.name.clone()], scope)?
+        if ok(result) && result.stdout.trim().len() > 0u64 {
+            let parts = result.stdout.trim().split("|")
+            rows.push(ListRow { name: parts[0].clone(), status: parts[1].clone(), arch: parts[2].clone(), cpus: parts[3].clone(), memory: human_gib(parts[4].clone()), disk: human_gib(parts[5].clone()), dir: parts[6].clone() })
+        } else {
+            rows.push(ListRow { name: instance.name.clone(), status: "Unknown", arch: "-", cpus: "-", memory: "-", disk: "-", dir: instance.home.clone() })
+        }
     }
     rows
 }
@@ -269,14 +287,38 @@ fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys
     }
     let name_width = 4u64
     let status_width = 6u64
+    let arch_width = 4u64
+    let cpus_width = 4u64
+    let memory_width = 6u64
+    let disk_width = 4u64
     for row in rows {
-        if row.0.len() > name_width { name_width = row.0.len() }
-        if row.1.len() > status_width { status_width = row.1.len() }
+        if row.name.len() > name_width { name_width = row.name.len() }
+        if row.status.len() > status_width { status_width = row.status.len() }
+        if row.arch.len() > arch_width { arch_width = row.arch.len() }
+        if row.cpus.len() > cpus_width { cpus_width = row.cpus.len() }
+        if row.memory.len() > memory_width { memory_width = row.memory.len() }
+        if row.disk.len() > disk_width { disk_width = row.disk.len() }
     }
-    let header = std.text.concat(column("NAME", name_width), std.text.concat(column("STATUS", status_width), "LIMA_HOME"))
+    let header_cols: Vec<str> = Vec.new()
+    header_cols.push(column("NAME", name_width))
+    header_cols.push(column("STATUS", status_width))
+    header_cols.push(column("ARCH", arch_width))
+    header_cols.push(column("CPUS", cpus_width))
+    header_cols.push(column("MEMORY", memory_width))
+    header_cols.push(column("DISK", disk_width))
+    header_cols.push("DIR")
+    let header = std.text.join(header_cols, "")
     std.sys.Stdio.write_out("$header\n")?
     for row in rows {
-        let line = std.text.concat(column(row.0, name_width), std.text.concat(column(row.1, status_width), row.2))
+        let row_cols: Vec<str> = Vec.new()
+        row_cols.push(column(row.name, name_width))
+        row_cols.push(column(row.status, status_width))
+        row_cols.push(column(row.arch, arch_width))
+        row_cols.push(column(row.cpus, cpus_width))
+        row_cols.push(column(row.memory, memory_width))
+        row_cols.push(column(row.disk, disk_width))
+        row_cols.push(row.dir.clone())
+        let line = std.text.join(row_cols, "")
         std.sys.Stdio.write_out("$line\n")?
     }
     true
