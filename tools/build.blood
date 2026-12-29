@@ -102,12 +102,12 @@ pub fn build_sdk(root: str) -> u8 needs {
     let stamp = "$sdk/.stamp"
     // The pinned toolchain's real binary wins over the brew launcher:
     // the launcher's --version stays its own (0.0.19 here) while the
-    // SDK's build-app compares it against BLOOD_VERSION (0.0.25). An
+    // SDK's build-app compares it against BLOOD_VERSION (0.0.26). An
     // explicit BLOOD still wins; the record is the no-toolchain fallback.
     let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
     let blood = if !blood_env.is_empty() { blood_env } else {
         let home = home_dir()
-        let pinned = "$home/.blood/toolchains/v0.0.25/blood"
+        let pinned = "$home/.blood/toolchains/v0.0.26/blood"
         if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
     }
     let host_stamp = try { hemlin.boot.capture(["uname", "-sm"])? } catch { std.sys.IoError { .. } => "" }
@@ -165,7 +165,7 @@ pub fn build_sdk(root: str) -> u8 needs {
     let root_abs = std.path.resolve(root)?
     let sdk_abs = "$root_abs/thorn/sdk"
     let sdk_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN", "BLOOD", "XDG_CACHE_HOME"])
-    sdk_env.push("BLOOD_TOOLCHAIN=0.0.25")
+    sdk_env.push("BLOOD_TOOLCHAIN=0.0.26")
     sdk_env.push("BLOOD=$blood")
     sdk_env.push("XDG_CACHE_HOME=$root_abs/thorn/.cache")
     let built = leg(["./build.sh", "--library", sdk_abs], "$root/thorn", sdk_env, 0u64)?
@@ -204,12 +204,13 @@ pub fn build_boot(root: str) -> u8 needs {
     }
     let out = "$root/bin/hemlin-boot"
     let inputs = package_inputs(pkg)?
+    if std.sys.Fs.exists("$root/workspace.blood")? { inputs.push("$root/workspace.blood".clone()) }
     let stale = try { needs_rebuild(out, inputs)? } catch { std.sys.IoError { .. } => return 1u8 }
     if !stale { return 0u8 }
     std.sys.Fs.make_dir_all("$root/bin")?
     let build_env = env_with(Vec.new())
     if !std.sys.Fs.exists("$root/workspace.blood")? {
-        build_env.push("BLOOD_TOOLCHAIN=0.0.25")
+        build_env.push("BLOOD_TOOLCHAIN=0.0.26")
     }
     let cmd = hemlin.boot.command_at(pkg, ["blood", "build", "--release"])
     for flag in split_words(flags) { std.sys.arg(mut cmd, flag) }
@@ -249,11 +250,11 @@ pub fn build_cli(root: str) -> u8 needs {
     if stale {
         std.sys.Fs.make_dir_all("$root/bin")?
         // Same pinned-toolchain rule as build_sdk: the launcher's
-        // --version stays its own while build-app demands 0.0.25.
+        // --version stays its own while build-app demands 0.0.26.
         let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
         let blood = if !blood_env.is_empty() { blood_env } else {
             let home = home_dir()
-            let pinned = "$home/.blood/toolchains/v0.0.25/blood"
+            let pinned = "$home/.blood/toolchains/v0.0.26/blood"
             if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
         }
         let app_env = env_with(["BLOOD=$blood"])
@@ -375,11 +376,11 @@ struct Platform { machine: str, artifact: str, vendor: str, image: str }
 fn platform_for(value: str) -> Option<Platform> {
     if value == "linux/arm64" {
         return .Some(Platform { machine: "aarch64", artifact: "hemlin-nasd",
-            vendor: "blood-0.0.25", image: "hemlin-build:fedora45-arm64" })
+            vendor: "blood-0.0.26", image: "hemlin-build:fedora45-arm64" })
     }
     if value == "linux/amd64" {
         return .Some(Platform { machine: "x86-64", artifact: "hemlin-nasd-amd64",
-            vendor: "blood-0.0.25-x86_64", image: "hemlin-build:fedora45-amd64" })
+            vendor: "blood-0.0.26-x86_64", image: "hemlin-build:fedora45-amd64" })
     }
     .None
 }
@@ -2028,7 +2029,7 @@ fn build_in_guest(root: str, home: str, inst: str, check: bool) -> u8 needs {
     if checked != 0u8 { return checked }
     let home_dir_value = home_dir()
     let blood_dir = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
-    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.25" } else { blood_dir }
+    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.26" } else { blood_dir }
     let flags = match env_pick("BLOOD_BUILD_FLAGS", "--opt z --lto full") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },

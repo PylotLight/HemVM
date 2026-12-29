@@ -33,6 +33,12 @@ checkout() {
   git -C "$local_repo" archive "$pin" "$@"
 }
 deps() {
+  # HemVM vendors these sources, including verify's Blood 0.0.26
+  # Storable bounds. Restaging upstream would overwrite those fixes.
+  if [[ -f psychoscript/package.blood && -f pkg/casket/package.blood &&
+        -f pkg/regex/package.blood && -f pkg/verify/package.blood ]]; then
+    return
+  fi
   checkout psychoscript 430022e57b26604c9ea329e3c05abd0f8b3e83ba "${PSYCHOSCRIPT_REPO:-../psychoscript}" blood/psychoscript | tar xf - --strip-components=1
   ./psychoscript/deps.sh
   mkdir -p pkg/casket

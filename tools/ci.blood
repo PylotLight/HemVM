@@ -112,7 +112,7 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
     // ------------------------------------------------------- blood package legs --
     if name == "blood-cli" {
         if !blood_ok()? || !std.sys.Fs.exists("$root/cli")? {
-            return skip_plan("no blood or toolchain 0.0.25, or no lifecycle CLI here")
+            return skip_plan("no blood or toolchain 0.0.26, or no lifecycle CLI here")
         }
         return plan_of([verb(tools, ["build", "sdk"]),
             step(["blood", "test", "hemvm.cli"], "$root/cli"),
@@ -122,7 +122,7 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
     }
     if name == "blood-console" {
         if !blood_ok()? || !std.sys.Fs.exists("$root/vm/console")? {
-            return skip_plan("no blood or toolchain 0.0.25, or no Mac console here")
+            return skip_plan("no blood or toolchain 0.0.26, or no Mac console here")
         }
         let build: Vec<str> = ["blood", "build", "--release"]
         for flag in build_release_flags() { build.push(flag.clone()) }
@@ -135,7 +135,7 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
             step(build, "$root/vm/console")])
     }
     if name == "blood-boot" {
-        if !blood_ok()? { return skip_plan("no blood or toolchain 0.0.25 not installed") }
+        if !blood_ok()? { return skip_plan("no blood or toolchain 0.0.26 not installed") }
         return plan_of([verb(tools, ["build", "sdk"]),
             verb(tools, ["build", "boot"]),
             step(["blood", "test", "hemlin.boot", "--skip-tag", "slots"], "$root/boot"),
@@ -143,7 +143,7 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
     }
     if name == "blood-nasd" {
         if !blood_ok()? || !std.sys.Fs.exists("$root/nasd")? {
-            return skip_plan("no blood or toolchain 0.0.25, or no daemon package here")
+            return skip_plan("no blood or toolchain 0.0.26, or no daemon package here")
         }
         let build: Vec<str> = ["blood", "build", "--release"]
         for flag in build_release_flags() { build.push(flag.clone()) }
@@ -353,7 +353,7 @@ fn stage_plan_gated(name: str, ctx: Context) -> Plan needs {
         "native-qemu", "hemlin-in-hemlin"]
     let gated_hit = false
     for entry in gated { if entry == name { gated_hit = true } }
-    if gated_hit && !blood_ok()? { return skip_plan("need Blood 0.0.25") }
+    if gated_hit && !blood_ok()? { return skip_plan("need Blood 0.0.26") }
     stage_plan(name, ctx)?
 }
 

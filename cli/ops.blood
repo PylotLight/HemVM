@@ -853,7 +853,7 @@ fn ops_blood_dir() -> str needs { std.sys.Env } {
     if !flagged.is_empty() { return flagged.clone() }
     let home = std.sys.Env.var("HOME").unwrap_or("")
     if home.is_empty() { return "" }
-    "$home/repos/Personal/bloodos/vendor/blood-0.0.25"
+    "$home/repos/Personal/bloodos/vendor/blood-0.0.26"
 }
 
 fn ops_blood_flags() -> Option<str> needs { std.sys.Env } {

@@ -90,7 +90,7 @@ HemVM needs an Apple silicon Mac. It installs from the shared [PylotLight tap](h
 
 ```bash
 brew tap pylotlight/tap
-brew install anomalyco/tap/blood && blood toolchain install 0.0.25   # build prerequisite
+brew install anomalyco/tap/blood && blood toolchain install 0.0.26   # build prerequisite
 brew install hemvm
 ```
 
@@ -167,7 +167,7 @@ User-facing docs live with the OS in [PylotLight/hemlin](https://github.com/Pylo
 
 ### Source tooling
 
-On a fresh checkout, run `blood run bootstrap.blood` to stage Thorn before loading the workspace. The vendor build needs its native dependency cache or network access.
+On a fresh checkout, run `blood run bootstrap.blood` to stage Thorn before loading the workspace. The vendor build needs its native dependency cache or network access. For an existing checkout, [refresh the SDK for Blood 0.0.26](docs/blood-0.0.26-upgrade.md).
 Run `blood run tools -- --help` from the checkout root. For repeated use, run
 `(cd tools && blood build -o ../bin/hemvm-tools)` and invoke
 `bin/hemvm-tools` with the same arguments. The CI command builds this binary
@@ -175,7 +175,7 @@ for the offline fixtures. Run `blood run tools -- ci --strict blood-tools docker
 to test without a running guest. See [signed bundles](docs/native-images.md)
 for the signing and acquisition commands.
 
-<sub>Development: build from source with `blood run tools -- build cli` (needs Blood 0.0.25, see Install), run `bin/hemvm --help`, and see this repo's `cli/`, `vm/` and `tests/` for the implementation. The full developer docs — build matrices, qualification runbooks, naming and migration records — live in the [hemlin repo's docs](https://github.com/PylotLight/hemlin/tree/main/docs).</sub>
+<sub>Development: build from source with `blood run tools -- build cli` (needs Blood 0.0.26, see Install), run `bin/hemvm --help`, and see this repo's `cli/`, `vm/` and `tests/` for the implementation. The full developer docs — build matrices, qualification runbooks, naming and migration records — live in the [hemlin repo's docs](https://github.com/PylotLight/hemlin/tree/main/docs).</sub>
 
 ## License
 

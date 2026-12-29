@@ -8,9 +8,9 @@ fn stage() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio
     if std.sys.Fs.exists("$sdk/src/package.blood")? && std.sys.Fs.exists("$sdk/build-app")?
         && std.sys.Fs.exists("$sdk/psychoscript/package.blood")? { return 0u8 }
     let home = std.sys.Env.var("HOME").unwrap_or("")
-    let blood = std.sys.Env.var("BLOOD").unwrap_or("$home/.blood/toolchains/v0.0.25/blood")
+    let blood = std.sys.Env.var("BLOOD").unwrap_or("$home/.blood/toolchains/v0.0.26/blood")
     let cmd = std.sys.command("env")
-    for arg in ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN=0.0.25", "BLOOD=$blood", "XDG_CACHE_HOME=$root/thorn/.cache", "./build.sh", "--library", sdk.clone()] {
+    for arg in ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN=0.0.26", "BLOOD=$blood", "XDG_CACHE_HOME=$root/thorn/.cache", "./build.sh", "--library", sdk.clone()] {
         std.sys.arg(mut cmd, arg)
     }
     std.sys.in_dir(mut cmd, "$root/thorn")

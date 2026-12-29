@@ -11,12 +11,12 @@
 // and thorn/sdk/psychoscript is the recipe runtime (M2 in
 // docs/package-management.md).
 //
-// Pin the whole checkout to Blood 0.0.25
-// (docs/blood-0.0.25-upgrade.md); dispatch needs
-// `blood toolchain install 0.0.25` once per machine. The vendored
+// Pin the whole checkout to Blood 0.0.26
+// (docs/blood-0.0.26-upgrade.md); dispatch needs
+// `blood toolchain install 0.0.26` once per machine. The vendored
 // thorn.lock records the same pin (M1.6: Thorn's sources compile under
-// 0.0.25; upstream's 0.0.19 pin gates only its maintainer build).
+// 0.0.26; upstream's 0.0.19 pin gates only its maintainer build).
 Workspace {
     members: ["boot", "cli", "tools", "thorn/sdk/src", "thorn/sdk/pkg/*", "thorn/sdk/psychoscript"]
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
 }

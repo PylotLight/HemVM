@@ -1,7 +1,8 @@
 Workspace {
-    members: ["src", "cli", "psychoscript", "pkg/*"]
+    // This checkout vendors the library only, without upstream's CLI.
+    members: ["src", "psychoscript", "pkg/*"]
     // Vendored pin (M2): the workspace toolchain the CLI builds with —
     // scripts/blood compares against it; upstream leaves it unpinned
     // because its maintainer build uses the locked 0.0.19 instead.
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
 }

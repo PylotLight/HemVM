@@ -1,8 +1,10 @@
 namespace hemlin.boot
 
 // The slots integration suite: the A/B promotion, rollback and corruption
-// fallback against the real boot tool. It runs from the package directory
-// (blood test), so the tool and the daemon images are its ../bin siblings.
+// fallback against the real boot tool, from the workspace or boot/.
+priv fn slot_bin() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("workspace.blood")? { "bin" } else { "../bin" }
+}
 
 @derive(std.Json)
 struct State {
@@ -27,10 +29,11 @@ priv fn execute(args: Vec<str>, env: Vec<str>, code: u8) -> std.sys.Output needs
     out
 }
 
-priv fn slot(dir: str, op: str, error: str) -> State needs { std.sys.Process } fails { std.sys.IoError } {
-    let images = if op == "candidate" { "$dir/candidate" } else { "../bin/os-daemon" }
+priv fn slot(dir: str, op: str, error: str) -> State needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let bin = slot_bin()?
+    let images = if op == "candidate" { "$dir/candidate" } else { "$bin/os-daemon" }
     let action = if op == "candidate" { "stage" } else { op.clone() }
-    let args: Vec<str> = ["../bin/hemlin-boot", "slots", dir.clone(), action, "--images", images]
+    let args: Vec<str> = ["$bin/hemlin-boot", "slots", dir.clone(), action, "--images", images]
     let out = execute(args, [], if error.is_empty() { 0 } else { 1 })?
     if !error.is_empty() {
         expect(out.stderr.contains(error), out.stderr)?
@@ -51,7 +54,8 @@ priv fn slots(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails
     expect(slot(dir, "boot", "")?.active == .Some("A"), "confirm rollback")?
     let candidate = "$dir/candidate"
     std.sys.Fs.create_dir(candidate)?
-    for file in ["Image", "rootfs.ext2"] { std.sys.Fs.copy_file("../bin/os-daemon/$file", "$candidate/$file")? }
+    let bin = slot_bin()?
+    for file in ["Image", "rootfs.ext2"] { std.sys.Fs.copy_file("$bin/os-daemon/$file", "$candidate/$file")? }
     let debugfs = std.sys.which("debugfs", .BinaryOnly) ?? "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
     execute([debugfs.clone(), "-w", "-R", "rm /usr/bin/hemlin-nasd", "$candidate/rootfs.ext2"], [], 0)?
     execute([debugfs, "-w", "-R", "rm /usr/bin/hemlin-nasd", "$candidate/rootfs.ext2"], [], 0)?
@@ -72,6 +76,7 @@ priv fn slots(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails
 }
 
 @tag("slots")
+@timeout(ms: 600000) // Multiple QEMU boots, including deliberate failed trials.
 test "A/B promotion, rollback and corruption fallback" {
     provide { std.sys.Host } {
         let dir = scratch()?
