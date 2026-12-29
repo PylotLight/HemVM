@@ -1,7 +1,7 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.5.2"
+const CLI_VERSION: str = "0.5.3"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
@@ -117,13 +117,13 @@ fn scoped_manage(op: str, root: str, instance: str, _verbose: u8, activate: bool
 const INTERACTIVE_HELP: str = r#"Usage: hemvm [-p NAME] interactive [--no-activate]  (shortcut: hemvm i)
 
   VM                            Kubernetes
-  1  status                     6  cluster status
-  2  list                       7  cluster up
-  3  start                      8  cluster connect
-  4  start -k                   9  cluster disconnect
-  5  stop                      10  cluster reset   (erases cluster state)
-     doctor                    11  cluster delete  (removes k3s and state)
- 12  delete   (removes VM and state disk)
+   1  status                     6  cluster status
+   2  list                       7  cluster up
+   3  start                      8  cluster connect
+   4  start -k                   9  cluster disconnect
+   5  stop                      10  cluster reset   (erases cluster state)
+   d  doctor                    11  cluster delete  (removes k3s and state)
+  12  delete   (removes VM and state disk)
 
 Use arrow keys and Enter, or type a number or command.  ?  menu    q  quit
 "#
@@ -140,20 +140,54 @@ priv fn menu_terminal() -> bool needs { std.sys.Tty, std.sys.Env } {
     try {
         let _ = std.sys.Tty.winsize(input)?
         let size = std.sys.Tty.winsize(output)?
-        (size.cols == 0 || size.cols >= 54) && (size.rows == 0 || size.rows >= 10)
+        (size.cols == 0 || size.cols >= 62) && (size.rows == 0 || size.rows >= 14)
     } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn menu_cell(label: str, selected: bool) -> str {
-    if selected { "\u{1b}[1;7m > $label \u{1b}[0m" } else { "   $label " }
+priv fn menu_cell(text: str, danger: bool, selected: bool) -> str {
+    let badge = if danger { "!" } else { " " }
+    if selected {
+        "\u{1b}[1;7m ▸ $text $badge \u{1b}[0m"
+    } else if danger {
+        "   $text \u{1b}[31m$badge\u{1b}[0m "
+    } else {
+        "   $text $badge "
+    }
 }
 
-priv fn menu_keys(mut selected: u64) -> str needs { std.sys.Tty, std.sys.Stdio }
+priv fn menu_status_header(root: str, instance: str, activate: bool) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let work = managed_dir(root, instance)
+    let state = "○ not enrolled"
+    let state_chars = 14u64
+    let dot_color = "\u{1b}[2m"
+    if managed_enrolled(work)? {
+        let preset = managed_preset(work)?
+        let running = managed_running(work)?
+        if running {
+            dot_color = "\u{1b}[32m"
+            state = "● Running · $preset"
+        } else {
+            state = "○ Stopped · $preset"
+        }
+        state_chars = 12u64 + preset.len()
+    }
+    let ctx = if activate { "auto-ctx" } else { "no-activate" }
+    let title = "HemVM · $instance · "
+    // "HemVM · " (8) + instance + " · " (3) = 11 + instance.len() visible chars.
+    let left_chars = 11u64 + instance.len() + state_chars
+    let inner = 58u64
+    let gap = if inner > left_chars + ctx.len() + 4u64 { inner - left_chars - ctx.len() - 4u64 } else { 1u64 }
+    let pad = std.text.repeat(" ", gap)
+    "\u{1b}[2m│\u{1b}[0m  \u{1b}[1m$title\u{1b}[0m$dot_color$state\u{1b}[0m$pad\u{1b}[2m$ctx\u{1b}[0m  \u{1b}[2m│\u{1b}[0m"
+}
+
+priv fn menu_keys(mut selected: u64, header_line: str) -> str needs { std.sys.Tty, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
     let original = std.sys.Tty.raw_mode(input)?
-    let result = try { menu_read(mut selected)? } catch {
+    let result = try { menu_read(mut selected, header_line)? } catch {
         err => { std.sys.Tty.restore(input, original)?; fail err },
     }
     std.sys.Tty.restore(input, original)?
@@ -182,34 +216,46 @@ priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sy
     quit
 }
 
-priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
+priv fn menu_read(mut selected: u64, header_line: str) -> str needs { std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
-    let labels = ["1  status   ", "2  list     ", "3  start    ", "4  start -k ", "5  stop     ", "   doctor   ",
-                  "12  delete !",
-                  " 6  cluster status", " 7  cluster up", " 8  cluster connect", " 9  cluster disconnect",
-                  "10  cluster reset  !", "11  cluster delete !"]
+    // Every left label is 14 chars; every right label is 22 chars.
+    // Total inside box: 2 + (3+14+3) + 2 + (3+22+3) + 2 = 54... pad cleanly to 58.
+    let labels = [
+        " 1  status    ", " 2  list      ", " 3  start     ", " 4  start -k  ",
+        " 5  stop      ", " d  doctor    ", "12  delete    ",
+        " 6  cluster status    ", " 7  cluster up        ", " 8  cluster connect   ",
+        " 9  cluster disconnect", "10  cluster reset     ", "11  cluster delete    ",
+    ]
+    let dangers = [false, false, false, false, false, false, true, false, false, false, false, true, true]
     let commands = ["status", "list", "start", "start -k", "stop", "doctor", "delete",
                     "cluster status", "cluster up", "cluster connect", "cluster disconnect", "cluster reset", "cluster delete"]
     let esc = "\u{1b}"
+    let rule = "──────────────────────────────────────────────────────────"
     let line = std.bytes.Bytes.new()
     let prefix = 0u8
     let redraw = true
     let first = true
     loop {
         if redraw {
-            let frame = if first { "" } else { "$esc[9A\r" }
+            let frame = if first { "" } else { "$esc[13A\r" }
             first = false
-            frame = "$frame$esc[1;36m   VM                 Kubernetes$esc[0m\r\n"
+            frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
+            frame = "$frame$header_line\r\n"
+            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
+            frame = "$frame$esc[2m│$esc[0m  $esc[1;36m   VM$esc[0m                     $esc[1;36m   Kubernetes$esc[0m                 $esc[2m│$esc[0m\r\n"
             for row in 0..7 {
-                let left = menu_cell(labels[row], selected == row)
-                if row < 6 {
-                    let right = menu_cell(labels[row + 7], selected == row + 7)
-                    frame = "$frame$left  $right$esc[K\r\n"
+                let left = menu_cell(labels[row], dangers[row], selected == row)
+                let right = if row < 6 {
+                    menu_cell(labels[row + 7], dangers[row + 7], selected == row + 7)
                 } else {
-                    frame = "$frame$left$esc[K\r\n"
+                    "                            "
                 }
+                frame = "$frame$esc[2m│$esc[0m  $left      $right  $esc[2m│$esc[0m$esc[K\r\n"
             }
-            std.sys.Stdio.write_out("${frame}   ↑↓ move   ←→ switch   Enter run   q quit\r\n")?
+            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
+            frame = "$frame$esc[2m│  ↑↓ move   ←→ switch   Enter run   q quit                │$esc[0m\r\n"
+            frame = "$frame$esc[2m╰$rule╯$esc[0m\r\n"
+            std.sys.Stdio.write_out(frame)?
             redraw = false
         }
         let typed = line.to_str()?
@@ -252,6 +298,84 @@ priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
     }
 }
 
+priv fn pick_instance(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let names = managed_discover(root)?
+    if names.is_empty() { return "" }
+    let statuses: Vec<str> = Vec.new()
+    let presets: Vec<str> = Vec.new()
+    for name in names {
+        let dir = managed_dir(root, name)
+        statuses.push(if managed_running(dir)? { "Running" } else { "Stopped" })
+        presets.push(managed_preset(dir)?)
+    }
+    let input = std.os.from_raw(0)
+    defer return_terminal(move input)
+    let original = std.sys.Tty.raw_mode(input)?
+    let result = try { pick_instance_read(names, statuses, presets)? } catch {
+        err => { std.sys.Tty.restore(input, original)?; fail err },
+    }
+    std.sys.Tty.restore(input, original)?
+    result
+}
+
+priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str>) -> str
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let esc = "\u{1b}"
+    let rule = "──────────────────────────────────────────────────────────"
+    let selected = 0u64
+    let prefix = 0u8
+    let count = names.len()
+    let first = true
+    let redraw = true
+    loop {
+        if redraw {
+            let up = 5u64 + count
+            let frame = if first { "$esc[2J$esc[H" } else { "$esc[${up}A\r" }
+            first = false
+            frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
+            frame = "$frame$esc[2m│$esc[0m  $esc[1;31mDelete VM instance$esc[0m                                      $esc[2m│$esc[0m\r\n"
+            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
+            for i in 0..count {
+                let name = names[i]
+                let status = statuses[i]
+                let preset = presets[i]
+                let n_pad = if name.len() < 32u64 { std.text.repeat(" ", 32u64 - name.len()) } else { "" }
+                let p_pad = if preset.len() < 9u64 { std.text.repeat(" ", 9u64 - preset.len()) } else { "" }
+                let marker = if selected == i { "▸" } else { " " }
+                let row_text = " $marker $name$n_pad  $status $preset$p_pad"
+                let styled = if selected == i {
+                    "$esc[1;7m$row_text$esc[0m"
+                } else {
+                    "   $name$n_pad  $esc[2m$status $preset$p_pad$esc[0m"
+                }
+                frame = "$frame$esc[2m│$esc[0m  $styled  $esc[2m│$esc[0m$esc[K\r\n"
+            }
+            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
+            frame = "$frame$esc[2m│  ↑↓ move   Enter select   q cancel                       │$esc[0m\r\n"
+            frame = "$frame$esc[2m╰$rule╯$esc[0m\r\n"
+            std.sys.Stdio.write_out(frame)?
+            redraw = false
+        }
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { return "" }
+        for key in chunk.view_of() {
+            if key == 3 || key == 4 || key == 113 || key == 81 { return "" }
+            if key == 27 { prefix = 1u8; continue }
+            if prefix == 1 && (key == 91 || key == 79) { prefix = 2u8; continue }
+            if prefix == 2 {
+                if key < 64 { continue }
+                prefix = 0u8
+                if key == 65 { selected = (selected + count - 1u64) % count; redraw = true }
+                else if key == 66 { selected = (selected + 1u64) % count; redraw = true }
+                continue
+            }
+            prefix = 0u8
+            if key == 13 || key == 10 { return names[selected].clone() }
+        }
+    }
+}
+
 priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Tty }
     fails { std.sys.IoError, std.Malformed } {
@@ -265,20 +389,20 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
     let selected = 0u64
     if !tty { std.sys.Stdio.write_out("HemVM  /  $instance  /  $mode\n$INTERACTIVE_HELP$prompt")? }
     let pending = ""
+    let target = instance.clone()
     let notice = ""
     let line = std.bytes.Bytes.new()
     loop {
         // A read can contain a partial line or several complete commands.
         let chunk = std.bytes.Bytes.new()
         if tty && pending == "" {
-            std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[HHemVM  /  $instance  /  $mode\n")?
+            std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H")?
             if notice != "" {
-                std.sys.Stdio.write_out("\u{1b}[2m$notice\u{1b}[0m\n")?
+                std.sys.Stdio.write_out("  \u{1b}[33m$notice\u{1b}[0m\n")?
                 notice = ""
-            } else {
-                std.sys.Stdio.write_out("\n")?
             }
-            let command = menu_keys(mut selected)?
+            let header_line = menu_status_header(root, instance, activate)?
+            let command = menu_keys(mut selected, header_line)?
             chunk.push_str("$command\n")
         } else if std.sys.Stdio.read_in(mut chunk)? == 0 {
             std.sys.Stdio.write_out("\n")?
@@ -299,7 +423,7 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             let op = ""
             if pending != "" {
                 let confirm_word = if pending == "vm-delete" { "delete" } else { pending.clone() }
-                if input == "$confirm_word $instance" {
+                if input == "$confirm_word $target" {
                     op = if pending == "vm-delete" { "delete" } else { "cluster-$pending" }
                 } else if tty {
                     notice = "Cancelled."
@@ -318,10 +442,24 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     "7" | "cluster up" => op = "cluster-up",
                     "8" | "cluster connect" => op = "cluster-connect",
                     "9" | "cluster disconnect" => op = "cluster-disconnect",
-                    "10" | "cluster reset" => pending = "reset",
-                    "11" | "cluster delete" => pending = "delete",
-                    "12" | "delete" => pending = "vm-delete",
-                    "doctor" => op = "doctor",
+                    "10" | "cluster reset" => { target = instance.clone(); pending = "reset" },
+                    "11" | "cluster delete" => { target = instance.clone(); pending = "delete" },
+                    "12" | "delete" => {
+                        if tty {
+                            let names = managed_discover(root)?
+                            if names.is_empty() {
+                                notice = "No VM instances to delete."
+                            } else {
+                                let chosen = pick_instance(root)?
+                                if chosen.is_empty() { notice = "Cancelled." }
+                                else { target = chosen; pending = "vm-delete" }
+                            }
+                        } else {
+                            target = instance.clone()
+                            pending = "vm-delete"
+                        }
+                    },
+                    "d" | "doctor" => op = "doctor",
                     "?" | "help" => {
                         if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H$INTERACTIVE_HELP")?; if menu_pause()? { return 0u8 } }
                         else { std.sys.Stdio.write_out(INTERACTIVE_HELP)? }
@@ -335,21 +473,22 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             }
             if pending != "" {
                 let word = if pending == "vm-delete" { "delete" } else { pending.clone() }
-                let what = if pending == "vm-delete" { "deletes VM instance $instance and its state disk" } else { "erases k3s state on $instance" }
-                if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[HHemVM  /  $instance  /  confirm $word\n\n")? }
-                std.sys.Stdio.write_out("This $what. Type '$word $instance' to confirm > ")?
+                let what = if pending == "vm-delete" { "deletes VM instance $target and its state disk" } else { "erases k3s state on $target" }
+                if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;31mHemVM · $target · confirm $word\u{1b}[0m\n\n")? }
+                std.sys.Stdio.write_out("This $what. Type '$word $target' to confirm > ")?
                 continue
             }
             if op != "" {
+                let run_inst = if op == "delete" { target.clone() } else { instance.clone() }
                 if tty {
                     let label = op.replace("-", " ")
-                    std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;36mHemVM  /  $instance  /  $label\u{1b}[0m\n\n")?
+                    std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;36mHemVM · $run_inst · $label\u{1b}[0m\n\n")?
                 }
                 try {
                     if op == "list" {
                         let _ = table_list(root)?
                     } else {
-                        let status = scoped_manage(op, root, instance, verbose, activate)?
+                        let status = scoped_manage(op, root, run_inst, verbose, activate)?
                         if status != 0u8 { std.sys.Stdio.eprintln("$op failed (exit $status)") }
                     }
                 } catch {
