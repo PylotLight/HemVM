@@ -105,7 +105,18 @@ brew install hemvm
 
 The Blood toolchain is a build-time prerequisite (HemVM is built from source by the formula); if it's missing, the install stops and tells you exactly what to run. For everyday use you'll also want the Docker CLI (`brew install docker`) and, for Kubernetes, `kubectl` (`brew install kubectl`).
 
-**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, and run `blood run bootstrap.blood` followed by `blood run tools -- build cli` — same prerequisites as above.
+**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, stage the Thorn SDK, then build — same prerequisites as above:
+
+```bash
+export BLOOD_TOOLCHAIN=0.0.26
+(cd thorn && ./build.sh --library "$PWD/sdk")   # generates thorn/sdk/* (workspace members)
+sed -n 's/.*toolchain: *"\([0-9.]*\)".*/\1/p' workspace.blood | head -1 > thorn/sdk/BLOOD_VERSION
+uname -sm > thorn/sdk/.stamp
+blood run bootstrap.blood
+blood run tools -- build cli
+```
+
+(The staging step matters on a clean tarball/checkout: `workspace.blood` lists `thorn/sdk/*` as members, so any `blood run` verb fails to load the workspace — `member thorn/sdk/src is not a directory` — until the SDK is generated. The Homebrew formula does this for you.)
 
 Then: `hemvm start`, `docker run hello-world`, done. Remove it any time with `brew uninstall hemvm` — your guest disks and data are left untouched.
 
