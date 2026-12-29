@@ -160,6 +160,7 @@ Run `hemvm doctor` first — it checks host prerequisites and guest health and r
 
 User-facing docs live with the OS in [PylotLight/hemlin](https://github.com/PylotLight/hemlin):
 
+- **[Full User Guide (Hemlin & HemVM)](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md)** — install, daily Docker/k3s workflow, context switching, Thorn packages, and dynamic OS presets
 - [Hemlin OS](https://github.com/PylotLight/hemlin) — the guest operating system HemVM runs by default
 - [How the stack fits together](https://github.com/PylotLight/hemlin/blob/main/docs/full-stack.md) and the [full-stack inventory](https://github.com/PylotLight/hemlin/blob/main/docs/full-stack-inventory.md)
 - [End-to-end containers → Kubernetes proof](https://github.com/PylotLight/hemlin/blob/main/docs/e2e.md) · [Instances](https://github.com/PylotLight/hemlin/blob/main/docs/instances.md)
