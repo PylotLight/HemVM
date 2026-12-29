@@ -8,8 +8,8 @@ installed Homebrew **lima/limactl 2.3.2** (both ship `limactl-mcp`).
 Cross-referenced against the live `~/.hemlin-lima-hemlin` instance,
 `scripts/vm.sh`, `cli/main.blood`, `vm/lima.yaml`,
 `scripts/{guest,docker,k3s,workspace}.sh`, `vm/install.sh`, and the
-names and gates in [stack-map.md](stack-map.md),
-[hemlin-fleet.md](hemlin-fleet.md) §9 and
+names and gates in [stack-map.md](https://github.com/PylotLight/hemlin/blob/main/docs/stack-map.md),
+[hemlin-fleet.md](https://github.com/PylotLight/hemlin/blob/main/docs/hemlin-fleet.md) §9 and
 [colima-review.md](colima-review.md). Feeds stack-map open item 1.
 
 ## TL;DR — recommendation

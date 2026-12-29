@@ -119,6 +119,21 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     });
     const run = (args: string[], status = "Running") =>
       Bun.spawnSync([cli, ...args], { cwd: home, env: env(status) });
+    const menu = (input: string, ...flags: string[]) =>
+      Bun.spawnSync([cli, "interactive", ...flags], {
+        cwd: home, env: env(), stdin: Buffer.from(input), timeout: 15000,
+      });
+
+    const preview = menu("bad command\n10\nreset other\ncluster delete\nno\n11\n", "-p", "dev");
+    expect(preview.exitCode).toBe(0);
+    expect(preview.stdout.toString()).toContain("hemvm [dev]");
+    expect(preview.stdout.toString()).toContain("Unknown command");
+    expect(preview.stdout.toString().match(/Cancelled/g)).toHaveLength(2);
+    expect(preview.stdout.toString()).toContain("delete dev");
+    expect(preview.stderr.toString()).toBe("");
+    expect(menu("q\n", "--disk").exitCode).toBe(2);
+    expect(menu("q\n", "-p", "../bad").exitCode).toBe(2);
+    expect(menu("x".repeat(257) + "\n").exitCode).toBe(2);
 
     // 1. start --no-activate creates Docker context but keeps colima active
     let r = run(["start", "--no-activate"]);
@@ -142,6 +157,19 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     expect(readFileSync(kubeActive, "utf8").trim()).toBe("colima");
     expect(existsSync(join(vmDir, "prev-docker-context"))).toBeFalse();
     expect(existsSync(join(vmDir, "prev-kube-context"))).toBeFalse();
+
+    const session = menu("1\n4\ncluster status\n9\n8\nq\n", "--no-activate");
+    expect(session.exitCode).toBe(0);
+    expect(session.stderr.toString()).toBe("");
+    expect(session.stdout.toString()).toContain("KUBECONFIG=");
+    expect(readFileSync(dockerActive, "utf8").trim()).toBe("colima");
+    expect(readFileSync(kubeActive, "utf8").trim()).toBe("colima");
+
+    const remove = menu("11\ndelete hemlin\nquit\n");
+    expect(remove.exitCode).toBe(0);
+    expect(remove.stderr.toString()).toBe("");
+    expect(readFileSync(kubeDeleted, "utf8")).toContain("delete-context hemlin");
+    writeFileSync(kubeDeleted, "");
 
     // 4. cluster connect --no-activate merges without switching active kubectl context
     r = run(["cluster", "connect", "--no-activate"]);

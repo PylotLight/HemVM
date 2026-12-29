@@ -27,30 +27,39 @@
 
 HemVM runs a real Linux guest natively on Apple silicon — no heavyweight desktop app, no account, nothing to configure. One small CLI manages the whole lifecycle: start a guest, and your `docker` command talks to it. Bring up Kubernetes on the same guest when you need it, with the images on your Mac already available to the cluster.
 
-Each guest runs its own pinned [Hemlin OS](https://github.com/PylotLight/hemlin) image, verified before first boot, with its own persistent disk. Stop it and the disk stays; delete it only when you mean it. Run several guests side by side as separate instances, each with its own home, disk and Docker context.
+`hemvm start` manages a Fedora guest through Lima. Each instance has its own disk and Docker context. To boot [Hemlin OS](https://github.com/PylotLight/hemlin), use the [native image workflow](docs/native-images.md) or `hemvm load iso`.
 
 ## Quick start
 
 ```bash
 brew tap pylotlight/tap
-brew install hemvm
+brew install anomalyco/tap/blood && blood toolchain install 0.0.26
+brew install hemvm lima
 brew install docker          # the Docker CLI you talk to the guest with
 
 hemvm start                  # boot the default guest, connect Docker
-docker run hello-world       # that's it — containers run in the guest
+docker --context hemlin run hello-world
 hemvm list                   # see your instances and their state
 hemvm stop
 ```
 
-Want Kubernetes? Bring the cluster up on the same guest, then use `kubectl` as normal:
+For Kubernetes with automatic context switching, use a build that lists `-k` in `hemvm start --help`. Versions before 0.4.0 predate this feature. See [source tooling](#source-tooling) and the [user guide](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md) for build instructions. Install `kubectl` first.
 
 ```bash
-hemvm cluster up
+hemvm start -k
+kubectl config current-context  # verify hemlin before deploying
 kubectl get nodes
-kubectl run web --image=nginx
+kubectl --context hemlin run web --image=nginx
 ```
 
-Images you pull or build with Docker on your Mac are immediately usable in the cluster — no registry, no push. Prefer a peek inside? `hemvm ssh` gives you a key-only shell in the guest, and `hemvm doctor` checks host and guest health when something looks off.
+`hemvm stop` restores the previous contexts. Use `hemvm start -k --no-activate` to keep your current selections. Docker and k3s share images within the same guest.
+
+## Interactive mode
+
+From a current source build, run `bin/hemvm interactive` for the default instance or
+`bin/hemvm -p dev interactive --no-activate` to manage `dev` without activating its contexts.
+Enter `4` to start with k3s, then `6` for cluster status. Use `?` for the menu or `q` to leave the VM running.
+Reset and delete require a second prompt with the action and profile name.
 
 ## What it does
 
@@ -73,16 +82,16 @@ The runtime image starts Docker and k3s together. The separate nas-full image se
 ```
 your Mac
 └── hemvm (this CLI)
-    └── native VM (Apple Virtualization)        ← one guest per instance
-        └── Hemlin OS (pinned, MANIFEST-verified image)
+    └── Lima (Apple Virtualization)
+        └── Fedora ARM64
             ├── Docker engine  ── your docker CLI talks to this
             └── k3s cluster    ── optional, via `hemvm cluster up`
 ```
 
-- **Native, not emulated (for the guest).** Lifecycle guests run as native arm64 VMs through Apple's Virtualization framework, started and supervised by HemVM's own launcher — the same code path the installed app uses.
-- **Pinned OS images.** A HemVM release is pinned to a specific Hemlin OS release. The image's MANIFEST (SHA-256) is verified before first boot; a mismatch fails closed instead of booting the wrong thing.
+- **Managed instances** use Lima for lifecycle operations, SSH and Docker socket forwarding.
+- **Standalone images** use the native launcher for ARM64 bundles and QEMU for x86_64 live media. These are separate from managed instances.
 - **Your data persists on disk.** Each instance keeps its state disk across restarts. `stop` disconnects and powers off; nothing is thrown away until you run `delete`.
-- **Everything stays on your Mac.** No account, no cloud control plane, no telemetry. The guest is a local VM; the only downloads are the app itself (Homebrew) and OS images you choose to load.
+- **Local execution.** Setup can download guest images, tools and packages. The running guest needs no cloud control plane.
 
 ## Install
 
@@ -161,7 +170,7 @@ Run `hemvm doctor` first — it checks host prerequisites and guest health and r
 User-facing docs live with the OS in [PylotLight/hemlin](https://github.com/PylotLight/hemlin):
 
 - **[Full User Guide (Hemlin & HemVM)](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md)** — install, daily Docker/k3s workflow, context switching, Thorn packages, and dynamic OS presets
-- [Hemlin OS](https://github.com/PylotLight/hemlin) — the guest operating system HemVM runs by default
+- [Hemlin OS](https://github.com/PylotLight/hemlin) — standalone guest images and bootstrap presets
 - [How the stack fits together](https://github.com/PylotLight/hemlin/blob/main/docs/full-stack.md) and the [full-stack inventory](https://github.com/PylotLight/hemlin/blob/main/docs/full-stack-inventory.md)
 - [End-to-end containers → Kubernetes proof](https://github.com/PylotLight/hemlin/blob/main/docs/e2e.md) · [Instances](https://github.com/PylotLight/hemlin/blob/main/docs/instances.md)
 - [Status & open gates](https://github.com/PylotLight/hemlin/blob/main/docs/status.md) · [Blockers](https://github.com/PylotLight/hemlin/blob/main/docs/blockers.md)

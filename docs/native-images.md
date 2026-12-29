@@ -18,6 +18,24 @@ pin hashes the exact lock bytes. Seed files are named by SHA-256.
 Inspection never opens an instance or installs anything. The v1 native
 boot commands below reject schema 2.
 
+## Keep a v2 instance
+
+Build the signed helper with `bin/hemvm native build`. Use the verified
+inputs above and choose a new instance directory. The preset must match
+the signed generation. For example, to keep Docker and k3s across boots,
+
+```sh
+instance="$HOME/.hemlin-vm/my-runtime"
+bin/hemvm native enroll-bootstrap runtime "$images" "$seed" "$trusted_der" "$manifest_sha256" "$generation_sha256" --instance "$instance"
+bin/hemvm native run-bootstrap --instance "$instance"
+```
+
+Enroll once. The first successful boot removes the seed disk. Stop with
+Ctrl-C and repeat only the run command to reuse the state disk. For the
+portal, enroll a separate directory with `reference` and its matching
+seed and generation pin. The `hemvm interactive` menu manages Lima
+profiles separately.
+
 ## Qualify a v2 bootstrap in scratch space
 
 From the source checkout build a matching signed helper with

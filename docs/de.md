@@ -138,13 +138,13 @@ the console back (`kmsconvt@tty1`); `de.sh shot NAME` writes
 
 ## Evidence
 
-- [de-lima-window-console.png](assets/de-lima-window-console.png) — the
+- [de-lima-window-console.png](https://github.com/PylotLight/hemlin/raw/main/docs/assets/de-lima-window-console.png) — the
   lima window before the desktop: the guest console on the virtio-gpu fb.
-- [de-lima-window.png](assets/de-lima-window.png) — the same window with
+- [de-lima-window.png](https://github.com/PylotLight/hemlin/raw/main/docs/assets/de-lima-window.png) — the same window with
   the X desktop: openbox chrome + xterm, `limactl screenshot`.
-- [de-xorg-fbdev.png](assets/de-xorg-fbdev.png) — guest-side `scrot` of
+- [de-xorg-fbdev.png](https://github.com/PylotLight/hemlin/raw/main/docs/assets/de-xorg-fbdev.png) — guest-side `scrot` of
   the X session (matches the window shot).
-- [de-labwc-headless.png](assets/de-labwc-headless.png) — guest-side
+- [de-labwc-headless.png](https://github.com/PylotLight/hemlin/raw/main/docs/assets/de-labwc-headless.png) — guest-side
   `grim` of the headless labwc + foot session.
 
 ## Display window fit

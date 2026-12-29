@@ -55,6 +55,12 @@ Apple Virtualization launcher for the reference instance.
 From a source checkout, use
 .B blood run tools -- vm
 for the Lima lifecycle and SSH verbs.
+.SH INTERACTIVE MODE
+.B hemvm [\-p NAME] interactive [\-\-no\-activate]
+opens a menu for the selected managed instance. Enter a number or command
+to inspect status, start or stop the VM, or manage k3s. Cluster reset and
+deletion require typing the requested action and profile name.
+Use ? to redisplay the menu. Enter q or send EOF to leave without stopping the VM.
 .SH OPTIONS
 .TP
 .BI \-p\ NAME ", " \-\-profile= NAME ", " \-\-instance= NAME
