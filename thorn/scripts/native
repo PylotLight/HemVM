@@ -71,10 +71,17 @@ compile() {
 compile libarchive-3.8.2 libarchive-3.8.2.tar.xz archive -DENABLE_{MBEDTLS,NETTLE,OPENSSL,LIBB2,LZ4,LIBXML2,EXPAT,PCREPOSIX,PCRE2POSIX,TAR,CPIO,CAT,TEST,ACL,XATTR}=OFF
 # Callers pass the embedded bundle. The system's hashed roots are added where they exist,
 # independent of what the build host has.
+curl_options=()
+if [[ $host == Darwin ]]; then
+  # Newer macOS SDKs expose pipe2 with a macOS 27.0 availability annotation,
+  # so CMake's link-only check_function_exists probe enables HAVE_PIPE2 even
+  # when MACOSX_DEPLOYMENT_TARGET=15.0; disable it so curl uses pipe()+fcntl().
+  curl_options=(-DHAVE_PIPE2=0)
+fi
 compile curl-8.17.0 curl-8.17.0.tar.xz curl -DBUILD_CURL_EXE=OFF -DBUILD_EXAMPLES=OFF \
  -DHTTP_ONLY=ON -DCURL_USE_OPENSSL=ON -DCURL_USE_{LIBPSL,LIBSSH2,LIBSSH,PKGCONFIG}=OFF \
  -DUSE_{NGHTTP2,LIBIDN2}=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_DISABLE_LDAP=ON -DBUILD_LIBCURL_DOCS=OFF \
- -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=/etc/ssl/certs
+ -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=/etc/ssl/certs "${curl_options[@]}"
 compile libgit2-1.9.2 v1.9.2 git2 -DBUILD_CLI=OFF -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DUSE_HTTPS=OpenSSL -DUSE_SSH=OFF -DUSE_NTLMCLIENT=OFF -DREGEX_BACKEND=builtin
 for codec in LIBZ LIBBZ2 LIBLZMA LIBZSTD; do
   grep -q "^#define HAVE_${codec} 1" libarchive-3.8.2/out/config.h ||
@@ -82,4 +89,7 @@ for codec in LIBZ LIBBZ2 LIBLZMA LIBZSTD; do
 done
 grep -qx '#define CURL_CA_PATH "/etc/ssl/certs"' curl-8.17.0/out/lib/curl_config.h
 ! grep -q '^#define CURL_CA_BUNDLE' curl-8.17.0/out/lib/curl_config.h
+if [[ $host == Darwin ]]; then
+  ! grep -q '^#define HAVE_PIPE2' curl-8.17.0/out/lib/curl_config.h
+fi
 echo "$stamp" > native/ready
