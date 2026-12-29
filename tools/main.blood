@@ -30,7 +30,7 @@ Usage:
   guestagent
       Pin the Lima guest agent on the running reference guest.
   in-hemlin [--check|--efi]
-      Boot the OS image inside the running Fedora guest (IMAGES= selects).
+      Boot the OS image inside the running guest (IMAGES= selects).
   artifact inventory|check-release
       Check committed Thorn inventory or enforce distribution clearance.
   artifact sign DIR PRIVATE_PEM
@@ -53,7 +53,7 @@ Usage:
   guest check|ready|build|deploy|smoke|onboard
       The fixed transport helpers the lifecycle controller calls.
   cutover start|restart|a3-restart|gates|backup|replay|verify|switch|status
-      Gate 4 — the Fedora-free cutover (docs/native-vm.md).
+      Gate 4 — the native Hemlin OS cutover (docs/native-vm.md).
   migrate
       The N5 on-disk migration: the ferritin identities to Hemlin names.
   clean-archive [out-dir]

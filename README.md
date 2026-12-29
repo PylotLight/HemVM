@@ -27,7 +27,7 @@
 
 HemVM runs a real Linux guest natively on Apple silicon — no heavyweight desktop app, no account, nothing to configure. One small CLI manages the whole lifecycle: start a guest, and your `docker` command talks to it. Bring up Kubernetes on the same guest when you need it, with the images on your Mac already available to the cluster.
 
-`hemvm start` manages a Fedora guest through Lima. Each instance has its own disk and Docker context. To boot [Hemlin OS](https://github.com/PylotLight/hemlin), use the [native image workflow](docs/native-images.md) or `hemvm load iso`.
+`hemvm start` boots your signed **Hemlin OS** ARM64 image natively on Apple Virtualization (`~/.hemlin-vm/<instance>`) — no Fedora, no Lima required. Each instance has its own 32 GiB sparse state disk, Docker context, and kubectl context. Set `HEMVM_PRESET=reference` before first start to include the Hemlin NAS web portal alongside Docker and k3s. For standalone images or x86_64 live media, use the [native image workflow](docs/native-images.md) or `hemvm load iso`.
 
 ## Quick start
 
@@ -86,13 +86,14 @@ The runtime image starts Docker and k3s together. The separate nas-full image se
 ```
 your Mac
 └── hemvm (this CLI)
-    └── Lima (Apple Virtualization)
-        └── Fedora ARM64
-            ├── Docker engine  ── your docker CLI talks to this
-            └── k3s cluster    ── optional, via `hemvm cluster up`
+    └── hemvm-vm (Apple Virtualization)
+        └── Hemlin OS ARM64 (signed v2 bootstrap + Thorn seed)
+            ├── Docker engine   ── your docker CLI talks to this
+            ├── k3s cluster     ── optional, via `hemvm start -k`
+            └── Hemlin portal   ── optional, via `HEMVM_PRESET=reference`
 ```
 
-- **Managed instances** use Lima for lifecycle operations, SSH and Docker socket forwarding.
+- **Managed instances** boot signed Hemlin OS directly on Apple Virtualization (`~/.hemlin-vm/<instance>`), with zero Fedora or Lima dependency.
 - **Standalone images** use the native launcher for ARM64 bundles and QEMU for x86_64 live media. These are separate from managed instances.
 - **Your data persists on disk.** Each instance keeps its state disk across restarts. `stop` disconnects and powers off; nothing is thrown away until you run `delete`.
 - **Local execution.** Setup can download guest images, tools and packages. The running guest needs no cloud control plane.

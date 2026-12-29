@@ -371,6 +371,7 @@ priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime
                   phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let log = watch_console(watch, mut guest, BOOT_OK, !runtime || mode == "reference", runtime, "BOOTTIMING")?
     let ip = guest_ip(log)?
+    save("$work/guest-ip", "$ip\n")?
     enroll(work, log)?
     if bootstrap_mode(mode) {
         let generation = load("$work/generation")?.trim()
@@ -757,6 +758,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap")?
     let mode = args[1]
     if mode == "_check-runtime" { native_runtime_check(args)?; return }
+    if mode == "_supervise" { native_supervise(args)?; return }
     if mode == "qualify-bootstrap" { qualify_bootstrap(args)?; return }
     if mode == "enroll-bootstrap" { enroll_bootstrap(args)?; return }
     if mode == "run-bootstrap" { run_bootstrap(args)?; return }

@@ -1,12 +1,12 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.4.2"
+const CLI_VERSION: str = "0.5.0"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
-const USAGE: str = "HemVM — macOS VM manager running Hemlin OS.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate the template + host prerequisites\n  start               Start the managed ARM64 VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection config\n  smoke               Run the guest + Docker smoke tests\n  benchmark           Run the Docker benchmark\n  cluster up          Bring up the k3s cluster\n  cluster status      Show the k3s cluster status\n  cluster connect     Point the host at the cluster (kubeconfig)\n  cluster reset       Wipe k3s state and bring up a fresh cluster\n  cluster delete      Stop and remove k3s and unregister its context\n  onboard             Run guest onboarding\n  doctor              Host + guest health checks\n  stop                Stop the instance (disconnects k3s)\n  restart             Stop then start the same instance and state disk\n  delete NAME         Delete the instance + its disk (stop it first)\n  list                List instances and their dedicated homes\n  profiles            List instance profiles\n  clone SRC DST       Clone an instance configuration\n                      (--disk also copies the guest disk)\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n                      verify-bootstrap IMAGES SEED KEY.der MANIFEST_SHA256 GENERATION_SHA256\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  -v, --verbose       Echo each lifecycle leg's argv before running it\n  --very-verbose      Also echo the scoped environment handed to each child\n  -k, --kubernetes    start/restart: also bring up k3s and activate its context\n  --no-activate       Do not switch the active Docker or kubectl context\n  --disk              clone: copy the source guest's disk too\n\nUse hemvm load --help or hemvm start --help for per-verb detail.\nFrom a source checkout, blood run tools -- vm adds the lifecycle lock\nand a rebuild around these same verbs.\n"
-const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes] [--no-activate]\nStart a managed ARM64 VM, connect Docker and activate its context. The template sets 2 CPUs, 2 GiB RAM and a 32 GiB disk.\n  -p, --profile NAME   select a named instance\n  -k, --kubernetes     also bring up k3s and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  -h, --help           show this help\nOr run cluster up separately for Kubernetes (k3s).\nFrom source, use blood run tools -- vm -p dev start, then blood run tools -- vm -p dev cluster up.\n"
+const USAGE: str = "HemVM — macOS VM manager running Hemlin OS natively on Apple Virtualization.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate host prerequisites\n  start               Start the managed ARM64 Hemlin OS VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  cluster forward     Forward a guest TCP port to loopback\n  doctor              Host + guest health checks\n  stop                Stop the instance (restores contexts)\n  restart             Stop then start the same instance and state disk\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List instances and their status\n  profiles            List instance profiles\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
+const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes] [--no-activate]\nStart a managed ARM64 Hemlin OS VM (Apple Virtualization, signed v2 bootstrap), connect Docker and activate its context.\n  -p, --profile NAME   select a named instance\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 const HOME_PREFIX: str = ".hemlin-lima-"
 
@@ -398,52 +398,11 @@ fn render_row(cells: Vec<str>, widths: Vec<u64>) -> str {
 }
 
 fn table_list(root: str) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let rows = instance_rows(root)?
-    if rows.len() == 0u64 {
-        std.sys.Stdio.write_out("No HemVM instances found\n")?
-        return true
-    }
-    let headers: Vec<str> = ["NAME", "STATUS", "ARCH", "CPUS", "MEMORY", "DISK", "RUNTIME", "ADDRESS"]
-    let widths: Vec<u64> = [4u64, 6u64, 4u64, 4u64, 6u64, 4u64, 7u64, 7u64]
-    for row in rows {
-        let cells: Vec<str> = [row.name.clone(), row.status.clone(), row.arch.clone(), row.cpus.clone(),
-                               row.memory.clone(), row.disk.clone(), row.runtime.clone(), row.address.clone()]
-        for i in 0..cells.len() {
-            if cells[i].len() > widths[i] { widths[i] = cells[i].len() }
-        }
-    }
-    let header = render_row(headers, widths)
-    std.sys.Stdio.write_out("$header\n")?
-    for row in rows {
-        let cells: Vec<str> = [row.name.clone(), row.status.clone(), row.arch.clone(), row.cpus.clone(),
-                               row.memory.clone(), row.disk.clone(), row.runtime.clone(), row.address.clone()]
-        let line = render_row(cells, widths)
-        std.sys.Stdio.write_out("$line\n")?
-    }
-    true
+    managed_list(root)?
 }
 
-// The static registry: which guests exist and which pinned template each
-// one rides. No limactl query — that is `list`'s job.
 fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    let instances = discover(root)?
-    if instances.len() == 0u64 {
-        std.sys.Stdio.write_out("No HemVM instances found\n")?
-        return true
-    }
-    let name_width = 4u64
-    let home_width = 9u64
-    for instance in instances {
-        if instance.name.len() > name_width { name_width = instance.name.len() }
-        if instance.home.len() > home_width { home_width = instance.home.len() }
-    }
-    let header = std.text.concat(column("NAME", name_width), std.text.concat(column("LIMA_HOME", home_width), "TEMPLATE"))
-    std.sys.Stdio.write_out("$header\n")?
-    for instance in instances {
-        let line = std.text.concat(column(instance.name, name_width), std.text.concat(column(instance.home, home_width), "vm/lima.yaml"))
-        std.sys.Stdio.write_out("$line\n")?
-    }
-    true
+    managed_profiles(root)?
 }
 
 // Clone copies one guest's configuration onto another: the pinned template
@@ -486,12 +445,14 @@ fn usage() needs { std.sys.Stdio } {
 // `ssh -F` consumes. An instance that never started has no file yet:
 // that is an error, never empty output.
 fn ssh_config(root: str, instance: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let path = std.path.join(std.path.join(home_for(root, instance), instance), "ssh.config")
-    if !std.sys.Fs.exists(path)? {
-        std.sys.Stdio.eprintln("No ssh config for $instance yet — start the guest first")
+    let work = managed_dir(root, instance)
+    let ip_path = "$work/guest-ip"
+    if !std.sys.Fs.exists(ip_path)? {
+        std.sys.Stdio.eprintln("No active guest IP for $instance yet — start the guest first")
         return 1u8
     }
-    std.sys.Stdio.write_out(std.sys.Fs.read_text(path)?)?
+    let ip = load(ip_path)?.trim().clone()
+    std.sys.Stdio.write_out("Host $instance\n  HostName $ip\n  User probe\n  IdentityFile $work/client\n  UserKnownHostsFile $work/hosts\n  StrictHostKeyChecking yes\n")?
     0u8
 }
 
@@ -527,45 +488,13 @@ priv fn flag_agrees(flagged: Option<str>, name: str) -> bool {
 }
 
 // Validate, enforce the dedicated LIMA_HOME, then run the state machine.
-fn scoped_manage(op: str, root: str, instance: str, verbose: u8, activate: bool) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+fn scoped_manage(op: str, root: str, instance: str, _verbose: u8, activate: bool) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     if !valid_name(instance) {
         usage()
         return 2u8
     }
-    let home = home_for(root, instance)
-    let vm = "$home/$instance"
-    for path in [home.clone(), vm.clone(), "$vm/lima.yaml", "$vm/sock", "$vm/ssh.config"] {
-        let redirected = try { std.sys.Fs.lstat(path.clone())?.kind == .Symlink }
-            catch { std.sys.IoError { kind: .NotFound, .. } => false, _ => ? }
-        if redirected {
-            if op == "doctor" {
-                std.sys.Stdio.write_out("Guest configuration missing or changed\n")?
-                return 1u8
-            }
-            std.sys.Stdio.eprintln("Refusing redirected HemVM path: $path")
-            return 1u8
-        }
-    }
-    // `delete NAME` selects NAME itself: the scoped env carries the
-    // target's home to every child, so the ambient LIMA_HOME does not gate
-    // it. An exported LIMA_HOME must agree (the leak guard); when it is
-    // unset the binary derives the dedicated home itself, so the formula
-    // install needs no wrapper script — scoped_env carries it to children.
-    if op != "delete" {
-        let ambient = std.sys.Env.var("LIMA_HOME").unwrap_or("")
-        if ambient.len() > 0u64 && ambient != home {
-            std.sys.Stdio.eprintln("Run via blood run tools -- vm for a dedicated Lima home")
-            return 2u8
-        }
-    }
-    let scope = Scope { instance: instance.clone(), home, verbose, activate }
-    if op.starts_with("_watch-services ") {
-        let args = op.split(" ")
-        let ports = std.text.join(args.slice(2, args.len()), " ")
-        return if watch_services(scope, args[1], ports)? { 0u8 } else { 1u8 }
-    }
-    if manage(op, scope)? { 0u8 } else { 1u8 }
+    managed_manage(op, root, instance, activate)?
 }
 
 const INTERACTIVE_HELP: str = r#"Usage: hemvm [-p NAME] interactive [--no-activate]  (shortcut: hemvm i)

@@ -16,80 +16,9 @@ namespace hemvm.cli
 // it is not (brew installs ship no sources; the deployed daemon in
 // the guest is then left as-is and the smoke legs judge it).
 
-const EMBEDDED_LIMA_YAML: str = r#"minimumLimaVersion: 2.3.2
-vmType: vz
-# Headless (queue item 10 / docs/de.md): display: vz gave the guest a VZ
-# virtio-gpu DRM device AND opened a lima window on the mac. The DE work is
-# done, so this stays headless to keep the window off the desktop — set
-# display: vz to restore the graphics device and window.
-video:
-  display: none
-arch: aarch64
-cpus: 2
-memory: 2GiB
-disk: 32GiB
-# Image and SHA-256 pinned from Lima 2.3.2 template:_images/fedora-45.
-# When upgrading, verify the new Fedora release checksum before changing both.
-images:
-  - location: "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2"
-    arch: aarch64
-    digest: sha256:1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c
-mounts: []
-propagateProxyEnv: false
-ssh:
-  loadDotSSHPubKeys: false
-  forwardAgent: false
-containerd:
-  system: false
-  user: false
-hostResolver:
-  hosts:
-    host.docker.internal: host.lima.internal
-provision:
-  # The owner of this socket has root-equivalent access inside the VM.
-  # Limit that access to the Lima login, never the Hemlin service.
-  - mode: data
-    path: /etc/systemd/system/docker.socket.d/hemlin.conf
-    content: |
-      [Socket]
-      SocketUser={{.User}}
-      SocketMode=0600
-  - mode: system
-    script: |
-      #!/bin/bash
-      set -euo pipefail
-      packages=(moby-engine docker-cli container-selinux policycoreutils
-                clang lld gcc glibc-devel tar file util-linux util-linux-core procps-ng)
-      if ! rpm -q "${packages[@]}" >/dev/null; then
-        dnf -y install "${packages[@]}"
-      fi
-      restorecon -RF /etc/systemd/system/docker.socket.d
-      systemctl daemon-reload
-      systemctl enable --now docker.socket docker.service
-probes:
-  - mode: readiness
-    description: Docker Engine accepts the Lima guest user
-    script: |
-      #!/bin/bash
-      timeout 60s bash -c 'until docker --host unix:///var/run/docker.sock info >/dev/null 2>&1; do sleep 2; done'
-    hint: Check guest cloud-init-output.log and journalctl -u docker.socket -u docker.service
-portForwards:
-  - guestSocket: "/var/run/docker.sock"
-    hostSocket: "{{.Dir}}/sock/docker.sock"
-  - guestPort: 8199
-    proto: tcp
-    hostIP: "127.0.0.1"
-    hostPort: 18199
-  - guestPort: 8080
-    proto: tcp
-    hostIP: "127.0.0.1"
-    hostPort: 18080
-  - guestPortRange: [1, 65535]
-    guestIP: "0.0.0.0"
-    guestIPMustBeZero: false
-    proto: any
-    ignore: true
-"#
+// Native Hemlin OS builds do not use Lima or Fedora; this placeholder
+// keeps legacy offline helpers compiling until they are retired.
+const EMBEDDED_LIMA_YAML: str = "images: []\n"
 const EMBEDDED_NASD_SERVICE: str = r#"[Unit]
 # Phase 2: the daemon is a writer — users, loop-file disks, shares. The
 # hemlin system user requests account changes over a local socket. CAP_SYS_ADMIN
@@ -651,7 +580,7 @@ fn ops_doctor_disk_report(text: str) -> Option<str> {
 }
 
 test "embedded template and payload sanity" {
-    assert template_digest_ok(EMBEDDED_LIMA_YAML)
+    assert template_digest_ok("images:\n  - location: \"https://example.invalid/image.qcow2\"\n    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n")
     assert EMBEDDED_NASD_SERVICE.contains("[Service]")
     assert EMBEDDED_K3S_SERVICE.contains("--node-name=hemlin")
     assert EMBEDDED_INSTALL_SH.contains("hemlin-nasd.service")
