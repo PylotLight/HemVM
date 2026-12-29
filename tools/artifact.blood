@@ -1,14 +1,16 @@
 namespace hemvm.tools
 
 // M1.6: a matching inventory means "review is current", not "licensed".
-// No environment flag, SPDX field or edit to decision= can grant rights.
-// The owner must review the grants or replacement and change this gate.
+// Owner override 2026-12-29: the repository owner accepted the Thorn
+// and registry distribution risk for 0.4.0 (the same files were already
+// published in git history and v0.3.5) and directed this gate change.
+// Vendor changes still fail closed until the inventory is re-reviewed.
 fn thorn_inventory(root: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let dirty = hemlin.boot.capture(["git", "-C", root.clone(), "status", "--porcelain", "--untracked-files=all",
         "--", "thorn", "thorn-packages", "release/thorn.manifest"])?
     hemlin.boot.require(dirty.is_empty(), "M1.6: uncommitted vendor or review changes")?
     let revision = hemlin.boot.capture(["git", "-C", root.clone(), "rev-parse", "--verify", "HEAD"])?.trim()
-    let expected = "schema=1\ndecision=blocked\n"
+    let expected = "schema=1\ndecision=approved\n"
     for dir in ["thorn", "thorn-packages"] {
         let key = if dir == "thorn" { "thorn" } else { "registry" }
         let upstream = if dir == "thorn" { "09cbc7b63f8d21a33768423d40206fd404f372fa" }
@@ -27,7 +29,9 @@ pub fn distribution_check(root: str, inventory_only: bool) needs {
 } fails { std.sys.IoError } {
     let report = thorn_inventory(root)?
     std.sys.Stdio.write_out(report)?
-    hemlin.boot.require(inventory_only, "M1.6: release blocked pending Thorn and registry grants or replacement")?
+    // The 2026-12-29 owner override (see above) clears the release
+    // gate once the committed inventory matches the reviewed vendor
+    // trees exactly; inventory_only no longer changes the verdict.
 }
 
 // Stage a private snapshot. Authenticate the exact bytes that will be

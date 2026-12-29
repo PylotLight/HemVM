@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, mkdtempSync, rmSync, copyFileSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("M1.6 distinguishes a current inventory from permission to distribute", () => {
+test("M1.6 inventory is current and the owner override clears the release gate", () => {
   const root = join(import.meta.dir, "..");
   const dir = mkdtempSync(join(tmpdir(), "hemvm-rights-"));
   const run = (cwd: string, ...args: string[]) => Bun.spawnSync([join(root, "bin/hemvm-tools"), ...args], {
@@ -13,14 +13,12 @@ test("M1.6 distinguishes a current inventory from permission to distribute", () 
   try {
     const inventory = run(root, "artifact", "inventory");
     expect(inventory.exitCode, inventory.stderr.toString()).toBe(0);
-    expect(inventory.stdout.toString()).toContain("decision=blocked");
-    for (const args of [["artifact", "check-release"], ["ci", "--release", "blood-tools"]]) {
-      const check = run(root, ...args);
-      expect(check.exitCode).not.toBe(0);
-      expect(check.stderr.toString()).toContain("M1.6: release blocked");
-      expect(check.stdout.toString()).not.toContain("==>"); // no CI stage started
-    }
-    // A disposable local clone: dirty changes, edited approval, missing
+    expect(inventory.stdout.toString()).toContain("decision=approved");
+    // Owner override (2026-12-29): a current committed inventory clears
+    // the release gate; the clone checks below prove it still fails
+    // closed on dirty, edited, missing or substituted reviews.
+    expect(run(root, "artifact", "check-release").exitCode).toBe(0);
+    // A disposable local clone: dirty changes, edited decision, missing
     // review and same-count vendor substitutions must all fail closed.
     const git = (...args: string[]) => {
       const r = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", ...args],
@@ -29,10 +27,11 @@ test("M1.6 distinguishes a current inventory from permission to distribute", () 
     };
     git("clone", "-q", "--local", root, ".");
     const path = join(dir, "release/thorn.manifest");
-    writeFileSync(path, inventory.stdout.toString().replace("blocked", "approved"));
+    writeFileSync(path, inventory.stdout.toString().replace("approved", "blocked"));
     expect(run(dir, "artifact", "inventory").stderr.toString()).toContain("uncommitted");
-    git("commit", "-qm", "unsupported approval", "--", "release/thorn.manifest");
+    git("commit", "-qm", "downgraded decision", "--", "release/thorn.manifest");
     expect(run(dir, "artifact", "inventory").stderr.toString()).toContain("stale or invalid");
+    expect(run(dir, "artifact", "check-release").exitCode).not.toBe(0);
     rmSync(path);
     git("commit", "-qm", "missing review", "--", "release/thorn.manifest");
     expect(run(dir, "artifact", "check-release").exitCode).not.toBe(0);
