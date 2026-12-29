@@ -246,9 +246,13 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     if next == .Boot && !step("limactl", ["start", "-y", "--timeout=10m", instance.clone()], scope)? { return false }
     if !ops_ready(scope)? { return false }
     if !ops_docker_connect(scope)? { return false }
-    if !ops_build_in_guest(scope)? { return false }
-    if !ops_deploy(scope)? { return false }
-    if !ops_guest_smoke(scope)? { return false }
+    // A standalone install provisions Docker and optionally k3s. Only
+    // check the NAS portal when we actually deploy it from source.
+    if !checkout_root()?.is_empty() {
+        if !ops_build_in_guest(scope)? { return false }
+        if !ops_deploy(scope)? { return false }
+        if !ops_guest_smoke(scope)? { return false }
+    }
     if op == "start-k3s" {
         if !ops_k3s_up(scope)? { return false }
     } else {

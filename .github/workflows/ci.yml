@@ -78,5 +78,12 @@ jobs:
           brew install anomalyco/tap/blood cmake openssl@3 xz zstd
           blood toolchain install 0.0.26
 
-      - name: Build from the extracted release archive
-        run: bash scripts/clean-archive-check.sh
+      - name: Build and verify the Apple silicon distribution
+        run: bash scripts/clean-archive-check.sh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hemvm-macos-arm64
+          path: dist/hemvm-*-macos-arm64.tar.gz*
+          if-no-files-found: error
+          compression-level: 0

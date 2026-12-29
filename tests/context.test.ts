@@ -65,6 +65,7 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     mk("ssh", `exit 0`);
     mk("tar", `cat >/dev/null || true`);
     mk("curl", `
+      if [[ "\${NO_PORTAL:-}" == 1 && "$*" == *18199/* ]]; then exit 7; fi
       case "$*" in
         *_ping*) echo "OK" ;;
         */api/health*) echo '{"ok":true,"name":"hemlin"}' ;;
@@ -119,6 +120,19 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     });
     const run = (args: string[], status = "Running") =>
       Bun.spawnSync([cli, ...args], { cwd: home, env: env(status) });
+    // Exercise an installed binary outside the checkout, without a
+    // compiler, NAS sources or a portal listening on the guest.
+    const installed = join(bin, "hemvm");
+    copyFileSync(cli, installed);
+    const standalone = Bun.spawnSync([installed, "start", "-k", "--no-activate"], {
+      cwd: home,
+      env: { ...env(), HEMVM_CHECKOUT: "", BLOOD_DIR: "", NO_PORTAL: "1" },
+      timeout: 15000,
+    });
+    expect(standalone.exitCode, standalone.stderr.toString()).toBe(0);
+    expect(standalone.stdout.toString()).toContain("KUBECONFIG=");
+    expect(readFileSync(dockerActive, "utf8").trim()).toBe("colima");
+    expect(readFileSync(kubeActive, "utf8").trim()).toBe("colima");
     const menu = (input: string, ...flags: string[]) =>
       Bun.spawnSync([cli, "interactive", ...flags], {
         cwd: home, env: env(), stdin: Buffer.from(input), timeout: 15000,

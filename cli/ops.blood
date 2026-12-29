@@ -874,11 +874,8 @@ fn ops_blood_flags() -> Option<str> needs { std.sys.Env } {
         std.sys.Env.var("HEMLIN_BLOOD_BUILD_FLAGS"))
 }
 
-// The toolchain half of scripts/build.sh --check plus (when a checkout
-// is locatable) its nasd source presence checks. need_sources refuses
-// when no checkout is found; otherwise sources are optional here and
-// the build leg reports its own skip.
-fn ops_toolchain_check(need_sources: bool) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+// Validate inputs only for builds of the NAS daemon from source.
+fn ops_toolchain_check(root: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let dir = ops_blood_dir()
     let blood_ok = !dir.is_empty() && std.sys.Fs.exists("$dir/blood")?
     let sysroot_ok = std.sys.Fs.exists("$dir/std-store/sysroot.k2")?
@@ -896,15 +893,6 @@ fn ops_toolchain_check(need_sources: bool) -> bool needs { std.sys.Process, std.
     if !desc.contains("ELF") || !desc.contains("aarch64") {
         std.sys.Stdio.eprintln("Expected linux/arm64 compiler in $dir")
         return false
-    }
-    let root = checkout_root()?
-    if root.is_empty() {
-        if need_sources {
-            std.sys.Stdio.eprintln("Blood toolchain ready, but no source checkout for nasd sources (set HEMVM_CHECKOUT)")
-            return false
-        }
-        say("Blood toolchain ready (no source checkout; the in-guest build leg will be skipped)")?
-        return true
     }
     for source in ["main.blood", "sysfs.blood", "package.blood", "package.lock", "hemlin_host.c"] {
         let path = "$root/nasd/$source"
@@ -933,7 +921,9 @@ fn ops_guest_check(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         return false
     }
     say(docker_path.clone())?
-    ops_toolchain_check(false)?
+    // The Linux compiler is only used to build nasd from a checkout.
+    let root = checkout_root()?
+    root.is_empty() || ops_toolchain_check(root)?
 }
 
 fn ops_ready(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
@@ -1653,7 +1643,7 @@ fn ops_build_in_guest(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs,
             return false
         },
     }
-    if !ops_toolchain_check(true)? { return false }
+    if !ops_toolchain_check(root)? { return false }
     let blood_dir = ops_blood_dir()
     std.sys.Fs.make_dir_all("$root/bin")?
     let stage = capture(["mktemp", "$root/bin/.hemlin-nasd.XXXXXXXX"])?.trim().clone()
