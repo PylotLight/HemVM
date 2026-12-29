@@ -136,7 +136,7 @@ priv fn agent_info(args: Vec<str>) needs { std.sys.Stdio, std.sys.Process, std.s
     if !valid_name(instance.clone()) { fail invalid("Invalid HemVM instance name") }
     let home = std.sys.Env.var("HOME").unwrap_or("")
     if home.is_empty() { fail invalid("HOME is not set") }
-    let scope = Scope { instance: instance.clone(), home: home_for(home.clone(), instance.clone()), verbose: 0 }
+    let scope = Scope { instance: instance.clone(), home: home_for(home.clone(), instance.clone()), verbose: 0, activate: false }
     let status = run("limactl", ["list", "--format", "{{.Status}}", instance.clone()], scope)?
     if !ok(status) || status.stdout.trim() != "Running" { fail invalid("Hemlin guest is not running") }
     let probe = run("limactl", ["shell", "--workdir=/", instance.clone(), "sudo", "-n", "unshare", "--mount", "--propagation", "private", "bash", "-ec", AGENT_PROBE_SCRIPT.clone()], scope)?

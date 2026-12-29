@@ -1127,6 +1127,60 @@ fn ops_docker_verify(scope: Scope, env: Vec<str>) -> bool needs { std.sys.Proces
     true
 }
 
+fn ops_docker_activate(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let inst = scope.instance.clone()
+    let env = ops_docker_env(scope.clone())
+    let vm = ops_vm_dir(scope.clone())
+    let shown = ops_run_env("docker", ["context", "show"], env.clone(), scope.verbose, false)?
+    if ok(shown) {
+        let current = shown.stdout.trim()
+        if !current.is_empty() && current != inst && std.sys.Fs.exists(vm.clone())? {
+            save("$vm/prev-docker-context", "$current\n")?
+        }
+    }
+    let switched = ops_run_env("docker", ["context", "use", inst], env, scope.verbose, false)?
+    ok(switched)
+}
+
+fn ops_docker_deactivate(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let inst = scope.instance.clone()
+    let env = ops_docker_env(scope.clone())
+    let vm = ops_vm_dir(scope.clone())
+    let prev_path = "$vm/prev-docker-context"
+    let shown = ops_run_env("docker", ["context", "show"], env.clone(), scope.verbose, false)?
+    if ok(shown) && shown.stdout.trim() == inst {
+        let prev = if std.sys.Fs.exists(prev_path.clone())? {
+            (try { load(prev_path.clone())? } catch { std.sys.IoError { .. } => "" }).trim()
+        } else { "" }
+        let restored = false
+        if !prev.is_empty() && prev != inst {
+            let switched = ops_run_env("docker", ["context", "use", prev], env.clone(), scope.verbose, false)?
+            restored = ok(switched)
+        }
+        if !restored {
+            let _ = ops_run_env("docker", ["context", "use", "default"], env, scope.verbose, false)?
+        }
+    }
+    unlink_quiet(prev_path)
+    true
+}
+
+fn ops_docker_unregister(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let _ = ops_docker_deactivate(scope.clone())?
+    let inst = scope.instance.clone()
+    let env = ops_docker_env(scope.clone())
+    let names_run = ops_run_env("docker", ["context", "ls", "--format", "{{.Name}}"], env.clone(), scope.verbose, false)?
+    if ok(names_run) {
+        for line in names_run.stdout.lines() {
+            if line.trim() == inst {
+                let _ = ops_run_env("docker", ["context", "rm", "-f", inst.clone()], env.clone(), scope.verbose, false)?
+                break
+            }
+        }
+    }
+    true
+}
+
 fn ops_docker_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let inst = scope.instance.clone()
     let env = ops_docker_env(scope.clone())
@@ -1151,6 +1205,9 @@ fn ops_docker_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs,
     let version = ops_docker_engine(scope.clone(), env.clone(), ["version", "--format", "Hemlin Docker {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})"])?
     if !ok(version) { return false }
     if !version.stdout.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(version.stdout.clone()))? }
+    if scope.activate {
+        let _ = try { ops_docker_activate(scope.clone())? } catch { std.sys.IoError { .. } => false }
+    }
     true
 }
 
@@ -1435,12 +1492,12 @@ fn ops_kubeconfig_env(paths: str) -> Vec<str> needs { std.sys.Env } {
 }
 
 // Register the instance's staged k3s kubeconfig in the user's
-// ~/.kube/config, colima-style: back the target up under
-// ~/.kube/.hemvm, merge through `kubectl config view --raw` with the
-// staged file first (so the instance's fresh cluster/context/user win
-// while every other context survives), write atomically, and restore the
-// user's current-context so nothing else is hijacked. Idempotent — each
-// connect refreshes the instance's entries in place.
+// ~/.kube/config: back the target up under ~/.kube/.hemvm, merge through
+// `kubectl config view --raw` with the staged file first (so the
+// instance's fresh cluster/context/user win while every other context
+// survives), write atomically, and either activate the instance context
+// (saving the previous current-context for restore on stop/delete) or
+// restore the previous current-context when --no-activate is set.
 fn ops_kubeconfig_register(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let vm = ops_vm_dir(scope.clone())
     let staged = "$vm/kubeconfig"
@@ -1467,16 +1524,57 @@ fn ops_kubeconfig_register(scope: Scope) -> bool needs { std.sys.Process, std.sy
     let tmp = "$kube/config.hemvm-tmp"
     save(tmp, merged.stdout)?
     std.sys.Fs.rename(tmp, target)?
-    if !previous.is_empty() {
+    if scope.activate {
+        if !previous.is_empty() && previous != scope.instance && std.sys.Fs.exists(vm.clone())? {
+            save("$vm/prev-kube-context", "$previous\n")?
+        }
+        let _ = ops_run_env("kubectl", ["config", "use-context", scope.instance.clone()],
+            ops_kubeconfig_env(target.clone()), scope.verbose, false)?
+    } else if !previous.is_empty() {
         let _ = ops_run_env("kubectl", ["config", "use-context", previous.clone()],
             ops_kubeconfig_env(target.clone()), scope.verbose, false)?
     }
     true
 }
 
+// Restore the previous kubectl current-context if this instance is
+// currently active, then drop the saved marker.
+fn ops_kubeconfig_deactivate(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let vm = ops_vm_dir(scope.clone())
+    let prev_path = "$vm/prev-kube-context"
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    if home.is_empty() {
+        unlink_quiet(prev_path)
+        return true
+    }
+    let target = "$home/.kube/config"
+    if std.sys.Fs.exists(target.clone())? {
+        let current = ops_run_env("kubectl", ["config", "current-context"],
+            ops_kubeconfig_env(target.clone()), scope.verbose, false)?
+        if ok(current) && current.stdout.trim() == scope.instance {
+            let prev = if std.sys.Fs.exists(prev_path.clone())? {
+                (try { load(prev_path.clone())? } catch { std.sys.IoError { .. } => "" }).trim()
+            } else { "" }
+            let restored = false
+            if !prev.is_empty() && prev != scope.instance {
+                let switched = ops_run_env("kubectl", ["config", "use-context", prev],
+                    ops_kubeconfig_env(target.clone()), scope.verbose, false)?
+                restored = ok(switched)
+            }
+            if !restored {
+                let _ = ops_run_env("kubectl", ["config", "unset", "current-context"],
+                    ops_kubeconfig_env(target.clone()), scope.verbose, false)?
+            }
+        }
+    }
+    unlink_quiet(prev_path)
+    true
+}
+
 // Drop the instance's context/cluster/user from the user's kube config
-// on delete — best effort, each entry may already be gone.
+// on delete — restoring any previous context first.
 fn ops_kubeconfig_unregister(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let _ = ops_kubeconfig_deactivate(scope.clone())?
     let home = std.sys.Env.var("HOME").unwrap_or("")
     if home.is_empty() { return true }
     let target = "$home/.kube/config"

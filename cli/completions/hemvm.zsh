@@ -14,6 +14,8 @@ _arguments \
   '(-p --profile --instance)'{-p,--profile,--instance}'=[instance]:instance:' \
   '(-v --verbose)'{-v,--verbose}'[echo each lifecycle leg argv]' \
   '--very-verbose[also echo the scoped environment handed to each child]' \
+  '(-k --kubernetes)'{-k,--kubernetes}'[start/restart: bring up k3s and activate its context]' \
+  '--no-activate[do not switch active Docker or kubectl context]' \
   '--disk[clone with the source guest disk]' \
   '1:verb:->verb' '2:action:->action' && return
 case $state in

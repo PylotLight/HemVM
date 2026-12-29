@@ -594,7 +594,7 @@ test "the pull/build, Deployment, ServiceLB and DNS e2e passes" {
 
         let _ = execute(["bin/hemvm-tools", "docker", "connect"], "..", words, 0)?
         hemlin.boot.say("e2e: the docker context is connected")?
-        let _ = execute(["bin/hemvm", "cluster", "connect"], "..", words, 0)?
+        let _ = execute(["bin/hemvm", "cluster", "connect", "--no-activate"], "..", words, 0)?
         hemlin.boot.say("e2e: the cluster is connected")?
 
         let node_ip = e2e_guest_ip()?

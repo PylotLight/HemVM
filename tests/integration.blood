@@ -305,6 +305,7 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     doctor(home, "hemlin", "broken", disks, "", 1, ["Loop nodes missing or inaccessible", "k3s readiness check failed"])?
     check(home, "start", "Stopped", cat_lines(vec_of([validate.clone(), inspect.clone(), "$start hemlin", ready.clone()]), cat_lines(connect.clone(), cat_lines(build_deploy.clone(), guest_smoke.clone()))), "", 0)?
     check(home, "start", "Running", cat_lines(vec_of([validate.clone(), inspect.clone(), ready.clone()]), cat_lines(connect.clone(), cat_lines(build_deploy.clone(), guest_smoke.clone()))), "", 0)?
+    check(home, "start --no-activate", "Running", cat_lines(vec_of([validate.clone(), inspect.clone(), ready.clone()]), cat_lines(connect.clone(), cat_lines(build_deploy.clone(), guest_smoke.clone()))), "", 0)?
     check(home, "start", "Running", [validate.clone(), inspect.clone(), ready.clone(), docker_ping.clone(), "Docker is unavailable at $lima/hemlin/sock/docker.sock"], "_ping", 1)?
     check(home, "start", "Broken", [validate.clone(), inspect.clone(), broken.clone()], "", 1)?
     check(home, "smoke", "Running", cat_lines(vec_of([inspect.clone()]), cat_lines(guest_smoke.clone(), docker_smoke.clone())), "", 0)?
@@ -330,6 +331,7 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
     ]
     let k3s_up = cat_lines(vec_of([ready.clone(), "tar --no-xattrs -cf - scripts/k3s-install.sh vm/hemlin-k3s.service", r#"limactl shell --workdir=/ hemlin env HEMVM_NODE_NAME=hemlin bash -ec work=$(mktemp -d) trap "rm -rf -- \"$work\"" EXIT cd "$w..."#]), k3s_connect.clone())
     check(home, "cluster up", "Running", cat_lines(vec_of([inspect.clone()]), k3s_up.clone()), "", 0)?
+    check(home, "start -k", "Running", cat_lines(vec_of([validate.clone(), inspect.clone(), ready.clone()]), cat_lines(connect.clone(), cat_lines(build_deploy.clone(), cat_lines(guest_smoke.clone(), k3s_up.clone())))), "", 0)?
     check(home, "cluster connect", "Running", cat_lines(vec_of([inspect.clone()]), k3s_connect.clone()), "", 0)?
     check(home, "cluster status", "Running", [inspect.clone(),
         "kubectl --context hemlin get nodes -o wide",

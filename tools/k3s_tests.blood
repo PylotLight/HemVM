@@ -100,9 +100,10 @@ test "the builder and the runtime agree on the same ARM64 node" {
         let context = if exit_ok(context_out) { context_out.stdout.trim().clone() } else { "" }
         let config = std.text.concat(guest_home(), "/hemlin/kubeconfig")
 
-        // The connect legs the bash suite ran first.
+        // The connect legs the bash suite ran first (--no-activate keeps
+        // the host's active kubectl context untouched during CI runs).
         let _ = execute(["bin/hemvm-tools", "docker", "connect"], "..", words.clone(), 0)?
-        let _ = execute(["bin/hemvm", "cluster", "connect"], "..", words.clone(), 0)?
+        let _ = execute(["bin/hemvm", "cluster", "connect", "--no-activate"], "..", words.clone(), 0)?
         hemlin.boot.say("k3s: docker and cluster are connected")?
 
         let node = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",

@@ -65,6 +65,21 @@ does the same;
 is its single compatibility alias. Disagreeing keys are reported rather
 than guessed.
 .TP
+.BI \-k ", " \-\-kubernetes
+With
+.B start
+or
+.BR restart ,
+also bring up k3s and activate its kubectl context.
+.TP
+.B \-\-no\-activate
+With
+.BR start ,
+.B restart
+or
+.BR cluster ,
+register contexts without switching the active Docker or kubectl context.
+.TP
 .B \-\-disk
 With
 .BR clone ,
