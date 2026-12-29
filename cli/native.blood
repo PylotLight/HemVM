@@ -1,5 +1,35 @@
 namespace hemvm.cli
 
+// `hemvm native -h` — the native VZ launcher surface (host.blood
+// prints it via host_verb_help; native_cmd and load.blood answer their
+// own -h too, so every entry point agrees).
+const NATIVE_USAGE: str = r#"usage: hemvm native <mode> [options]
+
+The native VZ launcher surface (bin/hemvm-vm on Apple Virtualization):
+  build                 compile and codesign bin/hemvm-vm
+  test                  two-boot NAS qualification (portal, state, SSH)
+  test-qemu             the same two boots under qemu TCG
+  qualify               disposable runtime instance: seed + verify boots
+  run                   run a persistent image instance
+  verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256
+                        verify the v2 bootstrap pins without an instance
+  qualify-bootstrap runtime|reference IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256
+  enroll-bootstrap runtime|reference IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256 [--instance DIR]
+  run-bootstrap [--instance DIR]
+                        run an enrolled v2 bootstrap instance
+
+Options:
+  --images DIR          image directory with a MANIFEST; test,
+                        test-qemu and run default to bin/nas-full,
+                        qualify to bin/runtime
+  --instance DIR        instance directory; run defaults to
+                        ~/.hemlin-vm/native, the bootstrap verbs to
+                        ~/.hemlin-vm/bootstrap
+  -h, --help            show this help
+
+Environment: HEMVM_VM_LAUNCHER overrides the launcher binary.
+"#
+
 // The instance owns its state and keys. Release images are never modified.
 priv fn private_instance(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     require(!dir.is_empty() && !dir.starts_with("-") && !dir.contains("\n") &&
@@ -153,6 +183,13 @@ priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sy
         let args: Vec<str> = []
         for arg in argv { args.push(arg.clone()) }
         if std.sys.Fs.exists("$work/seed.ext4")? { args.push("$work/seed.ext4") }
+        if std.sys.Fs.exists("$work/resources")? {
+            let cfg = read_settings(work)?
+            args.push("--resources")
+            args.push(cfg.cpus)
+            args.push(cfg.memory)
+            args.push(cfg.arch)
+        }
         return args
     }
     if mode != "test-qemu" {
@@ -187,11 +224,26 @@ priv fn guest_ip(log: str) -> str fails { std.sys.IoError } {
     fail invalid("Guest did not report host readiness")
 }
 
-priv fn poweroff(mut guest: std.sys.IoChild) fails { std.sys.IoError } {
+priv fn poweroff(mut guest: std.sys.IoChild, persistent: bool) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     if guest.try_wait()? is .None {
         guest.write_all(std.bytes.of_str("poweroff\n"))?
     }
-    require(guest.wait_within(45000000000u64)? == .Some(.Code { code: 0 }), "VM failed to shut down cleanly")?
+    // Continue draining the serial pipe while services stop. Waiting on
+    // the process alone can block the guest as soon as the pipe fills.
+    // Only the requesting CLI times out. Keep the supervisor and disk
+    // lease alive until shutdown completes or the user chooses force stop.
+    let start = std.sys.Clock.now()
+    loop {
+        require(persistent || std.sys.Clock.now() - start < 60000000000u64, "Qualification shutdown timed out")?
+        let chunk = std.bytes.Bytes.new()
+        let n = try { guest.read_stdout_within(mut chunk, 300000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if n == 0 { break }
+        std.sys.Stdio.write_out(chunk.view_of())?
+    }
+    require(guest.wait_within(2000000000u64)? == .Some(.Code { code: 0 }), "VM failed to shut down cleanly")?
 }
 
 priv fn forward_args(work: str, ip: str, runtime: bool, probe: bool) -> Vec<str> {
@@ -199,18 +251,33 @@ priv fn forward_args(work: str, ip: str, runtime: bool, probe: bool) -> Vec<str>
 }
 
 priv fn instance_forwards(work: str, ip: str, runtime: bool, probe: bool, mode: str) -> Vec<str> {
+    let block = preset_port_block(mode)
+    let config = InstanceConfig { api: block.0, lb: block.1, portal: block.2, ssh: "22" }
+    instance_forwards_with_config(work, ip, runtime, probe, mode, config)
+}
+
+priv fn instance_forwards_with_config(work: str, ip: str, runtime: bool, probe: bool,
+                                     mode: str, config: InstanceConfig) -> Vec<str> {
     let ssh = ssh_args(work)
+    if config.ssh != "22" && !config.ssh.is_empty() {
+        ssh.push("-p")
+        ssh.push(config.ssh.clone())
+    }
     ssh.push("-NT")
     if bootstrap_mode(mode) {
-        let prefix = if mode == "runtime" { "3" } else { "4" }
-        for forward in ["127.0.0.1:PORT8081:$ip:8081", "127.0.0.1:PORT6443:127.0.0.1:6443",
+        let lb = config.lb.clone()
+        let api = config.api.clone()
+        for forward in ["127.0.0.1:$lb:$ip:8081", "127.0.0.1:$api:127.0.0.1:6443",
                         "./docker.sock:/var/run/docker.sock"] {
             ssh.push("-L")
-            ssh.push(forward.replace("PORT", prefix))
+            ssh.push(forward.clone())
         }
         if mode == "reference" {
-            ssh.push("-L")
-            ssh.push("127.0.0.1:48199:127.0.0.1:8199")
+            if !config.portal.is_empty() {
+                let portal = config.portal.clone()
+                ssh.push("-L")
+                ssh.push("127.0.0.1:$portal:127.0.0.1:8199")
+            }
             ssh.push("-L")
             ssh.push("./portal.sock:127.0.0.1:8199")
         }
@@ -219,11 +286,14 @@ priv fn instance_forwards(work: str, ip: str, runtime: bool, probe: bool, mode: 
     }
     if !runtime {
         ssh.push("-L")
-        ssh.push(if probe { "./portal.sock:127.0.0.1:8199" } else { "127.0.0.1:28199:127.0.0.1:8199" })
+        let portal = if config.portal.is_empty() { "28199" } else { config.portal.clone() }
+        ssh.push(if probe { "./portal.sock:127.0.0.1:8199" } else { "127.0.0.1:$portal:127.0.0.1:8199" })
     }
     if runtime {
-        for forward in ["127.0.0.1:28080:127.0.0.1:8080", "127.0.0.1:28081:$ip:8081",
-                        "127.0.0.1:28082:$ip:8082", "127.0.0.1:26443:127.0.0.1:6443",
+        let lb = config.lb.clone()
+        let api = config.api.clone()
+        for forward in ["127.0.0.1:28080:127.0.0.1:8080", "127.0.0.1:$lb:$ip:8081",
+                        "127.0.0.1:28082:$ip:8082", "127.0.0.1:$api:127.0.0.1:6443",
                         "./docker.sock:/var/run/docker.sock"] {
             ssh.push("-L")
             ssh.push(forward.clone())
@@ -231,6 +301,188 @@ priv fn instance_forwards(work: str, ip: str, runtime: bool, probe: bool, mode: 
     }
     ssh.push("probe@$ip")
     ssh
+}
+
+// Dynamic TCP LoadBalancer port forwarding (item A06).
+struct LbPort { key: str, port: str }
+struct LbForward { key: str, port: str, pid: str }
+struct LbReconcile { start: Vec<LbPort>, remove: Vec<str>, skipped: Vec<str> }
+
+priv fn cursor_opt_str(obj: std.json.Cursor, key: str) -> str {
+    try { obj.field(key)?.as_str()? } catch { std.json.Bad { .. } => "" }
+}
+
+// Parse `kubectl get services -A -o json` into desired LoadBalancer TCP
+// ports, deduplicated by port (first service wins) and sorted by port.
+priv fn parse_lb_services(text: str) -> Vec<LbPort> {
+    let out: Vec<LbPort> = Vec.new()
+    let seen_ports: Vec<str> = Vec.new()
+    let ok = try {
+        let bytes = std.bytes.of_str(text)
+        let items = std.json.Cursor.new(bytes).field("items")?
+        loop {
+            match items.next_elem()? {
+                .Some(svc) => {
+                    let spec = try { svc.field("spec")? } catch { std.json.Bad { .. } => continue }
+                    if cursor_opt_str(spec, "type") != "LoadBalancer" { continue }
+                    let meta = try { svc.field("metadata")? } catch { std.json.Bad { .. } => continue }
+                    let ns = cursor_opt_str(meta, "namespace")
+                    if ns.is_empty() { ns = "default" }
+                    let name = cursor_opt_str(meta, "name")
+                    if name.is_empty() { continue }
+                    let ports = try { spec.field("ports")? } catch { std.json.Bad { .. } => continue }
+                    loop {
+                        match ports.next_elem()? {
+                            .Some(entry) => {
+                                let proto = cursor_opt_str(entry, "protocol")
+                                if !proto.is_empty() && proto != "TCP" { continue }
+                                let pnum = try { entry.field("port")?.as_i64()? } catch { std.json.Bad { .. } => 0 }
+                                if pnum < 1 || pnum > 65535 { continue }
+                                let port = "$pnum"
+                                if seen_ports.contains(port) { continue }
+                                seen_ports.push(port.clone())
+                                out.push(LbPort { key: "$ns/$name:$port", port })
+                            },
+                            .None => break,
+                        }
+                    }
+                },
+                .None => break,
+            }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !ok { return Vec.new() }
+    out.sort_by_key { entry => entry.port.clone() }
+    out
+}
+
+priv fn reserved_lb_ports(config: InstanceConfig, mode: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if !config.api.is_empty() { out.push(config.api.clone()) }
+    if !config.lb.is_empty() { out.push(config.lb.clone()) }
+    if !config.portal.is_empty() { out.push(config.portal.clone()) }
+    if !bootstrap_mode(mode) {
+        out.push("28080")
+        out.push("28082")
+    }
+    out
+}
+
+// Compute the LoadBalancer forward diff: stale keys to remove, missing
+// safe TCP ports (>= 1024, not reserved, not already forwarded) to start,
+// and desired entries skipped because they are reserved or privileged.
+priv fn reconcile_lb_forwards(desired: Vec<LbPort>, active_keys: Vec<str>,
+                              active_ports: Vec<str>, reserved: Vec<str>) -> LbReconcile {
+    let desired_keys: Vec<str> = Vec.new()
+    for entry in desired { desired_keys.push(entry.key.clone()) }
+    let remove: Vec<str> = Vec.new()
+    let surviving_ports: Vec<str> = Vec.new()
+    for i in 0..active_keys.len() {
+        let key = active_keys[i]
+        if desired_keys.contains(key) {
+            if i < active_ports.len() { surviving_ports.push(active_ports[i].clone()) }
+        } else {
+            remove.push(key.clone())
+        }
+    }
+    let start: Vec<LbPort> = Vec.new()
+    let skipped: Vec<str> = Vec.new()
+    let planned_ports: Vec<str> = Vec.new()
+    for p in surviving_ports { planned_ports.push(p.clone()) }
+    for entry in desired {
+        if active_keys.contains(entry.key) { continue }
+        if reserved.contains(entry.port) {
+            skipped.push("${entry.key} (reserved host port ${entry.port})")
+            continue
+        }
+        let pnum = parse_u64_opt(entry.port).unwrap_or(0)
+        if pnum < 1024 || pnum > 65535 {
+            skipped.push("${entry.key} (privileged port ${entry.port})")
+            continue
+        }
+        if planned_ports.contains(entry.port) {
+            skipped.push("${entry.key} (host port ${entry.port} already forwarded)")
+            continue
+        }
+        planned_ports.push(entry.port.clone())
+        start.push(LbPort { key: entry.key.clone(), port: entry.port.clone() })
+    }
+    LbReconcile { start, remove, skipped }
+}
+
+priv fn lb_forward_args(work: str, ip: str, port: str, ssh_port: str) -> Vec<str> {
+    let ssh = ssh_args(work)
+    if ssh_port != "22" && !ssh_port.is_empty() {
+        ssh.push("-p")
+        ssh.push(ssh_port.clone())
+    }
+    ssh.push("-NT")
+    ssh.push("-L")
+    ssh.push("127.0.0.1:$port:$ip:$port")
+    ssh.push("probe@$ip")
+    ssh
+}
+
+priv fn lb_host_port_busy(port: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let nc = std.sys.which("nc", .BinaryOnly) ?? ""
+    if !nc.is_empty() {
+        let cmd = command_at("", [nc, "-z", "-G", "1", "127.0.0.1", port.clone()])
+        std.sys.timeout(mut cmd, 2000000000u64)
+        let out = std.sys.Process.run_status(cmd)?
+        return !out.timed_out && out.status == (.Code { code: 0 })
+    }
+    false
+}
+
+// Verify a PID still belongs to our SSH LoadBalancer forward before signalling.
+priv fn lb_pid_matches(pid: str, port: str, ip: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    if pid.is_empty() || pid.starts_with("0") || pid == "1" { return false }
+    for i in 0..pid.len() { if !digit(pid.byte(i)) { return false } }
+    let out = std.sys.Process.run_status(command_at("", ["ps", "-ww", "-p", pid.clone(), "-o", "command="]))?
+    if out.timed_out || out.status != (.Code { code: 0 }) { return false }
+    let cmd = out.stdout.trim()
+    cmd.contains("ssh") && cmd.contains("127.0.0.1:$port:$ip:$port")
+}
+
+priv fn stop_lb_forward(entry: LbForward, ip: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if lb_pid_matches(entry.pid, entry.port, ip)? {
+        let _ = std.sys.Process.run_status(command_at("", ["kill", "-TERM", entry.pid.clone()]))?
+    }
+}
+
+priv fn abort_lb_forwards(active: Vec<LbForward>, ip: str) needs { std.sys.Process } {
+    for entry in active {
+        let _ = try { stop_lb_forward(entry, ip)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+priv fn reap_lb_forwards(active: Vec<LbForward>, ip: str, mut blocked_keys: Vec<str>) -> Vec<LbForward>
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let surviving: Vec<LbForward> = Vec.new()
+    for entry in active {
+        if lb_pid_matches(entry.pid, entry.port, ip)? {
+            surviving.push(LbForward { key: entry.key.clone(), port: entry.port.clone(), pid: entry.pid.clone() })
+        } else {
+            std.sys.Stdio.eprintln("Warning: LoadBalancer forward 127.0.0.1:${entry.port} (${entry.key}) exited; skipping until service changes")
+            if !blocked_keys.contains(entry.key) { blocked_keys.push(entry.key.clone()) }
+        }
+    }
+    surviving
+}
+
+priv fn drop_lb_forwards(active: Vec<LbForward>, ip: str, remove: Vec<str>) -> Vec<LbForward>
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let kept: Vec<LbForward> = Vec.new()
+    for entry in active {
+        if remove.contains(entry.key) {
+            say("Removed LoadBalancer forward 127.0.0.1:${entry.port} (${entry.key})")?
+            stop_lb_forward(entry, ip)?
+        } else {
+            kept.push(LbForward { key: entry.key.clone(), port: entry.port.clone(), pid: entry.pid.clone() })
+        }
+    }
+    kept
 }
 
 priv fn request(work: str, url: str, sock: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
@@ -260,6 +512,11 @@ priv fn unlink_quiet(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 priv fn kube_config(yaml: str) -> str fails { std.sys.IoError } {
+    kube_config_for(yaml, "26443")?
+}
+
+priv fn kube_config_for(yaml: str, api_port: str) -> str fails { std.sys.IoError } {
+    require(valid_port_text(api_port), "Invalid kubeconfig API port")?
     let servers = 0u64
     for line in yaml.lines() {
         if line.trim().starts_with("server:") {
@@ -268,21 +525,114 @@ priv fn kube_config(yaml: str) -> str fails { std.sys.IoError } {
         }
     }
     require(servers == 1, "Expected one kubeconfig endpoint")?
-    yaml.replace("https://127.0.0.1:6443", "https://127.0.0.1:26443")
+    yaml.replace("https://127.0.0.1:6443", "https://127.0.0.1:$api_port")
 }
 
 priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
-           watch: std.sys.SignalWatcher) needs { std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
-    while true {
-        if std.sys.Signals.try_recv(watch)? is .Some { return }
-        require(tunnel.try_wait()? is .None, "Lost SSH forwarding")?
-        let block = std.bytes.Bytes.new()
-        let n = try { vm.read_stdout_within(mut block, 300000000u64)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue,
-            _ => ?,
+           watch: std.sys.SignalWatcher, work: str, ip: str, runtime: bool,
+           mode: str, config: InstanceConfig)
+    needs { std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env }
+    fails { std.sys.IoError } {
+    let active: Vec<LbForward> = Vec.new()
+    let blocked_keys: Vec<str> = Vec.new()
+    let warned_skips: Vec<str> = Vec.new()
+    let reserved = reserved_lb_ports(config, mode)
+    let next_poll = 0u64
+    let outcome: Option<std.sys.IoError> = try {
+        while true {
+            if std.sys.Signals.try_recv(watch)? is .Some { break }
+            require(tunnel.try_wait()? is .None, "Lost SSH forwarding")?
+            // Reap any dynamic LoadBalancer forward that exited (e.g. port collision).
+            if active.len() > 0 {
+                active = reap_lb_forwards(active, ip, mut blocked_keys)?
+            }
+            if runtime && std.sys.Clock.now() >= next_poll {
+                next_poll = std.sys.Clock.now() + 5000000000u64
+                let cfg = "$work/kubeconfig"
+                if std.sys.Fs.exists(cfg)? {
+                    let kcmd = command_at(work, ["kubectl", "--kubeconfig", cfg, "get", "services", "-A", "-o", "json"])
+                    std.sys.timeout(mut kcmd, 5000000000u64)
+                    let kout = try { std.sys.Process.run_status(kcmd)? } catch {
+                        std.sys.IoError { .. } => std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "", timed_out: true },
+                    }
+                    if !kout.timed_out && kout.status == (.Code { code: 0 }) {
+                        let desired = parse_lb_services(kout.stdout)
+                        let desired_keys: Vec<str> = Vec.new()
+                        for entry in desired { desired_keys.push(entry.key.clone()) }
+                        let fresh_blocked: Vec<str> = Vec.new()
+                        for k in blocked_keys { if desired_keys.contains(k) { fresh_blocked.push(k.clone()) } }
+                        blocked_keys = fresh_blocked
+                        let fresh_warned: Vec<str> = Vec.new()
+                        for s in warned_skips {
+                            let still = false
+                            for k in desired_keys { if s.starts_with("$k ") { still = true } }
+                            if still { fresh_warned.push(s.clone()) }
+                        }
+                        warned_skips = fresh_warned
+                        let active_keys: Vec<str> = Vec.new()
+                        let active_ports: Vec<str> = Vec.new()
+                        for entry in active {
+                            active_keys.push(entry.key.clone())
+                            active_ports.push(entry.port.clone())
+                        }
+                        let plan = reconcile_lb_forwards(desired, active_keys, active_ports, reserved)
+                        if plan.remove.len() > 0 {
+                            active = drop_lb_forwards(active, ip, plan.remove)?
+                        }
+                        for note in plan.skipped {
+                            if !warned_skips.contains(note) {
+                                std.sys.Stdio.eprintln("Warning: skipping LoadBalancer forward $note")
+                                warned_skips.push(note.clone())
+                            }
+                        }
+                        for entry in plan.start {
+                            if blocked_keys.contains(entry.key) { continue }
+                            if lb_host_port_busy(entry.port)? {
+                                std.sys.Stdio.eprintln("Warning: host port 127.0.0.1:${entry.port} already in use; skipping LoadBalancer forward ${entry.key}")
+                                blocked_keys.push(entry.key.clone())
+                                continue
+                            }
+                            let args = lb_forward_args(work, ip, entry.port, config.ssh)
+                            let spawned: Result<std.sys.IoChild, std.sys.IoError> =
+                                try { .Ok(spawn(work, args, false)?) } catch { err => .Err(err) }
+                            match spawned {
+                                .Ok(child) => {
+                                    let pid = "${std.sys.IoChild.pid(child)}"
+                                    match std.sys.IoChild.detach(move child) {
+                                        .Ok(_) => {
+                                            say("Forwarding LoadBalancer ${entry.key} on 127.0.0.1:${entry.port}")?
+                                            active.push(LbForward { key: entry.key.clone(), port: entry.port.clone(), pid })
+                                        },
+                                        .Err(std.sys.IoDetachError { child: held, error }) => {
+                                            std.sys.IoChild.abort(move held)
+                                            std.sys.Stdio.eprintln("Warning: could not detach LoadBalancer forward ${entry.key} on 127.0.0.1:${entry.port}: ${error.path}")
+                                            blocked_keys.push(entry.key.clone())
+                                        },
+                                    }
+                                },
+                                .Err(err) => {
+                                    std.sys.Stdio.eprintln("Warning: could not start LoadBalancer forward ${entry.key} on 127.0.0.1:${entry.port}: ${err.path}")
+                                    blocked_keys.push(entry.key.clone())
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            let block = std.bytes.Bytes.new()
+            let n = try { vm.read_stdout_within(mut block, 300000000u64)? } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue,
+                _ => ?,
+            }
+            require(n > 0, "VM exited unexpectedly")?
+            std.sys.Stdio.write_out(block.view_of())?
         }
-        require(n > 0, "VM exited unexpectedly")?
-        std.sys.Stdio.write_out(block.view_of())?
+        .None
+    } catch { err => .Some(err) }
+    abort_lb_forwards(active, ip)
+    match outcome {
+        .None => {},
+        .Some(err) => fail err,
     }
 }
 
@@ -297,20 +647,19 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
          watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let probe = phase == "test"
     let target = "probe@$ip"
+    let config = if bootstrap_mode(mode) { managed_read_config(work, mode)? } else { managed_read_config(work, "")? }
     let yaml = ""
     if probe || runtime {
         let ssh = ssh_args(work)
+        if config.ssh != "22" && !config.ssh.is_empty() {
+            ssh.push("-p")
+            ssh.push(config.ssh.clone())
+        }
         ssh.push(target.clone())
         ssh.push(if probe { "id -u" } else { "cat /run/probe/kubeconfig" })
         let output = capture(ssh)?
         if probe { require(output.trim() == "1050", "Unexpected SSH principal")? }
-        else {
-            yaml = kube_config(output)?
-            if bootstrap_mode(mode) {
-                let port = if mode == "runtime" { "36443" } else { "46443" }
-                yaml = yaml.replace("server: https://127.0.0.1:26443", "server: https://127.0.0.1:$port")
-            }
-        }
+        else { yaml = kube_config_for(output, config.api)? }
     }
     let sock = if probe { "./portal.sock" } else { "./docker.sock" }
     let path = "$work/$sock"
@@ -320,7 +669,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
             std.sys.Fs.remove(path)?
         }
     }
-    let tunnel = spawn(work, instance_forwards(work, ip, runtime, probe, mode), false)?
+    let tunnel = spawn(work, instance_forwards_with_config(work, ip, runtime, probe, mode, config), false)?
     defer std.sys.IoChild.abort(move tunnel)
     if runtime || probe {
         let start = std.sys.Clock.now()
@@ -331,7 +680,8 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         }
         capture(["/bin/test", "-S", path.clone()])?
     }
-    let base = if probe { "http://localhost" } else if mode == "reference" { "http://127.0.0.1:48199" } else { "http://127.0.0.1:28199" }
+    let portal_port = if config.portal.is_empty() { "28199" } else { config.portal.clone() }
+    let base = if probe { "http://localhost" } else { "http://127.0.0.1:$portal_port" }
     let local = if probe { sock.clone() } else { "" }
     if !runtime || mode == "reference" {
         require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
@@ -346,7 +696,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         publish_clients(work, yaml, ping)?
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
     }
-    if phase == "run" { monitor(mut vm, mut tunnel, watch)?; return }
+    if phase == "run" { monitor(mut vm, mut tunnel, watch, work, ip, runtime, mode, config)?; return }
     let self_bin = if std.os.argv0_bytes() is .Some(raw) {
         let name = std.bytes.Bytes.into_str_lossy(move raw)
         std.sys.which(name.clone(), .BinaryOnly) ?? name
@@ -406,10 +756,10 @@ priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str)
     }
     if mode == "test" || mode == "reference" { unlink_quiet("$work/portal.sock") }
     match result {
-        .None => poweroff(mut vm)?,
+        .None => poweroff(mut vm, phase == "run")?,
         .Some(err) => {
             // The launcher may have already failed. Keep its startup error.
-            try { poweroff(mut vm)? } catch {
+            try { poweroff(mut vm, phase == "run")? } catch {
                 std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("Shutdown: $kind $path"),
             }
             fail err
@@ -423,7 +773,8 @@ priv fn prepare_instance(images: str, work: str) -> bool needs { std.sys.Fs, std
     let guard = std.sys.Fs.open("$work/state.ext4.lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move guard)
     std.sys.Fs.lock(guard, .ExclusiveNonBlocking)?
-    prepare_vm(images, work, "32G")?
+    let disk = "${read_settings(work)?.disk}G"
+    prepare_vm(images, work, disk)?
 }
 
 test "a surviving launcher blocks preparation before the release is opened" {
@@ -670,12 +1021,11 @@ priv fn native_runtime_check(args: Vec<str>) needs { std.sys.Fs, std.sys.Process
     else if phase == "seed" || phase == "verify" {
         require((args.len() == 5u64 || args.len() == 6u64) && valid_hex_token(token), "Invalid args or token for $phase phase")?
     } else { fail invalid("Unknown runtime check phase: $phase") }
-    let api = "26443"
-    let lb = "28081"
     if preset == "v1" { require(args.len() < 6u64, "Unexpected preset arg")? }
-    else if preset == "runtime" { api = "36443"; lb = "38081" }
-    else if preset == "reference" { api = "46443"; lb = "48081" }
-    else { fail invalid("Unknown preset: $preset") }
+    else if preset != "runtime" && preset != "reference" { fail invalid("Unknown preset: $preset") }
+    let config = if preset == "v1" { managed_read_config(instance, "")? } else { managed_read_config(instance, preset)? }
+    let api = config.api.clone()
+    let lb = config.lb.clone()
 
     let socket = "$instance/docker.sock"
     let config = "$instance/kubeconfig"
@@ -756,6 +1106,7 @@ priv fn native_runtime_check(args: Vec<str>) needs { std.sys.Fs, std.sys.Process
 
 priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
     require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap")?
+    if args[1] == "-h" || args[1] == "--help" { say(NATIVE_USAGE)?; return }
     let mode = args[1]
     if mode == "_check-runtime" { native_runtime_check(args)?; return }
     if mode == "_supervise" { native_supervise(args)?; return }
@@ -790,6 +1141,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     let dir = "$home/.hemlin-vm/native"
     let i = 2u64
     while i < args.len() {
+        if args[i] == "-h" || args[i] == "--help" { say(NATIVE_USAGE)?; return }
         require(i + 1 < args.len(), "Missing native option value")?
         if args[i] == "--images" { images = args[i + 1].clone() }
         else if args[i] == "--instance" && mode == "run" { dir = args[i + 1].clone() }
@@ -940,4 +1292,50 @@ test "invalid endpoints and a failed Docker ping leave clients unpublished" {
         publish_clients(work, yaml, "OK\n")?
         assert load("$work/kubeconfig")? == yaml
     }
+}
+
+test "A09 instance forwards and kubeconfig use allocated per-instance ports" {
+    let custom = InstanceConfig { api: "37443", lb: "39081", portal: "49199", ssh: "2222" }
+    let args = instance_forwards_with_config("/tmp/inst", "192.0.2.9", true, false, "reference", custom)
+    assert args.contains("127.0.0.1:37443:127.0.0.1:6443")
+    assert args.contains("127.0.0.1:39081:192.0.2.9:8081")
+    assert args.contains("127.0.0.1:49199:127.0.0.1:8199")
+    assert args.contains("-p") && args.contains("2222")
+    assert args.contains("./docker.sock:/var/run/docker.sock")
+    assert kube_config_for("server: https://127.0.0.1:6443", "37443")? == "server: https://127.0.0.1:37443"
+}
+
+test "A06 parse_lb_services filters to deduplicated TCP LoadBalancer ports" {
+    let raw = r#"{"items":[
+      {"metadata":{"namespace":"default","name":"internal"},"spec":{"type":"ClusterIP","ports":[{"port":8000,"protocol":"TCP"}]}},
+      {"metadata":{"namespace":"apps","name":"web"},"spec":{"type":"LoadBalancer","ports":[{"port":9090,"protocol":"TCP"},{"port":53,"protocol":"UDP"},{"port":8080,"protocol":"TCP"}]}},
+      {"metadata":{"namespace":"apps","name":"api"},"spec":{"type":"LoadBalancer","ports":[{"port":8088},{"port":8080,"protocol":"TCP"}]}}
+    ]}"#
+    let parsed = parse_lb_services(raw)
+    assert parsed.len() == 3u64
+    assert parsed[0].key == "apps/web:8080" && parsed[0].port == "8080"
+    assert parsed[1].key == "apps/api:8088" && parsed[1].port == "8088"
+    assert parsed[2].key == "apps/web:9090" && parsed[2].port == "9090"
+    assert parse_lb_services("not-json").len() == 0u64
+}
+
+test "A06 reconcile_lb_forwards starts missing, removes stale, and skips reserved or privileged" {
+    let desired: Vec<LbPort> = [
+        LbPort { key: "apps/web:8080", port: "8080" },
+        LbPort { key: "apps/web:9090", port: "9090" },
+        LbPort { key: "apps/lb:38081", port: "38081" },
+        LbPort { key: "apps/http:80", port: "80" },
+    ]
+    let plan = reconcile_lb_forwards(
+        desired,
+        ["apps/old:7070", "apps/web:8080"],
+        ["7070", "8080"],
+        ["36443", "38081"]
+    )
+    assert plan.start.len() == 1u64 && plan.start[0].key == "apps/web:9090"
+    assert plan.remove.len() == 1u64 && plan.remove[0] == "apps/old:7070"
+    assert plan.skipped.len() == 2u64
+    let lb_args = lb_forward_args("/tmp/inst", "192.0.2.9", "9090", "22")
+    assert lb_args.contains("127.0.0.1:9090:192.0.2.9:9090")
+    assert !lb_args.contains("-p")
 }

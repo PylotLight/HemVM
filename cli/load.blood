@@ -5,7 +5,9 @@ namespace hemvm.cli
 //
 //   hemvm load iso [--iso PATH] [--media ide-cd|usb-storage]
 //                  [--manifest PATH] [--firmware PATH]
-//                  [--port N] [--memory MB] [--display native|cocoa|windowed|none]
+//                  [--port N] [--memory MB] [--portal-port N] [--online]
+//                  [--disk PATH] [--nvram PATH]
+//                  [--display native|cocoa|windowed|none]
 //                  [--headless] [--offline] [--check]
 //   hemvm load native [--images DIR] [--instance DIR]
 //   hemvm load <path-to-live.iso>          (shorthand for `load iso --iso`)
@@ -23,7 +25,7 @@ namespace hemvm.cli
 // `hemvm load native ...` is `hemvm native run ...` (MANIFEST-verified
 // in prepare_vm before first boot).
 
-const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage]\n       [--manifest PATH] [--firmware PATH] [--port N] [--memory MB]\n       [--display native|cocoa|windowed|none] [--headless] [--offline] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)\n\n  --iso PATH             The live ISO; default: the newest\n                         hemlin-os-*-x86_64-live.iso in bin/\n  --media MODE           ide-cd (El Torito optical path, the default) or\n                         usb-storage (MBR/ESP stick path)\n  --manifest PATH        The MANIFEST to verify the artifact against\n  --firmware PATH        edk2 firmware; else HEMVM_X86_FIRMWARE, else the\n                         Homebrew edk2-x86_64 locations\n  --port N               Host port forwarded to guest :22; default 22220\n  --memory MB            Guest memory in MB; default 1024\n  --display MODE         native|cocoa|windowed|none console window\n  --headless             = --display none (serial stdio only)\n  --offline              Skip host port forwarding\n  --check                Verify + print the QEMU argv without booting\n"
+const LOAD_USAGE: str = "usage: hemvm load iso [--iso PATH] [--media ide-cd|usb-storage]\n       [--manifest PATH] [--firmware PATH] [--port N] [--memory MB]\n       [--portal-port N] [--online] [--disk PATH] [--nvram PATH]\n       [--display native|cocoa|windowed|none] [--headless] [--offline] [--check]\n       hemvm load native [--images DIR] [--instance DIR]\n       hemvm load <live.iso>  (shorthand for load iso --iso <live.iso>)\n\n  --iso PATH             The live ISO; default: the newest\n                         hemlin-os-*-x86_64-live.iso in bin/\n  --media MODE           ide-cd (El Torito optical path, the default) or\n                         usb-storage (MBR/ESP stick path)\n  --manifest PATH        The MANIFEST to verify the artifact against\n  --firmware PATH        edk2 firmware; else HEMVM_X86_FIRMWARE, else the\n                         Homebrew edk2-x86_64 locations\n  --port N               Host port forwarded to guest :22; default 22220\n  --memory MB            Guest memory in MB; default 1024\n  --portal-port N        Host port forwarded to guest :8199 (the portal);\n                         ignored with --offline\n  --online               Guest outbound networking (slirp restrict=off);\n                         ignored with --offline\n  --disk PATH            Existing raw disk attached read-write as virtio-blk\n                         (never created or formatted)\n  --nvram PATH           Existing OVMF_VARS file attached writable, so UEFI\n                         variables persist across boots\n  --display MODE         native|cocoa|windowed|none console window\n  --headless             = --display none (serial stdio only)\n  --offline              Skip host port forwarding\n  --check                Verify + print the QEMU argv without booting\n"
 
 priv fn load_media_ok(media: str) -> bool {
     media == "ide-cd" || media == "usb-storage"
@@ -112,6 +114,18 @@ priv fn verify_manifest_text(text: str, base: str, digest: str) -> bool {
 // usb-storage: MBR/ESP partition, squashfs staged from the vfat ESP.
 priv fn load_argv(iso: str, firmware: str, media: str, port: str,
                   memory: str, display: str) -> Vec<str> {
+    load_argv_extras(iso, firmware, media, port, memory, display, "", false, "", "")
+}
+
+// The same boot path plus the optional extras. portal_port adds a second
+// loopback hostfwd to guest :8199 (the portal); online lifts slirp's
+// restrict so guest outbound networking works; disk attaches an existing
+// raw target disk read-write (virtio-blk); nvram adds a writable second
+// pflash so OVMF variables persist. Unset extras ("" / false) keep the
+// argv byte-identical to load_argv's.
+priv fn load_argv_extras(iso: str, firmware: str, media: str, port: str,
+                         memory: str, display: str, portal_port: str,
+                         online: bool, disk: str, nvram: str) -> Vec<str> {
     // Stock Cocoa divides the guest pixels by the Retina scale. Fit
     // the screen initially and keep the window resizable on exit.
     let backend = "none"
@@ -120,10 +134,27 @@ priv fn load_argv(iso: str, firmware: str, media: str, port: str,
     let argv: Vec<str> = ["qemu-system-x86_64", "-machine", "q35,accel=tcg",
         "-cpu", "max", "-m", memory.clone(), "-nodefaults", "-no-reboot",
         "-monitor", "none", "-serial", "stdio", "-display", backend.clone(),
-        "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
-        "-device", "VGA", "-device", "qemu-xhci", "-device", "usb-kbd", "-nic"]
+        "-drive", "if=pflash,format=raw,readonly=on,file=$firmware"]
+    if !nvram.is_empty() {
+        argv.push("-drive")
+        argv.push("if=pflash,format=raw,file=$nvram")
+    }
+    argv.push("-device")
+    argv.push("VGA")
+    argv.push("-device")
+    argv.push("qemu-xhci")
+    argv.push("-device")
+    argv.push("usb-kbd")
+    argv.push("-nic")
     if port.is_empty() { argv.push("none") }
-    else { argv.push("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22") }
+    else {
+        let restrict = if online { "off" } else { "on" }
+        if portal_port.is_empty() {
+            argv.push("user,model=virtio-net-pci,restrict=$restrict,hostfwd=tcp:127.0.0.1:$port-:22")
+        } else {
+            argv.push("user,model=virtio-net-pci,restrict=$restrict,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$portal_port-:8199")
+        }
+    }
     if display != "none" {
         argv.push("-name")
         argv.push("HemVM")
@@ -142,6 +173,12 @@ priv fn load_argv(iso: str, firmware: str, media: str, port: str,
         argv.push("if=none,id=stick,file=$iso,format=raw,readonly=on")
         argv.push("-device")
         argv.push("usb-storage,drive=stick,bootindex=1")
+    }
+    if !disk.is_empty() {
+        argv.push("-drive")
+        argv.push("if=none,id=target,file=$disk,format=raw")
+        argv.push("-device")
+        argv.push("virtio-blk-pci,drive=target")
     }
     argv
 }
@@ -239,14 +276,20 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     let display = "auto"
     let check = false
     let offline = false
+    let portal_port = ""
+    let online = false
+    let disk = ""
+    let nvram = ""
     let i = 2u64
     while i < args.len() {
         let opt = args[i]
         if opt == "--check" { check = true; i += 1; continue }
         if opt == "--offline" { offline = true; i += 1; continue }
+        if opt == "--online" { online = true; i += 1; continue }
         if opt == "--headless" { display = "none"; i += 1; continue }
         if opt == "--media" || opt == "--iso" || opt == "--manifest" ||
-           opt == "--firmware" || opt == "--port" || opt == "--memory" || opt == "--display" {
+           opt == "--firmware" || opt == "--port" || opt == "--memory" ||
+           opt == "--portal-port" || opt == "--disk" || opt == "--nvram" || opt == "--display" {
             require(i + 1 < args.len(), "Missing value for $opt")?
             let value = args[i + 1].clone()
             if opt == "--media" { media = value }
@@ -255,6 +298,9 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
             else if opt == "--firmware" { firmware_flag = value }
             else if opt == "--port" { port = value }
             else if opt == "--memory" { memory = value }
+            else if opt == "--portal-port" { portal_port = value }
+            else if opt == "--disk" { disk = value }
+            else if opt == "--nvram" { nvram = value }
             else { display = value }
             i += 2
             continue
@@ -265,6 +311,9 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
         if opt.starts_with("--firmware=") { firmware_flag = opt.strip_prefix("--firmware=") ?? ""; i += 1; continue }
         if opt.starts_with("--port=") { port = opt.strip_prefix("--port=") ?? ""; i += 1; continue }
         if opt.starts_with("--memory=") { memory = opt.strip_prefix("--memory=") ?? ""; i += 1; continue }
+        if opt.starts_with("--portal-port=") { portal_port = opt.strip_prefix("--portal-port=") ?? ""; i += 1; continue }
+        if opt.starts_with("--disk=") { disk = opt.strip_prefix("--disk=") ?? ""; i += 1; continue }
+        if opt.starts_with("--nvram=") { nvram = opt.strip_prefix("--nvram=") ?? ""; i += 1; continue }
         if opt.starts_with("--display=") { display = opt.strip_prefix("--display=") ?? ""; i += 1; continue }
         require(!opt.starts_with("-") && iso.is_empty(), "Unexpected load iso argument $opt")?
         iso = opt.clone()
@@ -281,6 +330,17 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
             "load iso --display must be native, cocoa, windowed or none")?
     require(valid_port_text(port), "load iso --port must be 1-65535")?
     require(valid_memory_text(memory), "load iso --memory must be a MiB number (64-1048576)")?
+    if !portal_port.is_empty() {
+        require(valid_port_text(portal_port), "load iso --portal-port must be 1-65535")?
+    }
+    if !disk.is_empty() {
+        require(safe_qemu_path(disk), "load iso --disk must be a safe path")?
+        require(std.sys.Fs.stat(disk.clone())?.kind == .File, "Target disk not found: $disk")?
+    }
+    if !nvram.is_empty() {
+        require(safe_qemu_path(nvram), "load iso --nvram must be a safe path")?
+        require(std.sys.Fs.stat(nvram.clone())?.kind == .File, "NVRAM file not found: $nvram")?
+    }
     if iso.is_empty() { iso = discover_iso("bin")? }
     require(!iso.is_empty(), "No live ISO found: pass --iso PATH (looked in bin/ for hemlin-os-*-x86_64-live.iso)")?
     require(safe_qemu_path(iso), "Invalid ISO path")?
@@ -300,8 +360,14 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     let digest = file_hash(iso.clone())?
     require(verify_manifest_text(load(manifest_path.clone())?, iso_basename(iso.clone()), digest.clone()),
             "MANIFEST mismatch for $iso in $manifest_path (profile=live, sha256 must match)")?
-    if offline { port = "" }
-    let argv = load_argv(iso.clone(), firmware.clone(), media.clone(), port.clone(), memory.clone(), display.clone())
+    if offline {
+        // No NIC at all: the portal forward and the restrict are moot.
+        port = ""
+        portal_port = ""
+    }
+    let argv = load_argv_extras(iso.clone(), firmware.clone(), media.clone(),
+        port.clone(), memory.clone(), display.clone(),
+        portal_port.clone(), online, disk.clone(), nvram.clone())
     if display == "native" {
         let wrapped: Vec<str> = [helper.clone()]
         for arg in argv { wrapped.push(arg.clone()) }
@@ -312,7 +378,11 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
         say(std.text.join(argv, " "))?
         return
     }
-    let network = if offline { "offline" } else { "ssh 127.0.0.1:$port after console enroll" }
+    let network = if offline { "offline" } else if portal_port.is_empty() {
+        "ssh 127.0.0.1:$port after console enroll"
+    } else {
+        "ssh 127.0.0.1:$port, portal 127.0.0.1:$portal_port after console enroll"
+    }
     say("Loading $iso via $media (stub-direct EFI boot, read-only; $network)")?
     let path = diagnostic("iso", "sha256=$digest display=$display media=$media memory=$memory offline=$offline")
     if !path.is_empty() { say("HemVM diagnostics saved in $path")? }
@@ -320,18 +390,22 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
 }
 
 priv fn load_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
-    if args.len() < 2 || args[1] == "--help" || args[1] == "help" {
+    if args.len() < 2 || args[1] == "-h" || args[1] == "--help" || args[1] == "help" {
         say(LOAD_USAGE)?
         return
     }
     if args[1] == "native" {
+        if args.len() > 2 && (args[2] == "-h" || args[2] == "--help" || args[2] == "help") {
+            say(NATIVE_USAGE)?
+            return
+        }
         let forwarded: Vec<str> = ["native", "run"]
         for i in 2..args.len() { forwarded.push(args[i].clone()) }
         native_cmd(forwarded)?
         return
     }
     if args[1] == "iso" {
-        if args.len() > 2 && (args[2] == "--help" || args[2] == "help") {
+        if args.len() > 2 && (args[2] == "-h" || args[2] == "--help" || args[2] == "help") {
             say(LOAD_USAGE)?
             return
         }
@@ -402,4 +476,35 @@ test "load iso discovery, firmware precedence and argument guards" {
     assert valid_port_text("22220") && !valid_port_text("0") && !valid_port_text("65536") && !valid_port_text("22x")
     assert valid_memory_text("1024") && !valid_memory_text("8") && !valid_memory_text("1G")
     assert safe_qemu_path("bin/a b.iso") && !safe_qemu_path("bin/a,b.iso") && !safe_qemu_path("-drive")
+}
+
+test "load iso extras keep the default argv and add portal, online, disk and nvram" {
+    // No extras: byte-identical to the stock argv — restrict=on, one SSH
+    // hostfwd, no portal forward, no target disk, one pflash drive.
+    let base = load_argv("bin/hemlin-os-0.2.0-x86_64-live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "cocoa")
+    let base_joined = std.text.join(base, " ")
+    assert base_joined.contains("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:22220-:22")
+    assert !base_joined.contains("8199")
+    assert !base_joined.contains("virtio-blk-pci")
+    assert !base_joined.contains("if=pflash,format=raw,file=")
+    // Portal port: a second loopback hostfwd to guest :8199, appended to
+    // the same slirp option as the SSH forward.
+    let portal = load_argv_extras("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "none", "18199", false, "", "")
+    assert portal.contains("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:22220-:22,hostfwd=tcp:127.0.0.1:18199-:8199")
+    // Online: slirp restrict=off so guest outbound networking works.
+    let online = load_argv_extras("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "none", "", true, "", "")
+    assert online.contains("user,model=virtio-net-pci,restrict=off,hostfwd=tcp:127.0.0.1:22220-:22")
+    let online_portal = load_argv_extras("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "none", "18199", true, "", "")
+    assert online_portal.contains("user,model=virtio-net-pci,restrict=off,hostfwd=tcp:127.0.0.1:22220-:22,hostfwd=tcp:127.0.0.1:18199-:8199")
+    // Target disk: an existing raw file attached read-write as virtio-blk.
+    let disk = load_argv_extras("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "none", "", false, "var/lib/hemlin-target.img", "")
+    assert std.text.join(disk, " ").contains("if=none,id=target,file=var/lib/hemlin-target.img,format=raw -device virtio-blk-pci,drive=target")
+    // NVRAM: a writable second pflash directly after the read-only code drive.
+    let nvram = load_argv_extras("live.iso", "/fw/edk2.fd", "ide-cd", "22220", "1024", "none", "", false, "", "var/lib/OVMF_VARS.fd")
+    assert std.text.join(nvram, " ").contains("if=pflash,format=raw,readonly=on,file=/fw/edk2.fd -drive if=pflash,format=raw,file=var/lib/OVMF_VARS.fd")
+    // Offline: load_iso_cmd clears port and portal_port, so the nic is
+    // none even with a portal port and --online requested.
+    let offline = load_argv_extras("live.iso", "/fw/edk2.fd", "ide-cd", "", "1024", "none", "18199", true, "", "")
+    assert std.text.join(offline, " ").contains("-nic none")
+    assert !std.text.join(offline, " ").contains("hostfwd")
 }

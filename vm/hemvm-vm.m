@@ -42,6 +42,21 @@ static BOOL digest(const char *s) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        NSUInteger cpus = 2, memoryGiB = 4;
+        const char *arch = "auto";
+        if ((argc == 12 || argc == 13) && !strcmp(argv[argc-4], "--resources")) {
+            const char *cpu = argv[argc-3], *memory = argv[argc-2];
+            arch = argv[argc-1];
+            if (strlen(cpu) > 2 || strlen(memory) > 3 ||
+                strspn(cpu, "0123456789") != strlen(cpu) || strspn(memory, "0123456789") != strlen(memory) ||
+                (strcmp(arch, "auto") && strcmp(arch, "arm64") && strcmp(arch, "rosetta")))
+                fail(@"invalid VM resources");
+            cpus = strtoul(cpu, NULL, 10);
+            memoryGiB = strtoul(memory, NULL, 10);
+            if (cpus < 1 || cpus > 32 || memoryGiB < 2 || memoryGiB > 128)
+                fail(@"CPU or memory outside supported range");
+            argc -= 4;
+        }
         BOOL v2 = (argc == 8 || argc == 9) && !strcmp(argv[4], "bootstrap");
         if (v2) {
             if (!digest(argv[5]) || !digest(argv[6]) ||
@@ -60,8 +75,8 @@ int main(int argc, char **argv) {
         if (fd < 0 || fstat(fd, &info) || !S_ISREG(info.st_mode) ||
             flock(fd, LOCK_EX | LOCK_NB)) fail(@"state disk unavailable or busy");
         VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
-        config.CPUCount = 2;
-        config.memorySize = 4ULL << 30;
+        config.CPUCount = cpus;
+        config.memorySize = (uint64_t)memoryGiB << 30;
         VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
         NSString *args = @"console=hvc0 root=/dev/vda ro rootwait panic=1 hemlin_host";
         NSMutableArray *disks = [@[disk(root, YES), disk(state, NO)] mutableCopy];
@@ -82,7 +97,7 @@ int main(int argc, char **argv) {
         net.attachment = [[VZNATNetworkDeviceAttachment alloc] init];
         config.networkDevices = @[net];
         if (@available(macOS 13.0, *)) {
-            if (VZLinuxRosettaDirectoryShare.availability == VZLinuxRosettaAvailabilityInstalled) {
+            if (strcmp(arch, "arm64") && VZLinuxRosettaDirectoryShare.availability == VZLinuxRosettaAvailabilityInstalled) {
                 NSError *rosettaError = nil;
                 VZLinuxRosettaDirectoryShare *share =
                     [[VZLinuxRosettaDirectoryShare alloc] initWithError:&rosettaError];
@@ -97,6 +112,8 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (!strcmp(arch, "rosetta") && !config.directorySharingDevices.count)
+            fail(@"Rosetta unavailable. Install Rosetta or choose auto or arm64.");
         VZVirtioConsoleDeviceSerialPortConfiguration *port =
             [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
         port.attachment = [[VZFileHandleSerialPortAttachment alloc]

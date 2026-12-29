@@ -30,7 +30,7 @@ priv fn managed_pid(work: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
 }
 
 priv fn pid_alive(pid: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
-    if pid.is_empty() { return false }
+    if pid.is_empty() || pid.starts_with("0") || pid == "1" { return false }
     for i in 0..pid.len() { if !digit(pid.byte(i)) { return false } }
     let out = std.sys.Process.run_status(command_at("", ["kill", "-0", pid.clone()]))?
     !out.timed_out && out.status == (.Code { code: 0 })
@@ -59,8 +59,238 @@ priv fn managed_preset(work: str) -> str needs { std.sys.Fs } fails { std.sys.Io
     "runtime"
 }
 
-priv fn managed_kube_port(preset: str) -> str {
-    if preset == "reference" { "46443" } else if preset == "runtime" { "36443" } else { "26443" }
+// Per-instance endpoint ports (item A09). The endpoint file
+// (<instance>/config) records the instance's allocated api/lb/portal
+// host ports; the VM shape lives in <instance>/resources (VmSettings).
+// Anything unrecorded falls back to the preset defaults, so instances
+// that predate allocation keep their recorded behaviour byte for byte.
+
+struct InstanceConfig { api: str, lb: str, portal: str, ssh: str }
+struct StartFlags { cpu: str, memory: str, disk: str, preset: str }
+
+priv fn no_flags() -> StartFlags { StartFlags { cpu: "", memory: "", disk: "", preset: "" } }
+
+priv fn flags_given(flags: StartFlags) -> bool {
+    !flags.cpu.is_empty() || !flags.memory.is_empty() || !flags.disk.is_empty() || !flags.preset.is_empty()
+}
+
+// The historical endpoint block per preset: reference, runtime, and the
+// empty legacy v1 surface. The families keep distinct tail digits
+// (443/081/199), so same-slot comparison catches every collision.
+priv fn preset_port_block(preset: str) -> (str, str, str) {
+    if preset == "reference" { return ("46443", "48081", "48199") }
+    if preset == "runtime" { return ("36443", "38081", "") }
+    ("26443", "28081", "28199")
+}
+
+// One resource flag occurrence -> (key, value, args consumed). Spaced
+// forms take the next argv word; --key=value forms carry it inline.
+// Keys: cpu (1-32), memory (2-128 GiB), disk (8-4096 GiB), preset.
+priv fn resource_flag(arg: str, next: Option<str>) -> Option<(str, str, u64)> {
+    for key in ["cpu", "memory", "disk", "preset"] {
+        if arg == "--$key" {
+            if next is .Some(value) { return .Some((key.clone(), value.clone(), 2u64)) }
+            return .None
+        }
+        let inline = "--$key="
+        if arg.starts_with(inline) {
+            let value = arg.strip_prefix(inline) ?? ""
+            if value.is_empty() { return .None }
+            return .Some((key.clone(), value.clone(), 1u64))
+        }
+    }
+    .None
+}
+
+// Shift a recorded port up by 1000 for the next sibling instance.
+// Returns .None if shifting would exceed the valid TCP port range.
+priv fn shift_port_opt(port: str) -> Option<str> {
+    if port.is_empty() { return .Some("") }
+    let value = 0u64
+    for i in 0..port.len() {
+        let c = port.byte(i)
+        if !digit(c) { return .None }
+        value = value * 10 + c.to_u64() - 48
+    }
+    if value + 1000 > 65535 { return .None }
+    let bumped = value + 1000
+    .Some("$bumped")
+}
+
+// The preset block, bumped by 1000 until no recorded sibling claims any
+// slot (including cross-slot overlaps). Deterministic; empty portal slots
+// never collide.
+priv fn allocate_port_block(preset: str, taken: Vec<(str, str, str)>) -> (str, str, str) fails { std.sys.IoError } {
+    let used: Vec<str> = Vec.new()
+    for other in taken {
+        if !other.0.is_empty() { used.push(other.0.clone()) }
+        if !other.1.is_empty() { used.push(other.1.clone()) }
+        if !other.2.is_empty() { used.push(other.2.clone()) }
+    }
+    let block = preset_port_block(preset)
+    let guard = 0u64
+    loop {
+        let clash = used.contains(block.0) || used.contains(block.1) ||
+            (!block.2.is_empty() && used.contains(block.2))
+        if !clash { return block }
+        guard += 1
+        require(guard <= 29, "Host port space exhausted for $preset instances")?
+        let next_api = match shift_port_opt(block.0) {
+            .Some(p) => p,
+            .None => fail invalid("Host port space exhausted for $preset instances"),
+        }
+        let next_lb = match shift_port_opt(block.1) {
+            .Some(p) => p,
+            .None => fail invalid("Host port space exhausted for $preset instances"),
+        }
+        let next_portal = if block.2.is_empty() { "" } else {
+            match shift_port_opt(block.2) {
+                .Some(p) => p,
+                .None => fail invalid("Host port space exhausted for $preset instances"),
+            }
+        }
+        block = (next_api, next_lb, next_portal)
+    }
+}
+
+priv fn config_value(text: str, key: str) -> str fails { std.sys.IoError } {
+    let value = ""
+    let count = 0u64
+    for line in text.lines() {
+        if line.starts_with("$key=") {
+            count += 1
+            value = line.strip_prefix("$key=") ?? ""
+        }
+    }
+    require(count <= 1, "Duplicate $key in instance config")?
+    if count == 1 { require(!value.is_empty(), "Empty $key in instance config")? }
+    value
+}
+
+// Explicit endpoint keys only; unknown, duplicated or invalid content
+// fails. The preset fills every absent key (and ssh defaults to 22 for
+// VZ NAT guest SSH), so an empty config equals no config (instances
+// that predate allocation).
+priv fn parse_instance_config(text: str, preset: str) -> InstanceConfig fails { std.sys.IoError } {
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let known = false
+        for key in ["api", "lb", "portal", "ssh"] {
+            if line.starts_with("$key=") { known = true }
+        }
+        require(known, "Unknown instance config key: $line")?
+    }
+    let api = config_value(text, "api")?
+    let lb = config_value(text, "lb")?
+    let portal = config_value(text, "portal")?
+    let ssh = config_value(text, "ssh")?
+    require(api.is_empty() || valid_port_text(api), "Instance config api must be 1-65535")?
+    require(lb.is_empty() || valid_port_text(lb), "Instance config lb must be 1-65535")?
+    require(portal.is_empty() || valid_port_text(portal), "Instance config portal must be 1-65535")?
+    require(ssh.is_empty() || valid_port_text(ssh), "Instance config ssh must be 1-65535")?
+    let block = preset_port_block(preset)
+    InstanceConfig {
+        api: if api.is_empty() { block.0 } else { api },
+        lb: if lb.is_empty() { block.1 } else { lb },
+        portal: if portal.is_empty() { block.2 } else { portal },
+        ssh: if ssh.is_empty() { "22" } else { ssh },
+    }
+}
+
+priv fn render_instance_config(config: InstanceConfig) -> str {
+    let api = config.api.clone()
+    let lb = config.lb.clone()
+    let portal = config.portal.clone()
+    let ssh = config.ssh.clone()
+    let text = "api=$api\nlb=$lb\n"
+    if !portal.is_empty() { text = std.text.concat(text, "portal=$portal\n") }
+    if !ssh.is_empty() && ssh != "22" { text = std.text.concat(text, "ssh=$ssh\n") }
+    text
+}
+
+priv fn managed_read_config(work: str, preset: str) -> InstanceConfig needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$work/config")? {
+        return parse_instance_config(load("$work/config")?, preset)?
+    }
+    parse_instance_config("", preset)?
+}
+
+// Sibling instances' recorded (or default) endpoint blocks — the
+// collision set for this instance's allocation.
+priv fn managed_taken_blocks(home: str, self_dir: str) -> Vec<(str, str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let taken: Vec<(str, str, str)> = Vec.new()
+    let names = managed_discover(home)?
+    for name in names {
+        let dir = managed_dir(home, name)
+        if dir == self_dir { continue }
+        let preset = managed_preset(dir)?
+        let config = managed_read_config(dir, preset)?
+        taken.push((config.api.clone(), config.lb.clone(), config.portal.clone()))
+    }
+    taken
+}
+
+// Record the endpoint block for an instance that has none yet. Recorded
+// ports always win; this only fills the gap, once.
+priv fn managed_ensure_ports(home: str, work: str, preset: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$work/config")? { return }
+    let taken = managed_taken_blocks(home, work)?
+    let block = allocate_port_block(preset, taken)?
+    let config = InstanceConfig { api: block.0, lb: block.1, portal: block.2, ssh: "22" }
+    std.sys.Fs.write_atomic("$work/config", std.bytes.of_str(render_instance_config(config)))?
+}
+
+// Merge start resource flags into the recorded shape. Empty flags keep
+// the recorded value; every value revalidates through size_valid with
+// the same bounds the resources file enforces.
+priv fn merge_settings(base: VmSettings, flags: StartFlags) -> VmSettings fails { std.sys.IoError } {
+    if !flags.cpu.is_empty() { require(size_valid(flags.cpu, 1, 32), "hemvm start --cpu must be 1-32")? }
+    if !flags.memory.is_empty() { require(size_valid(flags.memory, 2, 128), "hemvm start --memory must be 2-128 GiB")? }
+    if !flags.disk.is_empty() { require(size_valid(flags.disk, 8, 4096), "hemvm start --disk must be 8-4096 GiB")? }
+    if !flags.preset.is_empty() { require(bootstrap_mode(flags.preset), "hemvm start --preset must be runtime or reference")? }
+    VmSettings {
+        cpus: if flags.cpu.is_empty() { base.cpus.clone() } else { flags.cpu.clone() },
+        memory: if flags.memory.is_empty() { base.memory.clone() } else { flags.memory.clone() },
+        disk: if flags.disk.is_empty() { base.disk.clone() } else { flags.disk.clone() },
+        arch: base.arch.clone(), kube: base.kube.clone(),
+        preset: if flags.preset.is_empty() { base.preset.clone() } else { flags.preset.clone() },
+    }
+}
+
+priv fn render_settings(settings: VmSettings) -> str {
+    "${settings.cpus} ${settings.memory} ${settings.disk} ${settings.arch} ${settings.kube} ${settings.preset}\n"
+}
+
+// The non-interactive half of guided_start: validate the resource flags,
+// merge them into the recorded shape and persist them before the VM
+// boots. Returns the CLI exit code (2 on a recorded-preset drift).
+priv fn apply_start_flags(home: str, instance: str, flags: StartFlags) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let work = managed_dir(home, instance)
+    let dir = private_instance(work)?
+    let lease = std.sys.Fs.open("$dir/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+    let enrolled = managed_enrolled(dir)?
+    let has_disk = enrolled || std.sys.Fs.exists("$dir/state.ext4")?
+    let base = if std.sys.Fs.exists("$dir/resources")? {
+        read_settings(dir)?
+    } else {
+        let env_preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime")
+        require(bootstrap_mode(env_preset), "HEMVM_PRESET must be runtime or reference")?
+        VmSettings { cpus: "2", memory: "4", disk: "32", arch: "auto", kube: "no", preset: env_preset }
+    }
+    if enrolled && !flags.preset.is_empty() && flags.preset != base.preset {
+        std.sys.Stdio.eprintln("hemvm start --preset ${flags.preset} disagrees with the recorded ${base.preset} preset for $instance")
+        return 2u8
+    }
+    let merged = merge_settings(base, flags)?
+    if has_disk && !flags.disk.is_empty() {
+        say("Keeping the existing state disk size (--disk applies when the disk is created)")?
+        merged.disk = base.disk.clone()
+    }
+    std.sys.Fs.write_durable("$dir/resources", std.bytes.of_str(render_settings(merged)), .Stable)?
+    0u8
 }
 
 priv fn managed_download(url: str, dst: str, expected_sha: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -117,10 +347,34 @@ priv fn ensure_release_cache(home: str, preset: str) -> (str, str, str, str, str
     (images, seed, key, HEMLIN_MANIFEST_SHA256.clone(), gen_pin.clone())
 }
 
+struct VmSettings { cpus: str, memory: str, disk: str, arch: str, kube: str, preset: str }
+
+priv fn size_valid(value: str, low: u64, high: u64) -> bool {
+    if value.is_empty() || value.starts_with("0") || value.len() > 7u64 { return false }
+    for i in 0..value.len() { if !digit(value.byte(i)) { return false } }
+    let n = parse_u64_opt(value).unwrap_or(0)
+    n >= low && n <= high
+}
+
+priv fn read_settings(work: str) -> VmSettings needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$work/resources"
+    if !std.sys.Fs.exists(path)? {
+        return VmSettings { cpus: "2", memory: "4", disk: "32", arch: "auto", kube: "no", preset: managed_preset(work)? }
+    }
+    let parts = load(path)?.split_whitespace()
+    require(parts.len() == 6 && size_valid(parts[0], 1, 32) && size_valid(parts[1], 2, 128) &&
+        size_valid(parts[2], 8, 4096) && (parts[3] == "auto" || parts[3] == "arm64" || parts[3] == "rosetta") &&
+        (parts[4] == "yes" || parts[4] == "no") && bootstrap_mode(parts[5]), "Invalid VM resources in $path")?
+    let preset = if managed_enrolled(work)? { managed_preset(work)? } else { parts[5].clone() }
+    VmSettings { cpus: parts[0].clone(), memory: parts[1].clone(), disk: parts[2].clone(),
+        arch: parts[3].clone(), kube: parts[4].clone(), preset }
+}
+
 priv fn ensure_enrolled(home: str, instance: str, work: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if managed_enrolled(work)? { return }
-    let preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime")
+    let preset = if std.sys.Fs.exists("$work/resources")? { read_settings(work)?.preset }
+                 else { std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime") }
     require(bootstrap_mode(preset), "HEMVM_PRESET must be runtime or reference")?
     let (images, seed, key, manifest_pin, gen_pin) = ensure_release_cache(home, preset)?
     say("Enrolling Hemlin OS $HEMLIN_RELEASE_VERSION ($preset) into $work ...")?
@@ -182,7 +436,8 @@ priv fn managed_kube_register(home: str, instance: str, work: str, activate: boo
         }
         let ucmd = command_at("", ["kubectl", "config", "use-context", instance.clone()])
         ucmd.env = .Some(managed_kube_env(target.clone()))
-        let _ = std.sys.Process.run_status(ucmd)?
+        let used = std.sys.Process.run_status(ucmd)?
+        return !used.timed_out && used.status == (.Code { code: 0 })
     } else if !previous.is_empty() {
         let ucmd = command_at("", ["kubectl", "config", "use-context", previous])
         ucmd.env = .Some(managed_kube_env(target.clone()))
@@ -382,23 +637,98 @@ priv fn managed_wait_ready(work: str, timeout_s: u64) -> bool
     false
 }
 
-priv fn managed_stop_supervisor(work: str) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn supervisor_binary(work: str, pid: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let owner = std.sys.Process.run_status(command_at("", ["ps", "-ww", "-p", pid.clone(), "-o", "command="]))?
+    if owner.timed_out || owner.status != (.Code { code: 0 }) { return "" }
+    let binary = owner.stdout.trim().strip_suffix(" native _supervise $work") ?? ""
+    if binary == "hemvm" || (binary.starts_with("/") && binary.ends_with("/hemvm")) { return binary.clone() }
+    ""
+}
+
+// Stop the actual VZ child first. Killing just its supervisor would leave
+// a live VM holding state.ext4. Never match by name or signal a group.
+priv fn force_launcher(work: str, pid: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let owner = supervisor_binary(work, pid)?
+    require(!owner.is_empty(), "Supervisor changed. No force signal sent")?
+    let binary = native_launcher()?
+    let disks = "$work/Image $work/rootfs.ext2 $work/state.ext4 bootstrap "
+    let result = std.sys.Process.run_status(command_at("", ["pgrep", "-P", pid.clone()]))?
+    let children = result.stdout
+    let found = ""
+    for child in children.split_whitespace() {
+        let info = std.sys.Process.run_status(command_at("", ["ps", "-ww", "-p", child.clone(), "-o", "ppid=,command="]))?
+        let line = info.stdout.trim()
+        if info.timed_out || info.status != (.Code { code: 0 }) || !line.starts_with("$pid ") { continue }
+        let command = line[pid.len()..line.len()].trim()
+        if command.starts_with("$binary $disks") || command.starts_with("${owner}-vm $disks") {
+            require(found.is_empty(), "Multiple launchers. Refusing force stop")?
+            found = child.clone()
+        }
+    }
+    require(!found.is_empty() && managed_pid(work)? == pid && supervisor_binary(work, pid)? == owner,
+            "Could not verify the VM launcher. No force signal sent")?
+    say("Forcing VM power off (launcher $found). Unsaved guest data may be lost.")?
+    let _ = capture(["kill", "-KILL", found])?
+}
+
+priv fn stopped_cleanup(work: str, pid: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    let lease = std.sys.Fs.open("$work/state.ext4.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+    let current = managed_pid(work)?
+    require(current.is_empty() || current == pid, "Supervisor changed during shutdown")?
+    if current == pid { unlink_quiet("$work/supervisor.pid") }
+    unlink_quiet("$work/guest-ip")
+    unlink_quiet("$work/docker.sock")
+    unlink_quiet("$work/kubeconfig")
+}
+
+priv fn managed_stop_supervisor(work: str, force: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let pid = managed_pid(work)?
     if !pid_alive(pid)? {
-        unlink_quiet("$work/supervisor.pid")
+        stopped_cleanup(work, pid)?
+        say("VM is already stopped.")?
         return true
     }
-    let _ = std.sys.Process.run_status(command_at("", ["kill", "-TERM", pid.clone()]))?
-    let deadline = std.sys.Clock.now() + 45000000000u64
-    while std.sys.Clock.now() < deadline {
-        if !pid_alive(pid)? {
-            unlink_quiet("$work/supervisor.pid")
+    if supervisor_binary(work, pid)?.is_empty() {
+        std.sys.Stdio.eprintln("Cannot verify supervisor PID $pid for $work. No signal sent.")
+        return false
+    }
+    if force { force_launcher(work, pid)? }
+    else {
+        say("Requesting a clean shutdown (supervisor $pid)…")?
+        let sent = std.sys.Process.run_status(command_at("", ["kill", "-TERM", pid.clone()]))?
+        if sent.status != (.Code { code: 0 }) && pid_alive(pid)? {
+            std.sys.Stdio.eprintln("Shutdown request failed: ${sent.stderr}")
+            return false
+        }
+    }
+    let start = std.sys.Clock.now()
+    let report = 5u64
+    let timeout = if force { 15u64 } else { 60u64 }
+    while std.sys.Clock.now() - start < timeout * 1000000000u64 {
+        let current = managed_pid(work)?
+        if current != pid || !pid_alive(pid)? {
+            if !current.is_empty() && current != pid {
+                std.sys.Stdio.eprintln("A different supervisor started while stopping. Check status.")
+                return false
+            }
+            stopped_cleanup(work, pid)?
+            say("VM stopped.")?
             return true
+        }
+        let elapsed = (std.sys.Clock.now() - start) / 1000000000u64
+        if elapsed >= report {
+            say("Waiting for guest services and disk shutdown… ${elapsed}s elapsed")?
+            report += 5u64
         }
         std.sys.Clock.sleep(std.time.millis(250))
     }
-    std.sys.Stdio.eprintln("Timed out waiting for Hemlin OS VM (pid $pid) to shut down")
+    std.sys.Stdio.eprintln("Shutdown still pending after ${timeout}s (PID $pid). Check $work/supervisor.log.")
     false
 }
 
@@ -431,9 +761,10 @@ priv fn managed_list(home: str) -> bool needs { std.sys.Fs, std.sys.Process, std
         let running = managed_running(dir)?
         let status = if running { "Running" } else { "Stopped" }
         let preset = managed_preset(dir)?
-        let port = managed_kube_port(preset)
+        let cfg = read_settings(dir)?
+        let port = managed_read_config(dir, preset)?.api
         let endpoint = if running { "127.0.0.1:$port" } else { "" }
-        let row: Vec<str> = [name.clone(), status, "aarch64", "2", "4GiB", "32GiB", "hemlin-$preset", endpoint]
+        let row: Vec<str> = [name.clone(), status, "aarch64", cfg.cpus, "${cfg.memory}GiB", "${cfg.disk}GiB", "hemlin-$preset", endpoint]
         for i in 0..row.len() {
             if row[i].len() > widths[i] { widths[i] = row[i].len() }
         }
@@ -470,11 +801,12 @@ priv fn managed_status_one(home: str, instance: str) -> bool needs { std.sys.Fs,
     let running = managed_running(dir)?
     let status = if running { "Running" } else { "Stopped" }
     let preset = managed_preset(dir)?
-    let port = managed_kube_port(preset)
+    let cfg = read_settings(dir)?
+    let port = managed_read_config(dir, preset)?.api
     let endpoint = if running { "127.0.0.1:$port" } else { "" }
     let headers: Vec<str> = ["NAME", "STATUS", "ARCH", "CPUS", "MEMORY", "DISK", "RUNTIME", "ENDPOINT"]
     let widths: Vec<u64> = [4u64, 6u64, 4u64, 4u64, 6u64, 4u64, 7u64, 8u64]
-    let row: Vec<str> = [instance.clone(), status, "aarch64", "2", "4GiB", "32GiB", "hemlin-$preset", endpoint]
+    let row: Vec<str> = [instance.clone(), status, "aarch64", cfg.cpus, "${cfg.memory}GiB", "${cfg.disk}GiB", "hemlin-$preset", endpoint]
     for i in 0..row.len() { if row[i].len() > widths[i] { widths[i] = row[i].len() } }
     std.sys.Stdio.write_out("${render_row(headers, widths)}\n${render_row(row, widths)}\n")?
     true
@@ -502,9 +834,21 @@ priv fn managed_doctor(home: str, instance: str) -> bool needs { std.sys.Env, st
     let work = managed_dir(home, instance)
     if managed_enrolled(work)? {
         let preset = managed_preset(work)?
+        let config = managed_read_config(work, preset)?
+        let settings = read_settings(work)?
         let running = managed_running(work)?
         let rstate = if running { "Running" } else { "Stopped" }
         say("instance $instance: $rstate (hemlin-$preset, $work)")?
+        let cpu = settings.cpus.clone()
+        let memory = settings.memory.clone()
+        let disk = settings.disk.clone()
+        let arch = settings.arch.clone()
+        let api = config.api.clone()
+        let lb = config.lb.clone()
+        let ssh_port = config.ssh.clone()
+        say("resources: cpus=$cpu memory=${memory}GiB disk=${disk}GiB arch=$arch api=$api lb=$lb ssh=$ssh_port")?
+        let portal = config.portal.clone()
+        if !portal.is_empty() { say("portal: 127.0.0.1:$portal")? }
         if running {
             let dstate = if managed_docker_ping(work)? { "ready" } else { "not ready" }
             let kstate = if std.sys.Fs.exists("$work/kubeconfig")? { "present" } else { "missing" }
@@ -528,7 +872,13 @@ priv fn managed_ssh(work: str, forward_spec: str) -> bool needs { std.sys.Fs, st
         return false
     }
     let ip = load(ip_path)?.trim().clone()
+    let preset = managed_preset(work)?
+    let config = managed_read_config(work, preset)?
     let args = ssh_args(work)
+    if config.ssh != "22" {
+        args.push("-p")
+        args.push(config.ssh.clone())
+    }
     if !forward_spec.is_empty() {
         args.push("-NT")
         args.push("-L")
@@ -566,14 +916,20 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
         let _ = native_launcher()?
         return 0u8
     }
-    if op == "stop" {
+    if op == "stop" || op == "force-stop" {
+        say("Stopping $instance…")?
         if !managed_enrolled(work)? {
             std.sys.Stdio.eprintln("HemVM instance $instance absent")
             return 0u8
         }
+        if !managed_stop_supervisor(std.path.resolve(work)?, op == "force-stop")? {
+            if op == "stop" { std.sys.Stdio.eprintln("Last resort: hemvm -p $instance stop --force (may lose unsaved data)") }
+            return 1u8
+        }
+        say("Restoring Kubernetes and Docker contexts…")?
         managed_kube_deactivate(home, instance, work)?
         managed_docker_deactivate(instance, work)?
-        return if managed_stop_supervisor(work)? { 0u8 } else { 1u8 }
+        return 0u8
     }
     if op == "delete" {
         if !std.sys.Fs.exists(work)? {
@@ -592,15 +948,23 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
     }
     if op == "start" || op == "start-k3s" || op == "cluster-up" || op == "cluster-connect" {
         ensure_enrolled(home, instance, work)?
+        let preset = managed_preset(work)?
+        // The endpoint block must exist before the supervisor's tunnel reads it.
+        managed_ensure_ports(home, work, preset)?
         if !managed_running(work)? {
             say("Starting Hemlin OS ($instance)...")?
             managed_spawn_supervisor(work)?
             if !managed_wait_ready(work, 180u64)? { return 1u8 }
         }
-        let preset = managed_preset(work)?
-        let _ = managed_docker_register(instance, work, activate)?
+        if !managed_docker_register(instance, work, activate)? {
+            std.sys.Stdio.eprintln("VM running, but Docker context setup failed.")
+            return 1u8
+        }
         let kube_active = activate && (op == "start-k3s" || op == "cluster-up" || op == "cluster-connect")
-        let _ = managed_kube_register(home, instance, work, kube_active)?
+        if kube_active && !managed_kube_register(home, instance, work, true)? {
+            std.sys.Stdio.eprintln("VM running, but kubectl context setup failed.")
+            return 1u8
+        }
         if op == "start-k3s" || op == "cluster-up" {
             let cfg = "$work/kubeconfig"
             let wcmd = command_at("", ["kubectl", "--kubeconfig", cfg, "wait", "--for=condition=Ready", "node/hemlin", "--timeout=90s"])
@@ -611,8 +975,11 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
                 return 1u8
             }
         }
-        say("Hemlin OS $instance is running (hemlin-$preset, API 127.0.0.1:${managed_kube_port(preset)})")?
-        if preset == "reference" { say("Portal: http://127.0.0.1:48199/")? }
+        let config = managed_read_config(work, preset)?
+        let api = config.api.clone()
+        say("Hemlin OS $instance is running (hemlin-$preset, API 127.0.0.1:$api)")?
+        let portal = config.portal.clone()
+        if preset == "reference" && !portal.is_empty() { say("Portal: http://127.0.0.1:$portal/")? }
         return 0u8
     }
     if op == "cluster-disconnect" {
@@ -662,4 +1029,108 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
     }
     std.sys.Stdio.eprintln("Unsupported native command: $op")
     1u8
+}
+
+test "A08 resource flags parse spaced and inline forms and reject empty values" {
+    assert resource_flag("--cpu", .Some("4")) == .Some(("cpu", "4", 2u64))
+    assert resource_flag("--memory=8", .None) == .Some(("memory", "8", 1u64))
+    assert resource_flag("--disk", .Some("64")) == .Some(("disk", "64", 2u64))
+    assert resource_flag("--preset=reference", .None) == .Some(("preset", "reference", 1u64))
+    assert resource_flag("--cpu", .None) == .None
+    assert resource_flag("--cpu=", .None) == .None
+    assert resource_flag("--disk", .None) == .None
+    assert resource_flag("--other=1", .None) == .None
+}
+
+test "A08 merge_settings validates bounds, preserves defaults, and apply_start_flags protects existing disk" {
+    let base = VmSettings { cpus: "2", memory: "4", disk: "32", arch: "auto", kube: "no", preset: "runtime" }
+    let merged = merge_settings(base, StartFlags { cpu: "6", memory: "12", disk: "", preset: "" })?
+    assert merged.cpus == "6" && merged.memory == "12" && merged.disk == "32" && merged.preset == "runtime"
+    for bad in [
+        StartFlags { cpu: "0", memory: "", disk: "", preset: "" },
+        StartFlags { cpu: "33", memory: "", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "1", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "129", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "", disk: "7", preset: "" },
+        StartFlags { cpu: "", memory: "", disk: "4097", preset: "" },
+        StartFlags { cpu: "", memory: "", disk: "", preset: "bogus" },
+    ] {
+        let refused = try { let _ = merge_settings(base, bad)?; false } catch { std.sys.IoError { .. } => true }
+        assert refused
+    }
+    provide { std.sys.Host } {
+        let home = scratch()?
+        defer clean(home)
+        let rc = apply_start_flags(home, "alpha", StartFlags { cpu: "4", memory: "8", disk: "64", preset: "reference" })?
+        assert rc == 0u8
+        let work = managed_dir(home, "alpha")
+        assert std.sys.Fs.exists("$work/lock")?
+        let cfg = read_settings(work)?
+        assert cfg.cpus == "4" && cfg.memory == "8" && cfg.disk == "64" && cfg.preset == "reference"
+        // Simulate an enrolled instance with an existing state.ext4: disk stays 64 and preset drift exits 2.
+        for name in ["schema", "state.ext4", "Image", "rootfs.ext2", "preset"] {
+            save("$work/$name", if name == "preset" { "reference\n" } else { "2\n" })?
+        }
+        assert apply_start_flags(home, "alpha", StartFlags { cpu: "8", memory: "", disk: "128", preset: "" })? == 0u8
+        let after = read_settings(work)?
+        assert after.cpus == "8" && after.memory == "8" && after.disk == "64" && after.preset == "reference"
+        assert apply_start_flags(home, "alpha", StartFlags { cpu: "", memory: "", disk: "", preset: "runtime" })? == 2u8
+    }
+}
+
+test "A09 port allocation avoids collisions across instances and preserves legacy configs" {
+    let rt = parse_instance_config("", "runtime")?
+    assert rt.api == "36443" && rt.lb == "38081" && rt.portal.is_empty() && rt.ssh == "22"
+    let rf = parse_instance_config("", "reference")?
+    assert rf.api == "46443" && rf.lb == "48081" && rf.portal == "48199" && rf.ssh == "22"
+    let legacy = parse_instance_config("api=39443\nlb=39081\n", "runtime")?
+    assert legacy.api == "39443" && legacy.lb == "39081" && legacy.ssh == "22"
+    let custom = InstanceConfig { api: "37443", lb: "39081", portal: "49199", ssh: "2222" }
+    let reparsed = parse_instance_config(render_instance_config(custom), "reference")?
+    assert reparsed.api == "37443" && reparsed.lb == "39081" && reparsed.portal == "49199" && reparsed.ssh == "2222"
+    assert allocate_port_block("runtime", [])? == ("36443", "38081", "")
+    assert allocate_port_block("runtime", [("36443", "38081", "")])? == ("37443", "39081", "")
+    // Cross-slot collision: another instance's api equals our default lb (38081).
+    assert allocate_port_block("runtime", [("38081", "40000", "")])? == ("37443", "39081", "")
+    for bad in ["unknown=1\n", "api=36443\napi=37443\n", "api=0\n", "lb=99999\n"] {
+        let refused = try { let _ = parse_instance_config(bad, "runtime")?; false } catch { std.sys.IoError { .. } => true }
+        assert refused
+    }
+    provide { std.sys.Host } {
+        let home = scratch()?
+        defer clean(home)
+        let a = managed_dir(home, "one")
+        std.sys.Fs.make_dir_all(a)?
+        save("$a/schema", "2\n")?
+        save("$a/preset", "runtime\n")?
+        managed_ensure_ports(home, a, "runtime")?
+        let ca = managed_read_config(a, "runtime")?
+        assert ca.api == "36443" && ca.lb == "38081"
+        // Adding a second instance allocates the next non-colliding block.
+        let b = managed_dir(home, "two")
+        std.sys.Fs.make_dir_all(b)?
+        save("$b/schema", "2\n")?
+        save("$b/preset", "runtime\n")?
+        managed_ensure_ports(home, b, "runtime")?
+        let cb = managed_read_config(b, "runtime")?
+        assert cb.api == "37443" && cb.lb == "39081"
+        // A legacy sibling without a config file keeps its default block,
+        // and a new instance avoids it too.
+        let legacy_home = scratch()?
+        defer clean(legacy_home)
+        let leg = managed_dir(legacy_home, "legacy")
+        let fresh = managed_dir(legacy_home, "fresh")
+        std.sys.Fs.make_dir_all(leg)?
+        std.sys.Fs.make_dir_all(fresh)?
+        save("$leg/schema", "2\n")?
+        save("$leg/preset", "runtime\n")?
+        save("$fresh/schema", "2\n")?
+        save("$fresh/preset", "runtime\n")?
+        managed_ensure_ports(legacy_home, fresh, "runtime")?
+        assert managed_read_config(leg, "runtime")?.api == "36443"
+        assert managed_read_config(fresh, "runtime")?.api == "37443"
+        // Re-running never overwrites existing recorded config.
+        managed_ensure_ports(home, a, "runtime")?
+        assert managed_read_config(a, "runtime")?.api == "36443"
+    }
 }
