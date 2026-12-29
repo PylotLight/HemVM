@@ -1,7 +1,7 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.5.4"
+const CLI_VERSION: str = "0.5.5"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
@@ -182,14 +182,21 @@ priv fn menu_status_header(root: str, instance: str, activate: bool) -> str
     "\u{1b}[2m│\u{1b}[0m  \u{1b}[1m$title\u{1b}[0m$dot_color$state\u{1b}[0m$pad\u{1b}[2m$ctx\u{1b}[0m  \u{1b}[2m│\u{1b}[0m"
 }
 
-priv fn menu_keys(mut selected: u64, header_line: str) -> str needs { std.sys.Tty, std.sys.Stdio }
+priv fn menu_keys(mut selected: u64, header_line: str, notice: str) -> str needs { std.sys.Tty, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
     let original = std.sys.Tty.raw_mode(input)?
-    let result = try { menu_read(mut selected, header_line)? } catch {
-        err => { std.sys.Tty.restore(input, original)?; fail err },
+    // Alternate screen prevents scrollwheel/resize/short panes from leaving ghost borders.
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[2J\u{1b}[H")?
+    let result = try { menu_read(mut selected, header_line, notice)? } catch {
+        err => {
+            let _ = try { std.sys.Stdio.write_out("\u{1b}[?1049l")?; true } catch { std.sys.IoError { .. } => false }
+            std.sys.Tty.restore(input, original)?
+            fail err
+        },
     }
+    std.sys.Stdio.write_out("\u{1b}[?1049l")?
     std.sys.Tty.restore(input, original)?
     result
 }
@@ -216,10 +223,9 @@ priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sy
     quit
 }
 
-priv fn menu_read(mut selected: u64, header_line: str) -> str needs { std.sys.Stdio }
+priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs { std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     // Every left label is 14 chars; every right label is 22 chars.
-    // Total inside box: 2 + (3+14+3) + 2 + (3+22+3) + 2 = 54... pad cleanly to 58.
     let labels = [
         " 1  status    ", " 2  list      ", " 3  start     ", " 4  start -k  ",
         " 5  stop      ", " d  doctor    ", "12  delete    ",
@@ -234,11 +240,12 @@ priv fn menu_read(mut selected: u64, header_line: str) -> str needs { std.sys.St
     let line = std.bytes.Bytes.new()
     let prefix = 0u8
     let redraw = true
-    let first = true
     loop {
         if redraw {
-            let frame = if first { "" } else { "$esc[14A\r$esc[J" }
-            first = false
+            let frame = "$esc[H$esc[J"
+            if notice != "" {
+                frame = "$frame  $esc[33m$notice$esc[0m\r\n"
+            }
             frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
             frame = "$frame$header_line\r\n"
             frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
@@ -250,7 +257,7 @@ priv fn menu_read(mut selected: u64, header_line: str) -> str needs { std.sys.St
                 } else {
                     "                            "
                 }
-                frame = "$frame$esc[2m│$esc[0m  $left      $right  $esc[2m│$esc[0m$esc[K\r\n"
+                frame = "$frame$esc[2m│$esc[0m  $left      $right  $esc[2m│$esc[0m\r\n"
             }
             frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
             frame = "$frame$esc[2m│  ↑↓ move   ←→ switch   Enter run   q quit                │$esc[0m\r\n"
@@ -312,9 +319,15 @@ priv fn pick_instance(root: str) -> str needs { std.sys.Fs, std.sys.Process, std
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
     let original = std.sys.Tty.raw_mode(input)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[2J\u{1b}[H")?
     let result = try { pick_instance_read(names, statuses, presets)? } catch {
-        err => { std.sys.Tty.restore(input, original)?; fail err },
+        err => {
+            let _ = try { std.sys.Stdio.write_out("\u{1b}[?1049l")?; true } catch { std.sys.IoError { .. } => false }
+            std.sys.Tty.restore(input, original)?
+            fail err
+        },
     }
+    std.sys.Stdio.write_out("\u{1b}[?1049l")?
     std.sys.Tty.restore(input, original)?
     result
 }
@@ -326,13 +339,10 @@ priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str
     let selected = 0u64
     let prefix = 0u8
     let count = names.len()
-    let first = true
     let redraw = true
     loop {
         if redraw {
-            let up = 6u64 + count
-            let frame = if first { "$esc[2J$esc[H" } else { "$esc[${up}A\r$esc[J" }
-            first = false
+            let frame = "$esc[H$esc[J"
             frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
             frame = "$frame$esc[2m│$esc[0m  $esc[1;31mDelete VM instance$esc[0m                                      $esc[2m│$esc[0m\r\n"
             frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
@@ -396,13 +406,10 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
         // A read can contain a partial line or several complete commands.
         let chunk = std.bytes.Bytes.new()
         if tty && pending == "" {
-            std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H")?
-            if notice != "" {
-                std.sys.Stdio.write_out("  \u{1b}[33m$notice\u{1b}[0m\n")?
-                notice = ""
-            }
             let header_line = menu_status_header(root, instance, activate)?
-            let command = menu_keys(mut selected, header_line)?
+            let shown_notice = notice.clone()
+            notice = ""
+            let command = menu_keys(mut selected, header_line, shown_notice)?
             chunk.push_str("$command\n")
         } else if std.sys.Stdio.read_in(mut chunk)? == 0 {
             std.sys.Stdio.write_out("\n")?
