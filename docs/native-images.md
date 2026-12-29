@@ -15,11 +15,34 @@ the signed A2 deployment.lock against the header digest, canonical
 package records, dependency order and each seed blob. The generation
 pin hashes the exact lock bytes. Seed files are named by SHA-256.
 
-This inspects metadata and bytes only. Executable qualification belongs
-to the guest importer. A device policy, service compatibility, authorized
-boot selection and a release index are still required for provisioning.
-The command never opens an instance or installs anything. The v1 native
+Inspection never opens an instance or installs anything. The v1 native
 boot commands below reject schema 2.
+
+## Qualify a v2 bootstrap in scratch space
+
+From the source checkout build a matching signed helper with
+`bin/hemvm native build`. Use one clean bootstrap, independent pins
+and a separate seed for each preset. Install Docker CLI, kubectl, jq,
+OpenSSH, curl, shasum, OpenSSL 3 and e2fsprogs. Workload pulls need NAT.
+
+~~~sh
+bin/hemvm native qualify-bootstrap runtime "$images" "$runtime_seed" "$trusted_der" "$manifest_sha256" "$runtime_sha256"
+bin/hemvm native qualify-bootstrap reference "$images" "$reference_seed" "$trusted_der" "$manifest_sha256" "$reference_sha256"
+~~~
+
+Each command verifies a private snapshot, enrolls a new SSH client and
+32 GiB sparse state volume, attaches the seed read-only for boot one,
+then removes it before boot two. Both boots require the same signed
+generation, preset, SSH identity, Docker socket, Ready Docker-backed
+node and nginx ServiceLB. The second boot checks volume and ConfigMap
+tokens. Runtime uses loopback 36443/38081. Reference uses 46443/48081
+plus 48199 and a private portal socket. Only that socket receives setup
+writes for the locked admin, state volume and data share on boot one.
+The portal WASM must match its signed lock entry on both boots.
+
+The command disposes of its own scratch directory. It takes no existing
+instance or disk argument. This development gate does not perform a
+migration or install a release.
 
 ## Boot a v1 image
 
@@ -27,6 +50,12 @@ Build the matching profile in Hemlin with `blood run tools -- build runtime --ta
 or `--target nas-full` on a Linux ARM64 builder. The runtime starts Docker and
 k3s on boot without NAS services. The NAS image starts the portal and restores
 NAS state. Old combined images fail validation.
+
+The `native-qemu` CI stage requires the SSH-capable `nas-full` image
+with matching target, profile and embedded contract. It defaults to
+`bin/nas-full`. Set `HEMVM_NATIVE_IMAGES` to the absolute path of a
+Hemlin nas-full build in a separate checkout. The older `bin/os-daemon`
+remains a fixture for the direct boot and EFI stages.
 
 ## Stage a release
 

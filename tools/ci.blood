@@ -117,7 +117,8 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
         return plan_of([verb(tools, ["build", "sdk"]),
             step(["blood", "test", "hemvm.cli"], "$root/cli"),
             step(["blood", "lint"], "$root/cli"),
-            verb(tools, ["build", "cli"])])
+            verb(tools, ["build", "cli"]),
+            step(["bun", "test", "tests/bootstrap.test.ts"], root)])
     }
     if name == "blood-console" {
         if !blood_ok()? || !std.sys.Fs.exists("$root/vm/console")? {
@@ -177,14 +178,16 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
             step(["blood", "test", "hemvm.cli"], "$root/cli")])
     }
     if name == "native-qemu" {
+        // The legacy daemon fixture lacks SSH, enrollment and an embedded native manifest.
+        let images = std.sys.Env.var("HEMVM_NATIVE_IMAGES").unwrap_or("$root/bin/nas-full")
         if !(std.sys.Fs.exists("$root/cli")? && have("qemu-system-aarch64") && have("ssh-keygen")
                 && !debugfs_path()?.is_empty() && !mke2fs_path()?.is_empty()
-                && images_ok("$root/bin/os-daemon")? && std.sys.Fs.exists("$root/bin/os-daemon/MANIFEST")?) {
-            return skip_plan("need the lifecycle CLI + qemu + ssh-keygen + e2fsprogs + bin/os-daemon with manifest")
+                && images_ok(images)? && std.sys.Fs.exists("$images/MANIFEST")?) {
+            return skip_plan("need CLI + qemu + ssh-keygen + e2fsprogs + nas-full with manifest (HEMVM_NATIVE_IMAGES)")
         }
         return plan_of([verb(tools, ["build", "sdk"]),
             verb(tools, ["build", "cli"]),
-            step(["bin/hemvm", "native", "test-qemu", "--images", "bin/os-daemon"], root)])
+            step(["bin/hemvm", "native", "test-qemu", "--images", std.path.resolve(images)?], root)])
     }
     if name == "cli-lifecycle" {
         if !std.sys.Fs.exists("$root/cli")? { return skip_plan("no lifecycle CLI in this checkout") }

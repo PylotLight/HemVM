@@ -26,7 +26,7 @@ test("native verifies the signed base and seed together without enrolling a disk
     put("root/usr/share/hemlin/release.der", der);
     put("root/usr/share/hemlin/MANIFEST", header);
     for (const path of ["etc/init.d/S96host", "etc/init.d/S99hemlin", "usr/libexec/hemlin-reconcile",
-      "usr/libexec/thorn-import", "usr/sbin/dropbear"]) put("root/" + path, "fixture");
+      "usr/libexec/thorn-import", "usr/libexec/hemlin-bootstrap", "usr/sbin/dropbear"]) put("root/" + path, "fixture");
     const image = () => {
       const mkfs = Bun.which("mke2fs") ?? "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs";
       const result = Bun.spawnSync([mkfs, "-q", "-t", "ext2", "-d", "root", "-F", "rootfs.ext2", "12M"], { cwd: dir });
@@ -54,6 +54,13 @@ test("native verifies the signed base and seed together without enrolling a disk
     };
     const ok = run();
     expect(ok.exitCode, ok.stderr.toString()).toBe(0);
+    // A valid signed asset-only generation must never grant an engine or NAS.
+    for (const preset of ["runtime", "reference", "unknown"]) {
+      const result = Bun.spawnSync([cli, "native", "qualify-bootstrap", preset, ".", ".", "key",
+        sha(manifest), sha(lock)], { cwd: dir, env: { ...process.env, HOME: dir } });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toMatch(/Unexpected package count|Unknown bootstrap preset/);
+    }
     expect(run(manifest, lock, "MANIFEST.sig").exitCode).not.toBe(0);
     expect(run(manifest, lock, "deployment.sig").exitCode).not.toBe(0);
     expect(run(manifest, lock, "", sha("other")).exitCode).not.toBe(0);

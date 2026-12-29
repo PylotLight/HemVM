@@ -144,7 +144,17 @@ priv fn native_launcher() -> str needs { std.sys.Fs, std.sys.Env } fails { std.s
     std.path.resolve(path)?
 }
 
+priv fn bootstrap_mode(mode: str) -> bool { mode == "runtime" || mode == "reference" }
+
 priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if bootstrap_mode(mode) {
+        let argv = [native_launcher()?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4",
+                    "bootstrap", load("$work/device")?, load("$work/generation")?, mode.clone()]
+        let args: Vec<str> = []
+        for arg in argv { args.push(arg.clone()) }
+        if std.sys.Fs.exists("$work/seed.ext4")? { args.push("$work/seed.ext4") }
+        return args
+    }
     if mode != "test-qemu" {
         return [native_launcher()?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4", mode.clone()]
     }
@@ -185,8 +195,28 @@ priv fn poweroff(mut guest: std.sys.IoChild) fails { std.sys.IoError } {
 }
 
 priv fn forward_args(work: str, ip: str, runtime: bool, probe: bool) -> Vec<str> {
+    instance_forwards(work, ip, runtime, probe, "")
+}
+
+priv fn instance_forwards(work: str, ip: str, runtime: bool, probe: bool, mode: str) -> Vec<str> {
     let ssh = ssh_args(work)
     ssh.push("-NT")
+    if bootstrap_mode(mode) {
+        let prefix = if mode == "runtime" { "3" } else { "4" }
+        for forward in ["127.0.0.1:PORT8081:$ip:8081", "127.0.0.1:PORT6443:127.0.0.1:6443",
+                        "./docker.sock:/var/run/docker.sock"] {
+            ssh.push("-L")
+            ssh.push(forward.replace("PORT", prefix))
+        }
+        if mode == "reference" {
+            ssh.push("-L")
+            ssh.push("127.0.0.1:48199:127.0.0.1:8199")
+            ssh.push("-L")
+            ssh.push("./portal.sock:127.0.0.1:8199")
+        }
+        ssh.push("probe@$ip")
+        return ssh
+    }
     if !runtime {
         ssh.push("-L")
         ssh.push(if probe { "./portal.sock:127.0.0.1:8199" } else { "127.0.0.1:28199:127.0.0.1:8199" })
@@ -263,7 +293,7 @@ priv fn publish_clients(work: str, yaml: str, ping: str) needs { std.sys.Fs, std
     let _ = capture(["chmod", "600", path])?
 }
 
-priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase: str, token: str,
+priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase: str, token: str, mode: str,
          watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     let probe = phase == "test"
     let target = "probe@$ip"
@@ -274,7 +304,13 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         ssh.push(if probe { "id -u" } else { "cat /run/probe/kubeconfig" })
         let output = capture(ssh)?
         if probe { require(output.trim() == "1050", "Unexpected SSH principal")? }
-        else { yaml = kube_config(output)? }
+        else {
+            yaml = kube_config(output)?
+            if bootstrap_mode(mode) {
+                let port = if mode == "runtime" { "36443" } else { "46443" }
+                yaml = yaml.replace("server: https://127.0.0.1:26443", "server: https://127.0.0.1:$port")
+            }
+        }
     }
     let sock = if probe { "./portal.sock" } else { "./docker.sock" }
     let path = "$work/$sock"
@@ -284,7 +320,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
             std.sys.Fs.remove(path)?
         }
     }
-    let tunnel = spawn(work, forward_args(work, ip, runtime, probe), false)?
+    let tunnel = spawn(work, instance_forwards(work, ip, runtime, probe, mode), false)?
     defer std.sys.IoChild.abort(move tunnel)
     if runtime || probe {
         let start = std.sys.Clock.now()
@@ -295,9 +331,9 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         }
         capture(["/bin/test", "-S", path.clone()])?
     }
-    let base = if probe { "http://localhost" } else { "http://127.0.0.1:28199" }
+    let base = if probe { "http://localhost" } else if mode == "reference" { "http://127.0.0.1:48199" } else { "http://127.0.0.1:28199" }
     let local = if probe { sock.clone() } else { "" }
-    if !runtime {
+    if !runtime || mode == "reference" {
         require(healthy(request(work, "$base/api/health", local)?), "Unexpected portal health response")?
         let page = request(work, "$base/", local)?.ascii_lower_str()
         require(page.contains("/portal/assets/live."), "Missing Blood portal page")?
@@ -311,7 +347,9 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
     }
     if phase == "run" { monitor(mut vm, mut tunnel, watch)?; return }
-    let check = spawn("", ["bash", "tests/native-runtime.sh", work.clone(), phase.clone(), token.clone()], false)?
+    let script: Vec<str> = ["bash", "tests/native-runtime.sh", work.clone(), phase.clone(), token.clone()]
+    if bootstrap_mode(mode) { script.push(mode.clone()) }
+    let check = spawn("", script, false)?
     defer std.sys.IoChild.abort(move check)
     let start = std.sys.Clock.now()
     while true {
@@ -327,17 +365,25 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
 
 priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime: bool,
                   phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
-    let log = watch_console(watch, mut guest, BOOT_OK, !runtime, runtime, "BOOTTIMING")?
+    let log = watch_console(watch, mut guest, BOOT_OK, !runtime || mode == "reference", runtime, "BOOTTIMING")?
     let ip = guest_ip(log)?
     enroll(work, log)?
-    if mode != "run" {
+    if bootstrap_mode(mode) {
+        let generation = load("$work/generation")?
+        require(log.lines().contains("HEMLIN_GENERATION $generation $mode"), "Unconfirmed bootstrap selection")?
+        require(log.lines().contains("HEMLIN_PORTAL_READY") == (mode == "reference"), "Wrong portal capability")?
+    } else if mode != "run" {
         require(log.lines().contains(phase), "Guest state check failed")?
         if mode == "test-qemu" { return }
     }
-    serve(mut guest, work, ip, runtime, if mode == "test" { "test" } else { phase.clone() }, token, watch)?
+    serve(mut guest, work, ip, runtime, if mode == "test" { "test" } else { phase.clone() }, token, mode, watch)?
 }
 
 priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
+    if bootstrap_mode(mode) {
+        require((phase == "seed" || phase == "verify") && std.sys.Fs.exists("$work/seed.ext4")? == (phase == "seed"),
+                "Wrong bootstrap media for qualification phase")?
+    }
     // A crash can leave a client configuration for a dead tunnel.
     if runtime && std.sys.Fs.exists("$work/kubeconfig")? { std.sys.Fs.remove("$work/kubeconfig")? }
     let watch = std.sys.Signals.open([.Int, .Term])?
@@ -352,7 +398,7 @@ priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str)
         unlink_quiet("$work/kubeconfig")
         unlink_quiet("$work/docker.sock")
     }
-    if mode == "test" { unlink_quiet("$work/portal.sock") }
+    if mode == "test" || mode == "reference" { unlink_quiet("$work/portal.sock") }
     match result {
         .None => poweroff(mut vm)?,
         .Some(err) => {
@@ -398,8 +444,9 @@ priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.
 }
 
 priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
-    require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap")?
+    require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap")?
     let mode = args[1]
+    if mode == "qualify-bootstrap" { qualify_bootstrap(args)?; return }
     if mode == "verify-bootstrap" {
         require(args.len() == 7, "native verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256")?
         verify_bootstrap(args[2], args[3], BootstrapPins {
@@ -460,6 +507,19 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
         }
         say("$mode passed: portal healthy, state and SSH identity persisted across two boots")?
     }
+}
+
+test "bootstrap forwards never claim the fleet or grant runtime the portal" {
+    let runtime = instance_forwards("/tmp/runtime", "192.0.2.1", true, false, "runtime")
+    let reference = instance_forwards("/tmp/reference", "192.0.2.2", true, false, "reference")
+    assert runtime.contains("127.0.0.1:38081:192.0.2.1:8081")
+    assert runtime.contains("127.0.0.1:36443:127.0.0.1:6443")
+    assert reference.contains("127.0.0.1:48081:192.0.2.2:8081")
+    assert reference.contains("127.0.0.1:46443:127.0.0.1:6443")
+    assert reference.contains("127.0.0.1:48199:127.0.0.1:8199")
+    assert reference.contains("./portal.sock:127.0.0.1:8199")
+    for arg in runtime { assert !arg.contains(":8199") && !arg.contains(":26443") }
+    for arg in reference { assert !arg.contains(":28199") && !arg.contains(":28081") }
 }
 
 test "portal rejects missing fields, errors and malformed JSON" {

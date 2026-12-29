@@ -87,9 +87,14 @@ struct BootstrapPins { key: str, manifest: str, generation: str }
 
 priv fn verify_bootstrap(images: str, seed: str, pins: BootstrapPins)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    require(pin(pins.manifest) && pin(pins.generation), "Expected independent manifest and generation SHA-256 pins")?
     let work = scratch()?
     defer clean(work)
+    let _ = stage_bootstrap(images, seed, pins, work)?
+}
+
+priv fn stage_bootstrap(images: str, seed: str, pins: BootstrapPins, work: str) -> SeedLock
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    require(pin(pins.manifest) && pin(pins.generation), "Expected independent manifest and generation SHA-256 pins")?
     snapshot_pin(pins.key, "$work/key", 44)?
     let der = std.sys.Fs.read("$work/key")?
     let prefix: Vec<u8> = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0]
@@ -112,7 +117,7 @@ priv fn verify_bootstrap(images: str, seed: str, pins: BootstrapPins)
     save("$work/header", header)?
     let lock = seed_lock(load("$work/deployment.lock")?, file_hash("$work/header")?)?
     for file in ["/etc/init.d/S96host", "/etc/init.d/S99hemlin", "/usr/libexec/hemlin-reconcile",
-                 "/usr/libexec/thorn-import", "/usr/sbin/dropbear", "/usr/share/hemlin/MANIFEST", "/usr/share/hemlin/release.der"] {
+                 "/usr/libexec/thorn-import", "/usr/libexec/hemlin-bootstrap", "/usr/sbin/dropbear", "/usr/share/hemlin/MANIFEST", "/usr/share/hemlin/release.der"] {
         require(debug(work, "stat $file", false)?.contains("Type: regular"), "Missing bootstrap file $file")?
     }
     for file in ["/usr/bin/docker", "/usr/bin/dockerd", "/usr/bin/k3s", "/usr/bin/containerd", "/usr/bin/runc",
@@ -125,11 +130,80 @@ priv fn verify_bootstrap(images: str, seed: str, pins: BootstrapPins)
     let _ = debug(work, "dump /usr/share/hemlin/release.der release.der", false)?
     let _ = capture(["cmp", "$work/header", "$work/embedded"])?
     let _ = capture(["cmp", "$work/key", "$work/release.der"])?
+    std.sys.Fs.create_dir("$work/seed")?
+    for name in ["deployment.lock", "deployment.sig"] {
+        std.sys.Fs.rename("$work/$name", "$work/seed/$name")?
+    }
     for pkg in lock.Packages {
         for file in pkg.Files {
             let hash = file.SHA256
             let blob = "$seed/$hash"
-            require(std.sys.Fs.stat(blob)?.len == file.Size && file_hash(blob)? == hash, "Corrupt package blob")?
+            let copy = "$work/seed/$hash"
+            if !std.sys.Fs.exists(copy)? { snapshot_pin(blob, copy, file.Size)? }
+            require(std.sys.Fs.stat(copy)?.len == file.Size && file_hash(copy)? == hash, "Corrupt package blob")?
         }
     }
+    lock
+}
+
+priv fn service_policy(lock: SeedLock, preset: str) fails { std.sys.IoError } {
+    require(preset == "reference" || preset == "runtime", "Unknown bootstrap preset")?
+    let expected = if preset == "reference" { 4u64 } else { 3u64 }
+    require(lock.Packages.len() == expected, "Unexpected package count for preset")?
+    for pkg in lock.Packages {
+        let files: Vec<str> = []
+        if pkg.Name == "docker" {
+            require(pkg.Version == "29.10.1", "Unsupported engine")?
+            files = ["docker", "dockerd", "containerd", "containerd-shim-runc-v2", "ctr", "runc", "docker-init", "docker-proxy"]
+        } else if pkg.Name == "k3s" {
+            require(pkg.Version == "1.37.4+k3s1", "Unsupported k3s")?
+            files = ["bin/k3s"]
+        } else if pkg.Name == "runtime" {
+            files = ["workloads"]
+        } else if pkg.Name == "nas" && preset == "reference" {
+            files = ["bin/hemlin-nasd", "restore-nas", "web/portal/index.html"]
+        } else { fail invalid("Service outside preset") }
+        let paths: Vec<str> = []
+        for f in pkg.Files {
+            require(files.contains(f.Path) || (pkg.Name == "nas" && f.Path.starts_with("web/portal/")), "Unexpected service file")?
+            let executable = pkg.Name == "docker" || pkg.Name == "k3s" || f.Path == "bin/hemlin-nasd"
+            require((f.Mode == 365) == executable, "Unexpected service mode")?
+            if f.Path == "runc" { require(f.SHA256 == "a10943ce47bc222424a675b90a215ca9fbba240c1043b4bbbf230ad6ba52f3de", "Unsupported runc")? }
+            if pkg.Name == "k3s" { require(f.SHA256 == "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0", "Unsupported k3s digest")? }
+            paths.push(f.Path.clone())
+        }
+        for path in files { require(paths.contains(path), "Missing service file $path")? }
+    }
+}
+
+// No instance argument. Create a new client, state and immutable seed
+// from the verified private snapshot. Never attach an operator disk.
+priv fn qualify_bootstrap(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    require(args.len() == 8, "native qualify-bootstrap runtime|reference IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256")?
+    let preset = args[2]
+    let pins = BootstrapPins { key: args[5].clone(), manifest: args[6].clone(), generation: args[7].clone() }
+    let work = scratch()?
+    defer clean(work)
+    let lock = stage_bootstrap(args[3], args[4], pins, work)?
+    service_policy(lock, preset)?
+    new_client(work)?
+    let device = file_hash("$work/client.pub")?
+    let generation = pins.generation
+    std.sys.Fs.create_dir("$work/enroll")?
+    std.sys.Fs.rename("$work/client.pub", "$work/enroll/client.pub")?
+    save("$work/enroll/format", "hemlin-host-v2\n")?
+    save("$work/enroll/enrollment", "virt-v2 $device $generation $preset\n")?
+    save("$work/device", device)?
+    save("$work/generation", generation)?
+    // Keep only the authenticated lock for portal asset checks after seed removal.
+    std.sys.Fs.copy_file("$work/seed/deployment.lock", "$work/qualified.lock")?
+    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", "$work/state.ext4", "32G"])?
+    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/seed", "$work/seed.ext4", "1G"])?
+    let token = capture(["openssl", "rand", "-hex", "12"])?.trim()
+    native_boot(work, preset, true, "seed", token)?
+    std.sys.Fs.remove("$work/seed.ext4")?
+    std.sys.Fs.remove_tree("$work/seed")?
+    native_boot(work, preset, true, "verify", token)?
+    say("Verified $preset generation $generation across seedless restart")?
 }
