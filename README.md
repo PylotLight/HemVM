@@ -33,7 +33,6 @@ HemVM runs a real Linux guest natively on Apple silicon — no heavyweight deskt
 
 ```bash
 brew tap pylotlight/tap
-brew install anomalyco/tap/blood && blood toolchain install 0.0.26
 brew install hemvm lima
 brew install docker          # the Docker CLI you talk to the guest with
 
@@ -95,30 +94,28 @@ your Mac
 
 ## Install
 
-HemVM needs an Apple silicon Mac. It installs from the shared [PylotLight tap](https://github.com/PylotLight/homebrew-tap):
+Install the Apple silicon CLI from the [PylotLight tap](https://github.com/PylotLight/homebrew-tap).
 
 ```bash
-brew tap pylotlight/tap
-brew install anomalyco/tap/blood && blood toolchain install 0.0.26   # build prerequisite
-brew install hemvm
+brew install pylotlight/tap/hemvm
+hemvm --version
 ```
 
-The Blood toolchain is a build-time prerequisite (HemVM is built from source by the formula); if it's missing, the install stops and tells you exactly what to run. For everyday use you'll also want the Docker CLI (`brew install docker`) and, for Kubernetes, `kubectl` (`brew install kubectl`).
+The binary formula verifies the download and installs the CLI, native launcher, shell completions and man page. Thorn is linked into the CLI. Running `hemvm pkg` needs no SDK setup. Recipes can still download or compile the packages you request.
 
-**Manual:** download the release tarball from the [latest release](https://github.com/PylotLight/hemvm/releases/latest), unpack it, stage the Thorn SDK, then build — same prerequisites as above:
+Install `lima` and `docker` for managed VMs and `kubectl` for Kubernetes. The first VM start downloads the guest image. Standalone installs skip building the NAS daemon. To run the portal, use the native reference preset or a development checkout with the Linux ARM64 compiler.
+
+**Building from source** requires Blood 0.0.26, CMake and the native dependencies pinned in Thorn.
 
 ```bash
-export BLOOD_TOOLCHAIN=0.0.26
-(cd thorn && ./build.sh --library "$PWD/sdk")   # generates thorn/sdk/* (workspace members)
-sed -n 's/.*toolchain: *"\([0-9.]*\)".*/\1/p' workspace.blood | head -1 > thorn/sdk/BLOOD_VERSION
-uname -sm > thorn/sdk/.stamp
+brew install anomalyco/tap/blood cmake openssl@3 xz zstd
+blood toolchain install 0.0.26
 blood run bootstrap.blood
 blood run tools -- build cli
+bin/hemvm native build
 ```
 
-(The staging step matters on a clean tarball/checkout: `workspace.blood` lists `thorn/sdk/*` as members, so any `blood run` verb fails to load the workspace — `member thorn/sdk/src is not a directory` — until the SDK is generated. The Homebrew formula does this for you.)
-
-Then: `hemvm start`, `docker run hello-world`, done. Remove it any time with `brew uninstall hemvm` — your guest disks and data are left untouched.
+**Maintainers** can run `bash scripts/clean-archive-check.sh dist` from a committed checkout to build and verify the binary archive. Upload the archive and checksum together, check the release digest against the formula and test the actual Homebrew install before announcing the release.
 
 ## FAQ
 

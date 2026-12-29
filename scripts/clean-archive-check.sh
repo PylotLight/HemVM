@@ -21,7 +21,15 @@ elif [[ $# != 0 ]]; then
 fi
 tmp="$(mktemp -d)"
 cache="$(mktemp -d)"
-trap 'rm -rf "$tmp" "$cache"' EXIT
+cleanup() {
+  # Thorn makes extracted registry directories read-only. Restore owner
+  # access only on directories in this test home, without following links.
+  if [[ -d "$tmp/verify/home" ]]; then
+    find "$tmp/verify/home" -type d -exec chmod u+w {} +
+  fi
+  rm -rf "$tmp" "$cache"
+}
+trap cleanup EXIT
 
 commit="$(git -C "$root" rev-parse HEAD)"
 git -C "$root" archive "$commit" | tar -x -C "$tmp"
@@ -71,7 +79,7 @@ tar -xzf "$name.tar.gz" -C verify
   unset BLOOD BLOOD_DIR BLOOD_CACHE_DIR HEMVM_CHECKOUT HEMVM_VM_LAUNCHER
   [[ "$(bin/hemvm --version)" == "$got" ]]
   bin/hemvm interactive --help | grep 'cluster status'
-  bin/hemvm pkg --offline list
+  env -i HOME="$HOME" PATH="$PATH" bin/hemvm pkg --offline list
 )
 shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 mv "$name.tar.gz" "$name.tar.gz.sha256" "$out/"
