@@ -81,6 +81,22 @@ int main(int argc, char **argv) {
         VZVirtioNetworkDeviceConfiguration *net = [[VZVirtioNetworkDeviceConfiguration alloc] init];
         net.attachment = [[VZNATNetworkDeviceAttachment alloc] init];
         config.networkDevices = @[net];
+        if (@available(macOS 13.0, *)) {
+            if (VZLinuxRosettaDirectoryShare.availability == VZLinuxRosettaAvailabilityInstalled) {
+                NSError *rosettaError = nil;
+                VZLinuxRosettaDirectoryShare *share =
+                    [[VZLinuxRosettaDirectoryShare alloc] initWithError:&rosettaError];
+                if (share) {
+                    VZVirtioFileSystemDeviceConfiguration *fs =
+                        [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:@"rosetta"];
+                    fs.share = share;
+                    config.directorySharingDevices = @[fs];
+                    fprintf(stderr, "hemvm-vm: rosetta enabled (virtiofs tag=rosetta)\n");
+                } else if (rosettaError) {
+                    fprintf(stderr, "hemvm-vm: rosetta unavailable: %s\n", rosettaError.localizedDescription.UTF8String);
+                }
+            }
+        }
         VZVirtioConsoleDeviceSerialPortConfiguration *port =
             [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
         port.attachment = [[VZFileHandleSerialPortAttachment alloc]

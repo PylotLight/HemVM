@@ -1,6 +1,6 @@
 namespace hemvm.cli
 
-// Fedora-free, Lima-free native managed VM lifecycle for HemVM.
+// Native-only, Lima-free managed VM lifecycle for HemVM.
 // Every managed instance lives under ~/.hemlin-vm/<instance> and boots
 // the signed Hemlin OS v2 bootstrap on Apple Virtualization.framework.
 
@@ -431,7 +431,7 @@ priv fn managed_list(home: str) -> bool needs { std.sys.Fs, std.sys.Process, std
         let preset = managed_preset(dir)?
         let port = managed_kube_port(preset)
         let endpoint = if running { "127.0.0.1:$port" } else { "" }
-        let row: Vec<str> = [name.clone(), status, "aarch64", "2", "2GiB", "32GiB", "hemlin-$preset", endpoint]
+        let row: Vec<str> = [name.clone(), status, "aarch64", "2", "4GiB", "32GiB", "hemlin-$preset", endpoint]
         for i in 0..row.len() {
             if row[i].len() > widths[i] { widths[i] = row[i].len() }
         }
@@ -472,7 +472,7 @@ priv fn managed_status_one(home: str, instance: str) -> bool needs { std.sys.Fs,
     let endpoint = if running { "127.0.0.1:$port" } else { "" }
     let headers: Vec<str> = ["NAME", "STATUS", "ARCH", "CPUS", "MEMORY", "DISK", "RUNTIME", "ENDPOINT"]
     let widths: Vec<u64> = [4u64, 6u64, 4u64, 4u64, 6u64, 4u64, 7u64, 8u64]
-    let row: Vec<str> = [instance.clone(), status, "aarch64", "2", "2GiB", "32GiB", "hemlin-$preset", endpoint]
+    let row: Vec<str> = [instance.clone(), status, "aarch64", "2", "4GiB", "32GiB", "hemlin-$preset", endpoint]
     for i in 0..row.len() { if row[i].len() > widths[i] { widths[i] = row[i].len() } }
     std.sys.Stdio.write_out("${render_row(headers, widths)}\n${render_row(row, widths)}\n")?
     true
@@ -536,6 +536,7 @@ priv fn managed_ssh(work: str, forward_spec: str) -> bool needs { std.sys.Fs, st
     let cmd = command_at(work, args)
     cmd.timeout_ns = 0u64
     let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = false
     opts.stdin = .Inherit
     opts.stdout = .Inherit
     opts.stderr = .Inherit

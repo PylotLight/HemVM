@@ -14,6 +14,17 @@ struct SeedLock {
     ThornLock: str, CacheIndex: str, Packages: Vec<SeedPackage>,
 }
 
+priv fn ops_hex_ok(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let is_digit = c >= 48u8 && c <= 57u8
+        let is_lower = c >= 97u8 && c <= 102u8
+        if !is_digit && !is_lower { return false }
+    }
+    true
+}
+
 priv fn pin(s: str) -> bool { s.len() == 64 && ops_hex_ok(s) }
 
 priv fn bootstrap_token(s: str) -> bool {

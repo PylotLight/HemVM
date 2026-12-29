@@ -18,7 +18,7 @@ Package {
     ffi: .Some { value: Ffi {} }
     batches: [
         Batch { name: "hemvm.cli", marks: [.Leaf], include: [
-            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/bootstrap.blood", "cli/managed.blood", "cli/probe.blood", "cli/host.blood", "cli/load.blood", "cli/logs.blood", "cli/pkg.blood", "cli/ops.blood"
+            "cli/main.blood", "cli/inventory.blood", "cli/native.blood", "cli/bootstrap.blood", "cli/managed.blood", "cli/probe.blood", "cli/host.blood", "cli/load.blood", "cli/logs.blood", "cli/pkg.blood"
         ] }
     ]
 }

@@ -136,23 +136,8 @@ priv fn agent_info(args: Vec<str>) needs { std.sys.Stdio, std.sys.Process, std.s
     if !valid_name(instance.clone()) { fail invalid("Invalid HemVM instance name") }
     let home = std.sys.Env.var("HOME").unwrap_or("")
     if home.is_empty() { fail invalid("HOME is not set") }
-    let scope = Scope { instance: instance.clone(), home: home_for(home.clone(), instance.clone()), verbose: 0, activate: false }
-    let status = run("limactl", ["list", "--format", "{{.Status}}", instance.clone()], scope)?
-    if !ok(status) || status.stdout.trim() != "Running" { fail invalid("Hemlin guest is not running") }
-    let probe = run("limactl", ["shell", "--workdir=/", instance.clone(), "sudo", "-n", "unshare", "--mount", "--propagation", "private", "bash", "-ec", AGENT_PROBE_SCRIPT.clone()], scope)?
-    if !ok(probe) { fail invalid("Guest agent probe failed") }
-    let frame_hex = ""
-    for line in probe.stdout.lines() {
-        if line.starts_with("HEMLIN_GUESTAGENT_FRAME ") {
-            frame_hex = (line.strip_prefix("HEMLIN_GUESTAGENT_FRAME ") ?? "").trim().clone()
-        }
-    }
-    if frame_hex.is_empty() { fail invalid("Guest agent probe returned no frame") }
-    let data = try { std.text.from_hex(frame_hex.clone())? } catch {
-        std.Malformed { .. } => fail invalid("Invalid GetInfo encoding"),
-    }
-    let n = agent_ports(data)?
-    say("HEMLIN_GUESTAGENT_UNIX_GETINFO_OK instance=$instance local_ports=$n")?
+    let _ = instance
+    fail invalid("agent-info is retired: native Hemlin OS guests do not run lima-guestagent")
 }
 
 test "agent-info instance resolution prefers flag, then env, then default" {
@@ -201,7 +186,7 @@ priv fn benchmark(binary: str, n: u64) -> str needs { std.sys.Fs, std.sys.Proces
     let curl = command_at("", ["curl", "-q", "--noproxy", "*", "-sf", "--max-time", "5",
                                "http://127.0.0.1:8199/api/health"])
     let start = std.sys.Clock.now()
-    while !ok(std.sys.Process.run_status(curl)?) {
+    while !hemlin.boot.ok(std.sys.Process.run_status(curl)?) {
         require(server.try_wait()? is .None && std.sys.Clock.now() - start < 5000000000u64, "Daemon startup failed")?
         std.sys.Clock.sleep(std.time.millis(100))
     }

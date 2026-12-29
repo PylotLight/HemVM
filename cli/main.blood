@@ -1,113 +1,15 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.5.0"
+const CLI_VERSION: str = "0.5.1"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
 const USAGE: str = "HemVM — macOS VM manager running Hemlin OS natively on Apple Virtualization.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate host prerequisites\n  start               Start the managed ARM64 Hemlin OS VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  cluster forward     Forward a guest TCP port to loopback\n  doctor              Host + guest health checks\n  stop                Stop the instance (restores contexts)\n  restart             Stop then start the same instance and state disk\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List instances and their status\n  profiles            List instance profiles\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
 const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes] [--no-activate]\nStart a managed ARM64 Hemlin OS VM (Apple Virtualization, signed v2 bootstrap), connect Docker and activate its context.\n  -p, --profile NAME   select a named instance\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
-const HOME_PREFIX: str = ".hemlin-lima-"
 
-// One named guest per invocation. Every child process sees exactly this
-// guest's identity and dedicated Lima home.
-struct Scope { instance: str, home: str, verbose: u8, activate: bool }
-
-// No user-controlled argv reaches limactl. The child env is the parent's
-// with the instance's own LIMA_HOME and name; first-occurrence-wins would
-// otherwise let an exported LIMA_HOME leak into the wrong guest.
-fn scoped_env(scope: Scope) -> Vec<str> needs { std.sys.Env } {
-    let instance = scope.instance.clone()
-    let home = scope.home.clone()
-    let words: Vec<str> = Vec.new()
-    for pair in std.sys.Env.vars() {
-        let key = pair.0
-        let value = pair.1
-        if key != "LIMA_HOME" && key != "HEMVM_INSTANCE" && key != "HEMLIN_INSTANCE" {
-            words.push("$key=$value")
-        }
-    }
-    words.push("HEMVM_INSTANCE=$instance")
-    words.push("HEMLIN_INSTANCE=$instance")
-    words.push("LIMA_HOME=$home")
-    words
-}
-
-fn run(program: str, args: Vec<str>, scope: Scope) -> std.sys.Output needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    let cmd = std.sys.command(program)
-    for arg in args { std.sys.arg(mut cmd, arg) }
-    cmd.stderr = .Inherit
-    let env = scoped_env(scope)
-    if scope.verbose > 0u8 {
-        let argv = std.text.concat(std.text.concat(program, " "), std.text.join(args, " "))
-        std.sys.Stdio.eprintln("hemvm: $argv")
-        if scope.verbose > 1u8 {
-            for word in env { std.sys.Stdio.eprintln("hemvm: env $word") }
-        }
-    }
-    cmd.env = .Some(env)
-    std.sys.timeout(mut cmd, 720000000000u64)
-    std.sys.Process.run_status(cmd)?
-}
-
-fn ok(out: std.sys.Output) -> bool {
-    !out.timed_out && out.status == std.sys.Exit.Code { code: 0 }
-}
-
-fn step(program: str, args: Vec<str>, scope: Scope) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    let out = run(program, args, scope)?
-    if !out.stdout.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(out.stdout))? }
-    ok(out)
-}
-
-// The interactive variant of run/step: stdin, stdout and stderr all
-// inherit the terminal, so `hemvm shell` / `hemvm ssh` hand the tty to
-// limactl exactly like vm.sh's exec path does (run_status's captured
-// stdout would starve the session; Command carries no stdin field, so
-// this goes through spawn_io + SpawnOptions and waits on the child).
-fn run_attached(program: str, args: Vec<str>, scope: Scope) -> std.sys.Output needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    let cmd = std.sys.command(program)
-    for arg in args { std.sys.arg(mut cmd, arg) }
-    let env = scoped_env(scope)
-    if scope.verbose > 0u8 {
-        let argv = std.text.concat(std.text.concat(program, " "), std.text.join(args, " "))
-        std.sys.Stdio.eprintln("hemvm: $argv")
-        if scope.verbose > 1u8 {
-            for word in env { std.sys.Stdio.eprintln("hemvm: env $word") }
-        }
-    }
-    cmd.env = .Some(env)
-    cmd.timeout_ns = 0u64
-    let opts = std.sys.SpawnOptions.piped()
-    // Inheriting the TTY is not enough. A separate process group can be
-    // suspended by SIGTTIN/SIGTTOU while reading or restoring the TTY.
-    opts.own_group = false
-    opts.stdin = .Inherit
-    opts.stdout = .Inherit
-    opts.stderr = .Inherit
-    let child = std.sys.spawn_io(cmd, opts)?
-    let code = child.wait()?
-    std.sys.Output { stdout: "", stderr: "", status: code, timed_out: false }
-}
-
-fn step_attached(program: str, args: Vec<str>, scope: Scope) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    ok(run_attached(program, args, scope)?)
-}
-
-@derive(Eq, Copy)
-enum Action { Create, Boot, Deploy, Refuse }
-
-priv fn action(exists: bool, matches: bool, status: str) -> Action {
-    if !exists { return .Create }
-    if !matches { return .Refuse }
-    if status == "Stopped" { return .Boot }
-    if status == "Running" { return .Deploy }
-    .Refuse
-}
-
-// A guest name: 1-32 lowercase alphanumerics and dashes, leading
-// alphanumeric. scripts/lib-instance.sh enforces the same shape.
+// A guest name: 1-32 lowercase alphanumerics and dashes, leading alphanumeric.
 fn valid_name(name: str) -> bool {
     if name.len() == 0u64 || name.len() > 32u64 { return false }
     for i in 0..name.len() {
@@ -121,199 +23,9 @@ fn valid_name(name: str) -> bool {
     true
 }
 
-fn home_for(root: str, name: str) -> str {
-    std.path.join(root, std.text.concat(HOME_PREFIX, name))
-}
-
-fn mapped_name(leaf: str) -> Option<str> {
-    if leaf.starts_with(HOME_PREFIX) {
-        let name = leaf.strip_prefix(HOME_PREFIX) ?? ""
-        if valid_name(name) { return .Some(name) }
-    }
-    .None
-}
-
-struct Instance { name: str, home: str, present: bool }
-
-// Every dedicated home under root that maps to a valid guest name.
-fn discover(root: str) -> Vec<Instance> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let out: Vec<Instance> = Vec.new()
-    if !std.sys.Fs.exists(root)? { return out }
-    for entry in std.sys.Fs.list(root)? {
-        if !(entry.kind is .Dir) { continue }
-        match mapped_name(entry.name) {
-            .Some(name) => {
-                let home = std.path.join(root, entry.name)
-                if home_for(root, name) != home { continue }
-                let present = std.sys.Fs.exists(std.path.join(home, name))?
-                out.push(Instance { name, home, present })
-            },
-            .None => {},
-        }
-    }
-    out.sort_by_key { instance => instance.name.clone() }
-    out
-}
-
-fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
-    fails { std.sys.IoError, std.Malformed } {
-    let instance = scope.instance.clone()
-    let home = scope.home.clone()
-    if op == "doctor" { return ops_doctor(scope)? }
-    if op == "check" || op == "start" || op == "start-k3s" {
-        if !ops_guest_check(scope)? { return false }
-    }
-    let dir = std.path.join(home, instance)
-    let config = std.path.join(dir, "lima.yaml")
-    let exists = std.sys.Fs.exists(config)?
-    if !exists && std.sys.Fs.exists(dir)? {
-        std.sys.Stdio.eprintln("Incomplete HemVM instance: missing lima.yaml. Inspect the instance directory.")
-        return false
-    }
-    if !exists && (op == "status" || op == "stop" || op == "delete") {
-        std.sys.Stdio.eprintln("HemVM instance $instance absent")
-        return true
-    }
-    // The template is the checkout's vm/lima.yaml when one is present
-    // and the embedded copy otherwise (ops.blood), so the drift check
-    // works from any directory, brew installs included.
-    let same = !exists || std.sys.Fs.read_text(config)? == template_text()?
-    if !same {
-        std.sys.Stdio.eprintln("Instance configuration differs from vm/lima.yaml. Inspect drift before continuing.")
-        if op == "status" { return step("limactl", ["list", instance.clone()], scope)? }
-        return false
-    }
-    if op == "status" { return step("limactl", ["list", instance.clone()], scope)? }
-    let status = ""
-    if exists {
-        let result = run("limactl", ["list", "--format", "{{.Status}}", instance.clone()], scope)?
-        if !ok(result) { return false }
-        status = result.stdout.trim()
-    }
-    let next = action(exists, same, status)
-    if next == .Refuse {
-        std.sys.Stdio.eprintln("Cannot manage HemVM in state '$status'")
-        return false
-    }
-    if op == "check" { return true }
-    if op == "stop" || op == "delete" {
-        if op == "delete" && next != .Boot {
-            std.sys.Stdio.eprintln("Stop HemVM before deleting its virtual disk")
-            return false
-        }
-        if !ops_k3s_disconnect(scope)? { return false }
-        if op == "delete" {
-            // The instance leaves the user's kube config and Docker contexts with it.
-            let _ = try { ops_kubeconfig_unregister(scope.clone())? } catch { std.sys.IoError { .. } => false }
-            let _ = try { ops_docker_unregister(scope.clone())? } catch { std.sys.IoError { .. } => false }
-            return step("limactl", ["delete", "-y", instance.clone()], scope)?
-        }
-        let _ = try { ops_kubeconfig_deactivate(scope.clone())? } catch { std.sys.IoError { .. } => false }
-        let _ = try { ops_docker_deactivate(scope.clone())? } catch { std.sys.IoError { .. } => false }
-        if next == .Boot { return true }
-        return step("limactl", ["stop", instance.clone()], scope)?
-    }
-    if op != "start" && op != "start-k3s" {
-        if next != .Deploy {
-            std.sys.Stdio.eprintln("Start the Hemlin guest first")
-            return false
-        }
-        // shell/ssh are the interactive verbs: the terminal passes
-        // through (vm.sh execs limactl shell the same way), and the
-        // Deploy gate above already requires a running guest.
-        if op == "shell" || op == "ssh" {
-            return step_attached("limactl", ["shell", "--workdir=/", instance.clone()], scope)?
-        }
-        if op == "benchmark" { return ops_docker_benchmark(scope)? }
-        if op == "cluster-disconnect" { return ops_k3s_disconnect(scope)? }
-        if op.starts_with("cluster-forward ") {
-            let ports = op.split_whitespace()
-            let local = ports[2]
-            let remote = ports[1]
-            let ip = ops_k3s_guest_ip(scope)?
-            if ip.is_empty() { return false }
-            let vm = ops_vm_dir(scope)
-            return step_attached("ssh", ["-F", "$vm/ssh.config", "-S", "none", "-o", "ExitOnForwardFailure=yes",
-                "-NT", "-L", "127.0.0.1:$local:$ip:$remote", "lima-$instance"], scope)?
-        }
-        if op == "cluster-up" { return ops_k3s_up(scope)? }
-        if op == "cluster-status" { return ops_k3s_status(scope)? }
-        if op == "cluster-connect" { return ops_k3s_connect(scope)? }
-        if op == "cluster-reset" { return ops_k3s_reset(scope)? }
-        if op == "cluster-delete" { return ops_k3s_delete(scope)? }
-        if op == "onboard" { return ops_onboard(scope)? }
-        if op != "smoke" { return false }
-        return ops_guest_smoke(scope)? && ops_docker_smoke(scope)?
-    }
-    if next == .Create && !ops_create_instance(scope)? { return false }
-    if next == .Boot && !step("limactl", ["start", "-y", "--timeout=10m", instance.clone()], scope)? { return false }
-    if !ops_ready(scope)? { return false }
-    if !ops_docker_connect(scope)? { return false }
-    // A standalone install provisions Docker and optionally k3s. Only
-    // check the NAS portal when we actually deploy it from source.
-    if !checkout_root()?.is_empty() {
-        if !ops_build_in_guest(scope)? { return false }
-        if !ops_deploy(scope)? { return false }
-        if !ops_guest_smoke(scope)? { return false }
-    }
-    if op == "start-k3s" {
-        if !ops_k3s_up(scope)? { return false }
-    } else {
-        // A started instance whose kubeconfig is already staged joins (and
-        // activates, unless --no-activate) the user's kube config too.
-        let _ = try { ops_kubeconfig_register(scope.clone())? } catch { std.sys.IoError { .. } => false }
-    }
-    true
-}
-
 priv fn column(s: str, width: u64) -> str {
     let gap = if s.len() >= width { 2u64 } else { width - s.len() + 2u64 }
     std.text.concat(s, std.text.repeat(" ", gap))
-}
-
-struct GuestRow { name: str, status: str, arch: str, cpus: str, memory: str, disk: str, runtime: str, address: str }
-
-struct Template { arch: str, cpus: str, memory: str, disk: str }
-
-fn template_value(text: str, key: str) -> Option<str> {
-    for line in text.lines() {
-        if line.starts_with(key) {
-            let rest = line.strip_prefix(key) ?? ""
-            if rest.starts_with(":") {
-                let value = (rest.strip_prefix(":") ?? "").trim()
-                if value.len() > 0u64 { return .Some(value) }
-            }
-        }
-    }
-    .None
-}
-
-// The pinned template is the fallback for guests lima cannot describe
-// (stopped, absent, or a failed query).
-fn template_defaults() -> Template needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    let text = template_text()?
-    Template {
-        arch: template_value(text, "arch").unwrap_or("aarch64"),
-        cpus: template_value(text, "cpus").unwrap_or("2"),
-        memory: template_value(text, "memory").unwrap_or("2GiB"),
-        disk: template_value(text, "disk").unwrap_or("32GiB"),
-    }
-}
-
-fn gib(bytes: u64) -> str {
-    let unit = 1073741824u64
-    if bytes == 0u64 { return "0GiB" }
-    if bytes < unit {
-        let mib = bytes / 1048576u64
-        if mib == 0u64 { return "${bytes}B" }
-        return "${mib}MiB"
-    }
-    let whole = bytes / unit
-    let rem = bytes % unit
-    if rem == 0u64 { return "${whole}GiB" }
-    let tenths = (rem * 10u64) / unit
-    if tenths == 0u64 { return "${whole}GiB" }
-    "${whole}.${tenths}GiB"
 }
 
 fn parse_u64_opt(s: str) -> Option<u64> {
@@ -322,67 +34,6 @@ fn parse_u64_opt(s: str) -> Option<u64> {
         std.Overflow { .. } => return .None,
     }
     .Some(value)
-}
-
-// name / live status / resources / runtime / address. A present guest
-// whose query fails or answers nothing reads Unknown; an absent one reads
-// Absent. Stopped, absent and unknown guests fall back to the pinned
-// template and a blank address.
-fn instance_rows(root: str) -> Vec<GuestRow> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let instances = discover(root)?
-    let template = template_defaults()?
-    let rows: Vec<GuestRow> = Vec.new()
-    for instance in instances {
-        let status = "Absent"
-        let arch = template.arch.clone()
-        let cpus = template.cpus.clone()
-        let memory = template.memory.clone()
-        let disk = template.disk.clone()
-        let port = 0u64
-        if instance.present {
-            let scope = Scope { instance: instance.name.clone(), home: instance.home.clone(), verbose: 0, activate: false }
-            let result = run("limactl", ["list", "--format",
-                "{{.Status}}|{{.Arch}}|{{.CPUs}}|{{.Memory}}|{{.Disk}}|{{.SSHLocalPort}}",
-                instance.name.clone()], scope)?
-            if ok(result) {
-                let trimmed = result.stdout.trim()
-                if trimmed.len() == 0u64 {
-                    status = "Unknown"
-                } else {
-                    let parts = trimmed.split("|")
-                    let raw_status = parts[0].trim()
-                    status = if raw_status.len() == 0u64 { "Unknown" } else { raw_status }
-                    if parts.len() >= 6u64 && status != "Stopped" && status != "Unknown" {
-                        let raw_arch = parts[1].trim()
-                        if raw_arch.len() > 0u64 { arch = raw_arch }
-                        match parse_u64_opt(parts[2].trim()) {
-                            .Some(n) => { if n > 0u64 { cpus = "$n" } },
-                            .None => {},
-                        }
-                        match parse_u64_opt(parts[3].trim()) {
-                            .Some(n) => { if n > 0u64 { memory = gib(n) } },
-                            .None => {},
-                        }
-                        match parse_u64_opt(parts[4].trim()) {
-                            .Some(n) => { if n > 0u64 { disk = gib(n) } },
-                            .None => {},
-                        }
-                        match parse_u64_opt(parts[5].trim()) {
-                            .Some(n) => { port = n },
-                            .None => {},
-                        }
-                    }
-                }
-            } else {
-                status = "Unknown"
-            }
-        }
-        let socket = std.path.join(std.path.join(instance.home, instance.name), "sock/k3s.sock")
-        let runtime = if status == "Running" && std.sys.Fs.exists(socket)? { "docker+k3s" } else { "docker" }
-        let address = if status == "Running" && port > 0u64 { "127.0.0.1:$port" } else { "" }
-        rows.push(GuestRow { name: instance.name.clone(), status, arch, cpus, memory, disk, runtime, address })
-    }
-    rows
 }
 
 fn render_row(cells: Vec<str>, widths: Vec<u64>) -> str {
@@ -405,45 +56,11 @@ fn table_profiles(root: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails {
     managed_profiles(root)?
 }
 
-// Clone copies one guest's configuration onto another: the pinned template
-// (or the source's drifted config), never its disk unless asked. The new
-// guest starts like any clone: `start -p <dst>` boots it through the same
-// drift-refused state machine.
-fn clone(src: str, dst: str, with_disk: bool, root: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let src_dir = std.path.join(home_for(root, src), src)
-    let src_config = std.path.join(src_dir, "lima.yaml")
-    if !std.sys.Fs.exists(src_config)? {
-        std.sys.Stdio.eprintln("HemVM instance $src absent")
-        return false
-    }
-    let dst_dir = std.path.join(home_for(root, dst), dst)
-    let dst_config = std.path.join(dst_dir, "lima.yaml")
-    if std.sys.Fs.exists(dst_config)? {
-        std.sys.Stdio.eprintln("HemVM instance $dst already exists")
-        return false
-    }
-    // Validate before writing: a refused clone leaves no partial home.
-    let src_disk = std.path.join(src_dir, "disk")
-    if with_disk && !std.sys.Fs.exists(src_disk)? {
-        std.sys.Stdio.eprintln("Instance $src has no virtual disk to clone")
-        return false
-    }
-    std.sys.Fs.make_dir_all(dst_dir)?
-    std.sys.Fs.write(dst_config, std.bytes.of_str(std.sys.Fs.read_text(src_config)?))?
-    if with_disk {
-        std.sys.Fs.copy_file(src_disk, std.path.join(dst_dir, "disk"))?
-    }
-    std.sys.Stdio.write_out("Cloned HemVM instance $src to $dst\n")?
-    true
-}
-
 fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(USAGE)
 }
 
-// `ssh-config` prints the guest's Lima-generated SSH config — the file
-// `ssh -F` consumes. An instance that never started has no file yet:
-// that is an error, never empty output.
+// `ssh-config` prints the OpenSSH stanza for the running native instance.
 fn ssh_config(root: str, instance: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let work = managed_dir(root, instance)
     let ip_path = "$work/guest-ip"
@@ -867,13 +484,9 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("HOME is not set; run via blood run tools -- vm")
             return 2u8
         }
-        let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "benchmark",
-                               "onboard",
-                               "doctor", "shell", "ssh"]
+        let verbs: Vec<str> = ["start", "status", "stop", "check", "smoke", "doctor", "shell", "ssh"]
         try {
-            if verb == "_watch-services" && pos.len() == 3 && !with_disk {
-                scoped_manage(std.text.join(pos, " "), root, resolve_instance(flagged), verbose, activate)?
-            } else if verb == "interactive" && pos.len() == 1 && !with_disk {
+            if verb == "interactive" && pos.len() == 1 && !with_disk {
                 interactive(root, resolve_instance(flagged), verbose, activate)?
             } else if verb == "list" {
                 table_list(root)?
@@ -881,11 +494,6 @@ pub fn main() -> u8 {
             } else if verb == "profiles" {
                 table_profiles(root)?
                 0u8
-            } else if verb == "clone" {
-                if pos.len() != 3 || !valid_name(pos[1]) || !valid_name(pos[2]) {
-                    usage()
-                    2u8
-                } else if clone(pos[1], pos[2], with_disk, root)? { 0u8 } else { 1u8 }
             } else if verb == "delete" {
                 if pos.len() != 2 || !valid_name(pos[1]) || !flag_agrees(flagged, pos[1]) {
                     usage()
@@ -960,16 +568,7 @@ pub fn main() -> u8 {
     }
 }
 
-test "only provision known instances" {
-    assert action(false, true, "") == .Create
-    assert action(true, true, "Stopped") == .Boot
-    assert action(true, true, "Running") == .Deploy
-    assert action(true, false, "Running") == .Refuse
-    assert action(true, true, "Broken") == .Refuse
-    assert action(true, true, "") == .Refuse
-}
-
-test "instance names and homes" {
+test "instance names and managed dirs" {
     assert valid_name("alpha")
     assert valid_name("hemlin")
     assert valid_name("v2")
@@ -978,29 +577,17 @@ test "instance names and homes" {
     assert !valid_name("Alpha")
     assert !valid_name("-x")
     assert !valid_name("too-many-characters-here-0123456789")
-    assert home_for("/root", "hemlin") == "/root/.hemlin-lima-hemlin"
-    assert home_for("/root", "alpha") == "/root/.hemlin-lima-alpha"
+    assert managed_dir("/root", "hemlin") == "/root/.hemlin-vm/hemlin"
+    assert managed_dir("/root", "alpha") == "/root/.hemlin-vm/alpha"
 }
 
-test "discovery maps homes back to guest names" {
-    assert mapped_name(".hemlin-lima-hemlin") == .Some("hemlin")
-    assert mapped_name(".hemlin-lima-alpha") == .Some("alpha")
-    assert mapped_name(".hemlin-lima-dev") == .Some("dev")
-    assert mapped_name(".hemlin-lima") == .None
-    assert mapped_name(".colima") == .None
-    assert mapped_name(".hemlin-lima-Alpha") == .None
-}
-
-test "scoped env carries the instance and its home" {
-    provide { std.sys.Host } {
-        let words = scoped_env(Scope { instance: "alpha", home: "/h/alpha", verbose: 0, activate: true })
-        let count = 0u64
-        for word in words {
-            if word.starts_with("LIMA_HOME=") { count += 1u64 }
-        }
-        assert count == 1u64
-        assert words[words.len() - 3u64] == "HEMVM_INSTANCE=alpha"
-        assert words[words.len() - 2u64] == "HEMLIN_INSTANCE=alpha"
-        assert words[words.len() - 1u64] == "LIMA_HOME=/h/alpha"
-    }
+test "kubeconfig context rename rewrites default entries" {
+    let raw = "clusters:\n- cluster:\n    server: https://127.0.0.1:36443\n  name: default\ncontexts:\n- context:\n    cluster: default\n    user: default\n  name: default\ncurrent-context: default\nusers:\n- name: default\n"
+    let renamed = rewrite_kubeconfig_context(raw, "hemlin")
+    assert renamed.contains("  name: hemlin\n")
+    assert renamed.contains("    cluster: hemlin\n")
+    assert renamed.contains("    user: hemlin\n")
+    assert renamed.contains("current-context: hemlin\n")
+    assert renamed.contains("- name: hemlin\n")
+    assert !renamed.contains("default")
 }
