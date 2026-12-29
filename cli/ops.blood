@@ -1384,6 +1384,10 @@ fn ops_k3s_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
         }
     }
     std.sys.Fs.rename(stage.clone(), kubeconfig.clone())?
+    // Register the instance in the user's kube config, colima-style: the
+    // staged kubeconfig joins ~/.kube/config so the instance shows in
+    // `kubectl config get-contexts`, without hijacking the current one.
+    let _ = try { ops_kubeconfig_register(scope.clone())? } catch { std.sys.IoError { .. } => false }
     say("KUBECONFIG=$kubeconfig")?
     true
 }
@@ -1398,6 +1402,78 @@ fn ops_k3s_disconnect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Std
     if ops_k3s_connected(scope.clone())? {
         let exited = ops_tunnel(scope.clone(), ["-O", "exit"], true)?
         return ok(exited)
+    }
+    true
+}
+
+// The user's kube config env: the ambient environment with KUBECONFIG
+// replaced (first-occurrence-wins would otherwise let an exported
+// KUBECONFIG shadow the merge).
+fn ops_kubeconfig_env(paths: str) -> Vec<str> needs { std.sys.Env } {
+    let words: Vec<str> = Vec.new()
+    for pair in std.sys.Env.vars() {
+        let key = pair.0
+        if key != "KUBECONFIG" {
+            let value = pair.1
+            words.push("$key=$value")
+        }
+    }
+    words.push("KUBECONFIG=$paths")
+    words
+}
+
+// Register the instance's staged k3s kubeconfig in the user's
+// ~/.kube/config, colima-style: back the target up under
+// ~/.kube/.hemvm, merge through `kubectl config view --raw` with the
+// staged file first (so the instance's fresh cluster/context/user win
+// while every other context survives), write atomically, and restore the
+// user's current-context so nothing else is hijacked. Idempotent — each
+// connect refreshes the instance's entries in place.
+fn ops_kubeconfig_register(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let vm = ops_vm_dir(scope.clone())
+    let staged = "$vm/kubeconfig"
+    if !std.sys.Fs.exists(staged)? { return true }
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    if home.is_empty() { return true }
+    let kube = "$home/.kube"
+    std.sys.Fs.make_dir_all(kube)?
+    let target = "$kube/config"
+    let previous = ""
+    if std.sys.Fs.exists(target)? {
+        let current = ops_run_env("kubectl", ["config", "current-context"],
+            ops_kubeconfig_env(target.clone()), scope.verbose, false)?
+        if ok(current) { previous = current.stdout.trim().clone() }
+        let backups = "$kube/.hemvm"
+        std.sys.Fs.make_dir_all(backups)?
+        let stamp = std.sys.Clock.now() / 1000000000u64
+        let _ = std.sys.Fs.copy_file(target.clone(), "$backups/config-bak-$stamp")?
+    }
+    let merged_paths = std.text.concat(std.text.concat(staged, ":"), target)
+    let merged = ops_run_env("kubectl", ["config", "view", "--raw"],
+        ops_kubeconfig_env(merged_paths), scope.verbose, false)?
+    if !ok(merged) { return false }
+    let tmp = "$kube/config.hemvm-tmp"
+    save(tmp, merged.stdout)?
+    std.sys.Fs.rename(tmp, target)?
+    if !previous.is_empty() {
+        let _ = ops_run_env("kubectl", ["config", "use-context", previous.clone()],
+            ops_kubeconfig_env(target.clone()), scope.verbose, false)?
+    }
+    true
+}
+
+// Drop the instance's context/cluster/user from the user's kube config
+// on delete — best effort, each entry may already be gone.
+fn ops_kubeconfig_unregister(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    if home.is_empty() { return true }
+    let target = "$home/.kube/config"
+    if !std.sys.Fs.exists(target)? { return true }
+    let name = scope.instance.clone()
+    for kind in ["context", "cluster", "user"] {
+        let verb = std.text.concat("delete-", kind)
+        let _ = ops_run_env("kubectl", ["config", verb, name.clone()],
+            ops_kubeconfig_env(target.clone()), scope.verbose, false)?
     }
     true
 }

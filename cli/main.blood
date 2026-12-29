@@ -199,7 +199,11 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
             return false
         }
         if !ops_k3s_disconnect(scope)? { return false }
-        if op == "delete" { return step("limactl", ["delete", "-y", instance.clone()], scope)? }
+        if op == "delete" {
+            // The instance leaves the user's kube config with it.
+            let _ = try { ops_kubeconfig_unregister(scope.clone())? } catch { std.sys.IoError { .. } => false }
+            return step("limactl", ["delete", "-y", instance.clone()], scope)?
+        }
         if next == .Boot { return true }
         return step("limactl", ["stop", instance.clone()], scope)?
     }
@@ -238,7 +242,12 @@ fn manage(op: str, scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     if !ops_ready(scope)? { return false }
     if !ops_docker_connect(scope)? { return false }
     if !ops_build_in_guest(scope)? { return false }
-    ops_deploy(scope)? && ops_guest_smoke(scope)?
+    if !ops_deploy(scope)? { return false }
+    if !ops_guest_smoke(scope)? { return false }
+    // A started instance whose kubeconfig is already staged joins the
+    // user's kube config too (colima-style); best effort, never fatal.
+    let _ = try { ops_kubeconfig_register(scope.clone())? } catch { std.sys.IoError { .. } => false }
+    true
 }
 
 priv fn column(s: str, width: u64) -> str {
