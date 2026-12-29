@@ -208,7 +208,8 @@ pub fn build_boot(root: str) -> u8 needs {
     let stale = try { needs_rebuild(out, inputs)? } catch { std.sys.IoError { .. } => return 1u8 }
     if !stale { return 0u8 }
     std.sys.Fs.make_dir_all("$root/bin")?
-    let build_env = env_with(Vec.new())
+    // A nested brew launcher must dispatch again for the child package.
+    let build_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE"])
     if !std.sys.Fs.exists("$root/workspace.blood")? {
         build_env.push("BLOOD_TOOLCHAIN=0.0.26")
     }
@@ -242,6 +243,8 @@ pub fn build_cli(root: str) -> u8 needs {
     if sdk != 0u8 { return sdk }
     let out = "$root/bin/hemvm"
     let inputs = package_inputs("$root/cli")?
+    // The lifecycle CLI links boot's verbs, including the slots lock.
+    for file in package_inputs("$root/boot")? { inputs.push(file.clone()) }
     inputs.push("$root/workspace.blood".clone())
     let stale = try {
         if needs_rebuild(out, inputs)? { true }
@@ -257,7 +260,8 @@ pub fn build_cli(root: str) -> u8 needs {
             let pinned = "$home/.blood/toolchains/v0.0.26/blood"
             if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
         }
-        let app_env = env_with(["BLOOD=$blood"])
+        let app_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE", "BLOOD"])
+        app_env.push("BLOOD=$blood")
         let built = leg(["$root/thorn/sdk/build-app", "hemvm.cli.main", "bin/hemvm"], root, app_env, 1800000000000u64)?
         if !built { std.sys.Stdio.eprintln("build-app failed"); return 1u8 }
     }
@@ -275,7 +279,9 @@ pub fn build_cli(root: str) -> u8 needs {
         let missing = !std.sys.Fs.exists(binary.clone())?
         let newer = if missing { true } else { newer_than(input, binary)? }
         if newer {
-            let build_env = env_with(Vec.new())
+            // Otherwise brew compiles the console itself with the launcher
+            // version and fails to link the four callbacks used by mac.m.
+            let build_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE"])
             let cmd = hemlin.boot.command_at("$root/vm/console", ["blood", "build", "--release"])
             for flag in split_words(flags) { std.sys.arg(mut cmd, flag) }
             std.sys.arg(mut cmd, "-o")
@@ -2226,6 +2232,7 @@ pub fn native_daemon_test(root: str, offline: bool) -> u8 needs {
     }
     std.sys.Fs.make_dir_all("$root/bin")?
     let build = hemlin.boot.command_at("$root/nasd", ["blood", "build", "--release"])
+    build.env = .Some(env_minus(["BLOOD_TOOLCHAIN_ACTIVE"]))
     for flag in split_words(flags) { std.sys.arg(mut build, flag) }
     std.sys.arg(mut build, "-o")
     std.sys.arg(mut build, "$root/bin/hemlin-nasd-native")

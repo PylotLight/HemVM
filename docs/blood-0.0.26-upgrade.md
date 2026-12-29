@@ -26,6 +26,12 @@ also supplies helpers to `hemvm.cli` and `hemvm.tools`. Since 0.0.26 a
 dependency's own `entry` cannot grant `std.sys.Host` to its program.
 The CLI and tools retain their own entry points.
 
+When invoking another `blood` launcher from `blood run`, remove the
+parent's `BLOOD_TOOLCHAIN_ACTIVE` marker so the child resolves its own
+pin. Otherwise the Homebrew launcher can compile boot and the Mac console
+with its bundled compiler (0.0.19 on the upgrade host). On 0.0.26 the
+original `Fs.lock_path` and all four `@export` callbacks work.
+
 For the workspace suite run `blood test` from the root. The slots test
 needs QEMU, e2fsprogs, `bin/hemlin-boot` and `bin/os-daemon`. For the full
 matrix run `(cd tools && blood run -- ci)`. Set `HEMVM_NATIVE_IMAGES` to
