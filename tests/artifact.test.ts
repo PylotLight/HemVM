@@ -91,6 +91,39 @@ test("signed image acquisition rejects substitution before installation", () => 
   }
 });
 
+test("schema=2 bootstrap images sign, publish and acquire while rejecting malformed headers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hemvm-v2-"));
+  const run = (...args: string[]) => Bun.spawnSync([join(import.meta.dir, "../bin/hemvm-tools"), "artifact", ...args],
+    { cwd: dir, env: { ...process.env, HEMVM_CHECKOUT: join(import.meta.dir, "..") } });
+  try {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    writeFileSync(join(dir, "private"), privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    writeFileSync(join(dir, "public"), publicKey.export({ type: "spki", format: "pem" }));
+    const hash = new Bun.CryptoHasher("sha256").update("bootstrap-fixture").digest("hex");
+    const manifest = "schema=2\nproduct=hemlin-os\narch=aarch64\nplatform=virt\nformat=ext2\n" +
+      "target=bootstrap\nprofile=bootstrap\npayload=kernel+rootfs+ssh+thorn-import\nbase_abi=1\n" +
+      `version=0.3.0\nsource=${"a".repeat(40)}\nblood=0.0.26\nkernel=7.3.11\n` +
+      `sha256 Image ${hash}\nsha256 rootfs.ext2 ${hash}\n`;
+    for (const file of ["Image", "rootfs.ext2"]) writeFileSync(join(dir, file), "bootstrap-fixture");
+    for (const bad of [
+      manifest.replace("schema=2", "schema=1"),
+      manifest.replace("platform=virt", "platform=sbc"),
+      manifest.replace("base_abi=1", "base_abi=2"),
+      manifest.replace("thorn-import", "thorn"),
+    ]) {
+      writeFileSync(join(dir, "MANIFEST"), bad);
+      expect(run("publish", ".", "private", "bad").exitCode).not.toBe(0);
+      expect(existsSync(join(dir, "bad"))).toBeFalse();
+    }
+    writeFileSync(join(dir, "MANIFEST"), manifest);
+    expect(run("publish", ".", "private", "release").exitCode).toBe(0);
+    expect(run("acquire", "release", "public", "bootstrap", "0.3.0", "verified").exitCode).toBe(0);
+    expect(run("acquire", "release", "public", "runtime", "0.3.0", "wrong-profile").exitCode).not.toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("offline migration keeps the original ext4 disk and the data inode", () => {
   const dir = mkdtempSync(join(tmpdir(), "hemvm-state-"));
   try {

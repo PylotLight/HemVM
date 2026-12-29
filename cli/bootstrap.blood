@@ -176,6 +176,24 @@ priv fn service_policy(lock: SeedLock, preset: str) fails { std.sys.IoError } {
     }
 }
 
+priv fn build_bootstrap_state(work: str, preset: str, generation: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    new_client(work)?
+    let device = file_hash("$work/client.pub")?
+    std.sys.Fs.create_dir("$work/enroll")?
+    std.sys.Fs.rename("$work/client.pub", "$work/enroll/client.pub")?
+    save("$work/enroll/format", "hemlin-host-v2\n")?
+    save("$work/enroll/enrollment", "virt-v2 $device $generation $preset\n")?
+    save("$work/device", device)?
+    save("$work/generation", generation)?
+    save("$work/preset", "$preset\n")?
+    save("$work/schema", "2\n")?
+    // Keep only the authenticated lock for portal asset checks after seed removal.
+    std.sys.Fs.copy_file("$work/seed/deployment.lock", "$work/qualified.lock")?
+    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", "$work/state.ext4", "32G"])?
+    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/seed", "$work/seed.ext4", "1G"])?
+}
+
 // No instance argument. Create a new client, state and immutable seed
 // from the verified private snapshot. Never attach an operator disk.
 priv fn qualify_bootstrap(args: Vec<str>)
@@ -187,23 +205,84 @@ priv fn qualify_bootstrap(args: Vec<str>)
     defer clean(work)
     let lock = stage_bootstrap(args[3], args[4], pins, work)?
     service_policy(lock, preset)?
-    new_client(work)?
-    let device = file_hash("$work/client.pub")?
     let generation = pins.generation
-    std.sys.Fs.create_dir("$work/enroll")?
-    std.sys.Fs.rename("$work/client.pub", "$work/enroll/client.pub")?
-    save("$work/enroll/format", "hemlin-host-v2\n")?
-    save("$work/enroll/enrollment", "virt-v2 $device $generation $preset\n")?
-    save("$work/device", device)?
-    save("$work/generation", generation)?
-    // Keep only the authenticated lock for portal asset checks after seed removal.
-    std.sys.Fs.copy_file("$work/seed/deployment.lock", "$work/qualified.lock")?
-    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", "$work/state.ext4", "32G"])?
-    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/seed", "$work/seed.ext4", "1G"])?
+    build_bootstrap_state(work, preset, generation)?
     let token = capture(["openssl", "rand", "-hex", "12"])?.trim()
     native_boot(work, preset, true, "seed", token)?
     std.sys.Fs.remove("$work/seed.ext4")?
     std.sys.Fs.remove_tree("$work/seed")?
     native_boot(work, preset, true, "verify", token)?
     say("Verified $preset generation $generation across seedless restart")?
+}
+
+priv fn bootstrap_instance_dir(args: Vec<str>, idx: u64) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    if args.len() == idx {
+        let home = std.sys.Env.var("HOME") ?? ""
+        require(!home.is_empty(), "HOME required")?
+        return "$home/.hemlin-vm/bootstrap"
+    }
+    require(args.len() == idx + 2 && args[idx] == "--instance", "Expected --instance DIR")?
+    args[idx + 1].clone()
+}
+
+// Enroll a persistent v2 bootstrap instance into a fresh private directory.
+// Validates the signed base, lock, policy and blobs in a scratch directory
+// before moving any file into the target directory.
+priv fn enroll_bootstrap(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    require(args.len() == 8 || (args.len() == 10 && args[8] == "--instance"),
+            "native enroll-bootstrap runtime|reference IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256 [--instance DIR]")?
+    let preset = args[2]
+    let pins = BootstrapPins { key: args[5].clone(), manifest: args[6].clone(), generation: args[7].clone() }
+    let dir = bootstrap_instance_dir(args, 8)?
+    let tmp = scratch()?
+    defer clean(tmp)
+    let lock = stage_bootstrap(args[3], args[4], pins, tmp)?
+    service_policy(lock, preset)?
+    build_bootstrap_state(tmp, preset, pins.generation)?
+    let work = private_instance(dir)?
+    let lease = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+    for name in ["Image", "rootfs.ext2", "state.ext4", "seed.ext4", "client", "preset", "schema"] {
+        require(!std.sys.Fs.exists("$work/$name")?, "Bootstrap instance already exists. Choose a fresh --instance directory")?
+    }
+    for name in ["Image", "rootfs.ext2", "state.ext4", "seed.ext4", "client",
+                 "qualified.lock", "device", "generation", "preset", "schema"] {
+        std.sys.Fs.copy_file("$tmp/$name", "$work/$name")?
+    }
+    let _ = capture(["chmod", "600", "$work/client"])?
+    let generation = pins.generation
+    say("Enrolled $preset generation $generation in $work")?
+}
+
+// Run a persistent v2 bootstrap instance. The first boot attaches seed.ext4
+// and removes it once the guest confirms HEMLIN_GENERATION; subsequent boots
+// start seedless against the persistent state disk.
+priv fn run_bootstrap(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    require(args.len() == 2 || (args.len() == 4 && args[2] == "--instance"),
+            "native run-bootstrap [--instance DIR]")?
+    let dir = bootstrap_instance_dir(args, 2)?
+    let work = private_instance(dir)?
+    let lease = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+    // Ensure no surviving launcher still holds the state disk.
+    {
+        let guard = std.sys.Fs.open("$work/state.ext4.lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move guard)
+        std.sys.Fs.lock(guard, .ExclusiveNonBlocking)?
+    }
+    require(std.sys.Fs.exists("$work/schema")? && load("$work/schema")?.trim() == "2",
+            "Missing or unsupported v2 bootstrap instance. Run native enroll-bootstrap first")?
+    let preset = load("$work/preset")?.trim()
+    let device = load("$work/device")?.trim()
+    let generation = load("$work/generation")?.trim()
+    require(bootstrap_mode(preset) && pin(device) && pin(generation), "Invalid bootstrap instance metadata")?
+    for name in ["Image", "rootfs.ext2", "state.ext4", "client"] {
+        require(std.sys.Fs.exists("$work/$name")?, "Incomplete bootstrap instance: missing $name")?
+    }
+    let _ = native_launcher()?
+    native_boot(work, preset, true, "run", "")?
 }

@@ -149,7 +149,7 @@ priv fn bootstrap_mode(mode: str) -> bool { mode == "runtime" || mode == "refere
 priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if bootstrap_mode(mode) {
         let argv = [native_launcher()?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4",
-                    "bootstrap", load("$work/device")?, load("$work/generation")?, mode.clone()]
+                    "bootstrap", load("$work/device")?.trim(), load("$work/generation")?.trim(), mode.clone()]
         let args: Vec<str> = []
         for arg in argv { args.push(arg.clone()) }
         if std.sys.Fs.exists("$work/seed.ext4")? { args.push("$work/seed.ext4") }
@@ -341,7 +341,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     let ping = if runtime { request(work, "http://localhost/_ping", sock)? } else { "" }
     require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
     if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
-    if !runtime { say("Portal $base")? }
+    if !runtime || mode == "reference" { say("Portal $base")? }
     if runtime {
         publish_clients(work, yaml, ping)?
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
@@ -369,9 +369,10 @@ priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime
     let ip = guest_ip(log)?
     enroll(work, log)?
     if bootstrap_mode(mode) {
-        let generation = load("$work/generation")?
+        let generation = load("$work/generation")?.trim()
         require(log.lines().contains("HEMLIN_GENERATION $generation $mode"), "Unconfirmed bootstrap selection")?
         require(log.lines().contains("HEMLIN_PORTAL_READY") == (mode == "reference"), "Wrong portal capability")?
+        if phase == "run" { unlink_quiet("$work/seed.ext4") }
     } else if mode != "run" {
         require(log.lines().contains(phase), "Guest state check failed")?
         if mode == "test-qemu" { return }
@@ -380,7 +381,7 @@ priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime
 }
 
 priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
-    if bootstrap_mode(mode) {
+    if bootstrap_mode(mode) && phase != "run" {
         require((phase == "seed" || phase == "verify") && std.sys.Fs.exists("$work/seed.ext4")? == (phase == "seed"),
                 "Wrong bootstrap media for qualification phase")?
     }
@@ -444,9 +445,11 @@ priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.
 }
 
 priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
-    require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap")?
+    require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap")?
     let mode = args[1]
     if mode == "qualify-bootstrap" { qualify_bootstrap(args)?; return }
+    if mode == "enroll-bootstrap" { enroll_bootstrap(args)?; return }
+    if mode == "run-bootstrap" { run_bootstrap(args)?; return }
     if mode == "verify-bootstrap" {
         require(args.len() == 7, "native verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256")?
         verify_bootstrap(args[2], args[3], BootstrapPins {

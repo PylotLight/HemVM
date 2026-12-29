@@ -77,6 +77,18 @@ fn image_identity(lines: Vec<str>, args: Vec<str>) fails { std.sys.IoError } {
         && manifest_value(lines, "arch=")? == "aarch64"
         && manifest_value(lines, "format=")? == "ext2"
         && (args[0] != "acquire" || (profile == args[3] && version == args[4])), "Unexpected image identity")?
+    if profile == "bootstrap" {
+        hemlin.boot.require(manifest_value(lines, "schema=")? == "2"
+            && manifest_value(lines, "platform=")? == "virt"
+            && manifest_value(lines, "base_abi=")? == "1"
+            && manifest_value(lines, "target=")? == "bootstrap"
+            && manifest_value(lines, "payload=")? == "kernel+rootfs+ssh+thorn-import",
+            "Unexpected target or payload")?
+        return
+    }
+    for line in lines {
+        hemlin.boot.require(!line.starts_with("schema=") || line == "schema=1", "Unexpected image identity")?
+    }
     let expected = if profile == "runtime" { "kernel+rootfs+ssh+docker+k3s" }
         else if profile == "nas-full" || profile == "cloud-base" { "kernel+rootfs+ssh+nasd+portal" }
         else if profile == "sbc-minimal" { "kernel+rootfs+nasd+portal" }

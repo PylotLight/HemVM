@@ -20,7 +20,8 @@ case $state in
   verb) compadd -a verbs ;;
   action)
     case ${words[2]} in
-      cluster) compadd up status connect ;;
+      cluster) compadd up status connect disconnect reset delete forward ;;
+      native) compadd build test test-qemu qualify run verify-bootstrap qualify-bootstrap enroll-bootstrap run-bootstrap ;;
       pkg) compadd list install uninstall rollback search info versions refresh lock update build sync pack restore gc ;;
     esac ;;
 esac

@@ -56,11 +56,19 @@ test("native verifies the signed base and seed together without enrolling a disk
     expect(ok.exitCode, ok.stderr.toString()).toBe(0);
     // A valid signed asset-only generation must never grant an engine or NAS.
     for (const preset of ["runtime", "reference", "unknown"]) {
-      const result = Bun.spawnSync([cli, "native", "qualify-bootstrap", preset, ".", ".", "key",
-        sha(manifest), sha(lock)], { cwd: dir, env: { ...process.env, HOME: dir } });
-      expect(result.exitCode).not.toBe(0);
-      expect(result.stderr.toString()).toMatch(/Unexpected package count|Unknown bootstrap preset/);
+      for (const verb of ["qualify-bootstrap", "enroll-bootstrap"]) {
+        const extra = verb === "enroll-bootstrap" ? ["--instance", join(dir, "inst-" + preset)] : [];
+        const result = Bun.spawnSync([cli, "native", verb, preset, ".", ".", "key",
+          sha(manifest), sha(lock), ...extra], { cwd: dir, env: { ...process.env, HOME: dir } });
+        expect(result.exitCode).not.toBe(0);
+        expect(result.stderr.toString()).toMatch(/Unexpected package count|Unknown bootstrap preset/);
+      }
     }
+    // run-bootstrap refuses an unenrolled or missing instance directory.
+    const uninit = Bun.spawnSync([cli, "native", "run-bootstrap", "--instance", join(dir, "empty-inst")],
+      { cwd: dir, env: { ...process.env, HOME: dir } });
+    expect(uninit.exitCode).not.toBe(0);
+    expect(uninit.stderr.toString()).toContain("native enroll-bootstrap");
     expect(run(manifest, lock, "MANIFEST.sig").exitCode).not.toBe(0);
     expect(run(manifest, lock, "deployment.sig").exitCode).not.toBe(0);
     expect(run(manifest, lock, "", sha("other")).exitCode).not.toBe(0);

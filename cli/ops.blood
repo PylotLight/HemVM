@@ -392,6 +392,18 @@ sed -i "s/--node-name=hemlin/--node-name=$HEMVM_NODE_NAME/" hemlin-k3s.service
 bash k3s-install.sh
 "#
 
+const OPS_K3S_RESET_GUEST_SCRIPT: str = r#"set -euo pipefail
+sudo -n systemctl stop hemlin-k3s.service 2>/dev/null || true
+sudo -n rm -rf /var/lib/rancher/k3s /etc/rancher/k3s
+"#
+
+const OPS_K3S_DELETE_GUEST_SCRIPT: str = r#"set -euo pipefail
+sudo -n systemctl disable --now hemlin-k3s.service 2>/dev/null || true
+sudo -n rm -f /etc/systemd/system/hemlin-k3s.service /usr/local/bin/k3s
+sudo -n systemctl daemon-reload
+sudo -n rm -rf /var/lib/rancher/k3s /etc/rancher/k3s
+"#
+
 const OPS_DOCKERFILE_HEAD: str = r#"FROM busybox:1.37.0-musl
 RUN mkdir /www && echo "#
 const OPS_DOCKERFILE_TAIL: str = r#" > /www/index.html
@@ -1502,6 +1514,25 @@ fn ops_k3s_up(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys
     let consumer = ops_cmd("limactl", ["shell", "--workdir=/", inst.clone(), "env", "HEMVM_NODE_NAME=$inst", "bash", "-ec", OPS_K3S_UP_GUEST_SCRIPT.clone()], scoped_env(scope.clone()), "")
     if !ops_pump(producer, consumer, "")? { return false }
     ops_k3s_connect(scope.clone())?
+}
+
+fn ops_k3s_reset(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if !ops_k3s_disconnect(scope.clone())? { return false }
+    let inst = scope.instance.clone()
+    if !step("limactl", ["shell", "--workdir=/", inst, "bash", "-ec", OPS_K3S_RESET_GUEST_SCRIPT.clone()], scope.clone())? { return false }
+    let vm = ops_vm_dir(scope.clone())
+    unlink_quiet("$vm/kubeconfig")
+    ops_k3s_up(scope)?
+}
+
+fn ops_k3s_delete(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    if !ops_k3s_disconnect(scope.clone())? { return false }
+    let inst = scope.instance.clone()
+    if !step("limactl", ["shell", "--workdir=/", inst, "bash", "-ec", OPS_K3S_DELETE_GUEST_SCRIPT.clone()], scope.clone())? { return false }
+    let vm = ops_vm_dir(scope.clone())
+    unlink_quiet("$vm/kubeconfig")
+    let _ = try { ops_kubeconfig_unregister(scope.clone())? } catch { std.sys.IoError { .. } => false }
+    true
 }
 
 // --- in-guest build and deploy (scripts/build-in-guest.sh, guest.sh) -----
