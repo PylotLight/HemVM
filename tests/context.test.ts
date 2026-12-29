@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const cli = join(root, "bin/hemvm");
 
-test("start, start -k, cluster connect, stop and delete manage Docker and kubectl contexts", () => {
+test("start, start -k, cluster connect, stop and delete manage Docker and kubectl contexts", async () => {
   const home = mkdtempSync(join(tmpdir(), "hemvm-ctx-"));
   const bin = join(home, "bin");
   const vmDir = join(home, ".hemlin-lima-hemlin/hemlin");
@@ -54,6 +54,7 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
       case "$*" in
         "validate "*) exit 0 ;;
         "list --format {{.Status}} hemlin") echo "$MOCK_STATUS" ;;
+        "shell --workdir=/ hemlin") echo "guest ready"; read -r command; echo "logout: $command" ;;
         "stop hemlin"|"delete -y hemlin") exit 0 ;;
         "shell --workdir=/ hemlin docker --host unix:///var/run/docker.sock info --format {{.ID}}") echo "eng-1" ;;
         "shell --workdir=/ hemlin ip -4 -o addr show dev eth0 scope global") echo "2: eth0    inet 192.168.5.15/24 scope global eth0" ;;
@@ -62,7 +63,14 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
         *) cat >/dev/null 2>&1 || true; exit 0 ;;
       esac
     `);
-    mk("ssh", `exit 0`);
+    mk("ssh", `
+      case "$*" in
+        *"-O check"*) echo "Master running (pid=123)" >&2 ;;
+        *"-O cancel -L 127.0.0.1:3080:127.0.0.1:3080 "*) echo "removed 3080" >> "$HOME/bindings" ;;
+        *"-O forward -L 127.0.0.1:3080:127.0.0.1:3080 "*) echo "3080" >> "$HOME/bindings" ;;
+        *"-O forward -L 127.0.0.1:9090:"*) exit 1 ;;
+      esac
+    `);
     mk("tar", `cat >/dev/null || true`);
     mk("curl", `
       if [[ "\${NO_PORTAL:-}" == 1 && "$*" == *18199/* ]]; then exit 7; fi
@@ -96,6 +104,10 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     `);
     mk("kubectl", `
       case "$*" in
+        "--context hemlin --request-timeout=5s get services -A -o jsonpath="*)
+          if [[ -f "$HOME/removed" ]]; then exit 0; fi
+          echo "TCP 3080"; echo "UDP 3080"; echo "TCP 3080"; echo "UDP 53"
+          if [[ -f "$HOME/conflict" ]]; then echo "TCP 9090"; fi ;;
         "config current-context") cat "${kubeActive}" ;;
         "config view --raw")
           printf 'apiVersion: v1\\nkind: Config\\ncurrent-context: hemlin\\n' ;;
@@ -131,8 +143,45 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     });
     expect(standalone.exitCode, standalone.stderr.toString()).toBe(0);
     expect(standalone.stdout.toString()).toContain("KUBECONFIG=");
+    expect(standalone.stdout.toString()).toContain("localhost:3080");
+    expect(standalone.stdout.toString()).not.toContain("localhost:53");
+    expect(readFileSync(join(home, "bindings"), "utf8")).toBe("3080\n");
     expect(readFileSync(dockerActive, "utf8").trim()).toBe("colima");
     expect(readFileSync(kubeActive, "utf8").trim()).toBe("colima");
+    // Pipes don't exercise terminal job control. A background group stops on read.
+    const terminal = async (args: string[], steps: [string, string][]) => {
+      let transcript = "";
+      let offset = 0;
+      const child = Bun.spawn([cli, ...args], {
+        cwd: home, env: { ...env(), TERM: "xterm-256color" },
+        terminal: { cols: 80, rows: 24, data(tty, bytes) {
+          transcript += Buffer.from(bytes).toString();
+          if (steps.length && transcript.slice(offset).includes(steps[0][0])) {
+            offset = transcript.length;
+            tty.write(steps.shift()![1]);
+          }
+        }},
+      });
+      const timeout = setTimeout(() => child.kill("SIGKILL"), 5000);
+      try {
+        expect(await child.exited, transcript).toBe(0);
+        expect(steps, transcript).toHaveLength(0);
+        return transcript;
+      } finally {
+        clearTimeout(timeout);
+        child.terminal?.close();
+      }
+    };
+    for (const verb of ["ssh", "shell"]) {
+      expect(await terminal([verb], [["guest ready", "exit\r"]])).toContain("logout: exit");
+    }
+    const keys = await terminal(["-p", "dev", "i", "--no-activate"], [
+      ["q quit", "\x1b[C"], [">  6  cluster status", "\x1b[A"],
+      ["> 11  cluster delete", "\r"], ["delete dev", "\r"], ["q quit", "q"],
+    ]);
+    expect(keys).toContain("activation disabled");
+    expect(keys).toContain("Cancelled.");
+
     const menu = (input: string, ...flags: string[]) =>
       Bun.spawnSync([cli, "interactive", ...flags], {
         cwd: home, env: env(), stdin: Buffer.from(input), timeout: 15000,
@@ -186,8 +235,10 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     writeFileSync(kubeDeleted, "");
 
     // 4. cluster connect --no-activate merges without switching active kubectl context
+    writeFileSync(join(home, "conflict"), "");
     r = run(["cluster", "connect", "--no-activate"]);
     expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(r.stderr.toString()).toContain("Cannot bind localhost:9090");
     expect(readFileSync(kubeActive, "utf8").trim()).toBe("colima");
 
     // 5. start (with staged kubeconfig already present) activates BOTH contexts again
@@ -206,7 +257,18 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     expect(del).toContain("delete-context hemlin");
     expect(del).toContain("delete-cluster hemlin");
     expect(del).toContain("delete-user hemlin");
+
+    // Simulate a live control socket, then remove a Service after connect.
+    mkdirSync(join(vmDir, "sock"), { recursive: true });
+    writeFileSync(join(vmDir, "sock/k3s.sock"), "");
+    expect(run(["cluster", "connect", "--no-activate"]).exitCode).toBe(0);
+    writeFileSync(join(home, "removed"), "");
+    for (let i = 0; i < 90; i++) {
+      if (readFileSync(join(home, "bindings"), "utf8").includes("removed 3080")) break;
+      await Bun.sleep(100);
+    }
+    expect(readFileSync(join(home, "bindings"), "utf8")).toContain("removed 3080");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-}, 30_000);
+}, 60_000);

@@ -2,7 +2,7 @@
 # formula as share/fish/vendor_completions.d/hemvm.fish (see the
 # umbrella docs/formula-plan.md); source checkouts can symlink by hand.
 complete -c hemvm -n '__fish_use_subcommand' -f -a 'check start status shell ssh ssh-config smoke benchmark cluster onboard doctor stop restart delete list profiles clone boot efi native slots perf agent-info version audit logs load pkg --help --version'
-complete -c hemvm -n '__fish_use_subcommand' -f -a interactive -d 'Manage the VM and k3s interactively'
+complete -c hemvm -n '__fish_use_subcommand' -f -a 'interactive i' -d 'Manage the VM and k3s interactively'
 complete -c hemvm -s p -l profile -x -d 'Instance name'
 complete -c hemvm -l instance -x -d 'Instance name'
 complete -c hemvm -s v -l verbose -d 'Echo each lifecycle leg argv'

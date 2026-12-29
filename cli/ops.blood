@@ -1303,6 +1303,107 @@ fn ops_k3s_connected(scope: Scope) -> bool needs { std.sys.Process, std.sys.Stdi
     ok(check)
 }
 
+// ServiceLB uses hostPort rules, so the guest's listening sockets alone
+// cannot tell us what to forward. Query the instance's private kubeconfig.
+const LB_PORTS: str = r#"jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.protocol}{" "}{.port}{"\n"}{end}{end}"#
+
+priv fn service_ports(rows: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for row in rows.lines() {
+        let fields = row.split_whitespace()
+        if fields.len() != 2 || fields[0] != "TCP" { continue }
+        let port = fields[1]
+        if valid_port_text(port) && !port.starts_with("0") && !result.contains(port) {
+            result.push(port.clone())
+        }
+    }
+    result
+}
+
+priv fn service_master(scope: Scope) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let check = ops_tunnel(scope, ["-O", "check"], false)?
+    if !ok(check) { return "" }
+    pid_from_check(std.text.concat(check.stdout, check.stderr))
+}
+
+// Only cancel exact forwards that succeeded on this control master.
+// A failed list is not an empty list. Keep the old bindings through API outages.
+priv fn sync_services(scope: Scope, pid: str, active: Vec<str>, report: bool) -> Vec<str>
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let inst = scope.instance.clone()
+    let list = ops_run_env("kubectl", ["--context", inst, "--request-timeout=5s", "get", "services",
+        "-A", "-o", LB_PORTS.clone()], ops_k3s_env(scope.clone()), scope.verbose, false)?
+    if !ok(list) {
+        if report { std.sys.Stdio.eprintln("Cannot list LoadBalancer services. Keeping existing forwards.") }
+        return active.clone()
+    }
+    let wanted = service_ports(list.stdout)
+    if wanted == active && !report { return active.clone() }
+    if service_master(scope.clone())? != pid { return active.clone() }
+    let next: Vec<str> = []
+    for port in active {
+        if wanted.contains(port) { continue }
+        let spec = "127.0.0.1:$port:127.0.0.1:$port"
+        if !ok(ops_tunnel(scope.clone(), ["-O", "cancel", "-L", spec], false)?) { next.push(port.clone()) }
+    }
+    for port in wanted {
+        let spec = "127.0.0.1:$port:127.0.0.1:$port"
+        if active.contains(port) || ok(ops_tunnel(scope.clone(), ["-O", "forward", "-L", spec], false)?) {
+            next.push(port.clone())
+            if report { say("LoadBalancer TCP  localhost:$port")? }
+        } else if report {
+            std.sys.Stdio.eprintln("Cannot bind localhost:$port. Check for a port conflict or use hemvm cluster forward $port HOST_PORT.")
+        }
+    }
+    next
+}
+
+// One worker per SSH master, including during a rapid disconnect/reconnect.
+// The master owns all listeners, so its exit immediately closes every port.
+fn watch_services(scope: Scope, pid: str, initial: str) -> bool
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if pid.is_empty() || service_master(scope.clone())? != pid { return false }
+    let vm = ops_vm_dir(scope.clone())
+    let path = "$vm/sock/services-$pid.lock"
+    let lease = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    try { std.sys.Fs.lock(lease, .ExclusiveNonBlocking)? }
+    catch { std.sys.IoError { kind: .WouldBlock, .. } => return true, _ => ? }
+    defer unlink_quiet(path)
+    let active: Vec<str> = []
+    for port in initial.split_whitespace() {
+        if valid_port_text(port) && !port.starts_with("0") { active.push(port.clone()) }
+    }
+    while service_master(scope.clone())? == pid {
+        active = sync_services(scope.clone(), pid, active, false)?
+        std.sys.Clock.sleep(std.time.millis(5000))
+    }
+    true
+}
+
+priv fn connect_services(scope: Scope) needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let pid = service_master(scope.clone())?
+    if pid.is_empty() { return }
+    let active = sync_services(scope.clone(), pid, [], true)?
+    let vm = ops_vm_dir(scope.clone())
+    if !std.sys.Fs.exists("$vm/sock/k3s.sock")? { return }
+    let cmd = ops_cmd(std.sys.Process.self_path()?, ["_watch-services", pid, std.text.join(active, " ")], scoped_env(scope), vm)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.detached = true
+    opts.stdin = .Null
+    opts.stdout = .Null
+    opts.stderr = .Null
+    let child = std.sys.spawn_io(cmd, opts)?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: held, error }) => { std.sys.IoChild.abort(move held); fail error },
+    }
+}
+
+test "forward each valid TCP Service port once" {
+    assert service_ports("TCP 3080\nUDP 53\nTCP 8081\nTCP 3080\nTCP 0\nTCP 65536\nTCP 12:34\nTCP 080\n") == ["3080", "8081"]
+}
+
 fn ops_k3s_guest_ip(scope: Scope) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let inst = scope.instance.clone()
     let out = run("limactl", ["shell", "--workdir=/", inst, "ip", "-4", "-o", "addr", "show", "dev", "eth0", "scope", "global"], scope)?
@@ -1448,6 +1549,8 @@ fn ops_k3s_connect(scope: Scope) -> bool needs { std.sys.Process, std.sys.Fs, st
     // `kubectl config get-contexts`, without hijacking the current one.
     let _ = try { ops_kubeconfig_register(scope.clone())? } catch { std.sys.IoError { .. } => false }
     say("KUBECONFIG=$kubeconfig")?
+    try { connect_services(scope)? }
+    catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("LoadBalancer forwarding failed. Retry hemvm cluster connect.") }
     true
 }
 

@@ -55,10 +55,15 @@ kubectl --context hemlin run web --image=nginx
 
 ## Interactive mode
 
-From a current source build, run `bin/hemvm interactive` for the default instance or
-`bin/hemvm -p dev interactive --no-activate` to manage `dev` without activating its contexts.
-Enter `4` to start with k3s, then `6` for cluster status. Use `?` for the menu or `q` to leave the VM running.
+Run `hemvm i` (short for `hemvm interactive`) or `hemvm -p dev i --no-activate` to manage `dev` without activating its contexts.
+Use ↑/↓ to move, ←/→ to switch columns and Enter to run. You can also enter `4` to start with k3s, then `6` for cluster status. Press `q` to leave the VM running.
 Reset and delete require a second prompt with the action and profile name.
+
+After `hemvm start -k` or `hemvm cluster connect`, TCP LoadBalancer services
+use their service port on Mac loopback. For example, access an HTTP service
+on port 3080 at `http://localhost:3080`. Allow a few seconds for changes.
+The SSH tunnel owns the listeners and closes them on `hemvm cluster disconnect`.
+If another app owns a port, use `hemvm cluster forward 3080 13080` for an explicit alternative.
 
 ## What it does
 
