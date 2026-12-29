@@ -4,9 +4,9 @@
 # docs/formula-plan.md); source checkouts can symlink it by hand.
 local -a verbs
 verbs=(
-  'check' 'start' 'status' 'shell' 'ssh' 'ssh-config' 'smoke' 'benchmark'
-  'cluster' 'interactive' 'i' 'onboard' 'doctor'
-  'stop' 'restart' 'delete' 'list' 'profiles' 'clone'
+  'check' 'start' 'status' 'shell' 'ssh' 'ssh-config' 'smoke'
+  'cluster' 'interactive' 'i' 'doctor'
+  'stop' 'restart' 'delete' 'list' 'profiles'
   'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'version' 'audit' 'logs' 'load' 'pkg'
   '--help' '--version'
 )
@@ -15,8 +15,12 @@ _arguments \
   '(-v --verbose)'{-v,--verbose}'[echo each lifecycle leg argv]' \
   '--very-verbose[also echo the scoped environment handed to each child]' \
   '(-k --kubernetes)'{-k,--kubernetes}'[start/restart: bring up k3s and activate its context]' \
+  '(-f --force)'{-f,--force}'[stop only, cut power and risk unsaved data]' \
+  '--cpu=[start/restart: vCPUs (1-32)]:cpus:' \
+  '--memory=[start/restart: guest memory in GiB (2-128)]:memory:' \
+  '--disk=[start/restart: new state disk size in GiB (8-4096)]:disk:' \
+  '--preset=[start/restart: runtime or reference]:preset:(runtime reference)' \
   '--no-activate[do not switch active Docker or kubectl context]' \
-  '--disk[clone with the source guest disk]' \
   '1:verb:->verb' '2:action:->action' && return
 case $state in
   verb) compadd -a verbs ;;

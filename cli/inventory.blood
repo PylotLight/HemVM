@@ -1,5 +1,18 @@
 namespace hemvm.cli
 
+// `hemvm audit -h` (main.blood's verb_help prints it).
+const AUDIT_USAGE: str = r#"usage: hemvm audit
+
+Inventory audit: read a device inventory JSON on stdin and print one
+finding per device — name, blocked and the primary reason
+(system_root, mounted_or_active, read_only, not_whole_disk,
+has_dependents, ambiguous_name, incomplete, unverified_ownership).
+Nothing here is ever authorized for writes.
+
+Options:
+  -h, --help            show this help
+"#
+
 @derive(std.Json)
 struct Device {
     name: str, size: u64, r#type: str, mountpoint: str,

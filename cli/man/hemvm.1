@@ -8,9 +8,18 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .IR verb
 ...
 .br
-.B hemvm list | profiles | clone
-.RB [ \-\-disk ]
-.IR SRC DST
+.B hemvm list | profiles
+.br
+.B hemvm start|restart
+.RB [ \-k ]
+.RB [ \-\-no\-activate ]
+.RB [ \-\-cpu\ N ]
+.RB [ \-\-memory\ GIB ]
+.RB [ \-\-disk\ GIB ]
+.RB [ \-\-preset\ MODE ]
+.br
+.B hemvm stop
+.RB [ \-f | \-\-force ]
 .br
 .B hemvm boot|efi|native|slots|perf|agent\-info|audit|logs|load|pkg
 .RI [ options ]
@@ -63,7 +72,21 @@ Use arrow keys and Enter, or type a number or command
 to inspect status, start or stop the VM, or manage k3s. Cluster reset and
 deletion require typing the requested action and profile name.
 Use ? to redisplay the menu. Enter q or send EOF to leave without stopping the VM.
+.PP
+Choose 3 or run
+.B hemvm start
+in a terminal to configure CPU, memory, container architecture and kubectl.
+Choose the preset and disk size when creating an instance. Enter accepts
+the displayed value and q cancels setup. A running instance reconnects.
+Use 4 to start with kubectl using the saved resources.
+Choose 5 for graceful shutdown. Force stop requires typing force and the
+selected instance name.
 .SH OPTIONS
+.TP
+.BI \-f ", " \-\-force
+With
+.BR stop ,
+cut guest power immediately. Unsaved changes may be lost.
 .TP
 .BI \-p\ NAME ", " \-\-profile= NAME ", " \-\-instance= NAME
 Select the guest instance. The environment variable
@@ -88,10 +111,39 @@ or
 .BR cluster ,
 register contexts without switching the active Docker or kubectl context.
 .TP
-.B \-\-disk
+.BI \-\-cpu\ N
 With
-.BR clone ,
-copy the source guest's virtual disk as well as its configuration.
+.B start
+or
+.BR restart ,
+set guest vCPUs (1\-32, default 2).
+.TP
+.BI \-\-memory\ GIB
+With
+.B start
+or
+.BR restart ,
+set guest memory in GiB (2\-128, default 4).
+.TP
+.BI \-\-disk\ GIB
+With
+.B start
+or
+.BR restart ,
+set the new sparse state disk size in GiB (8\-4096, default 32;
+applied only when creating a new state disk).
+.TP
+.BI \-\-preset\ MODE
+With
+.B start
+or
+.BR restart ,
+choose
+.B runtime
+(default) or
+.B reference
+(+ Hemlin portal); must agree with the recorded preset on an existing
+instance.
 .TP
 .BI \-v ", " \-\-verbose
 Echo each lifecycle leg's argv (program and arguments) to stderr
@@ -102,16 +154,24 @@ As
 .BR \-\-verbose ,
 and also echo the scoped environment words handed to each child.
 .SH VERBS
-check, start, status, shell, ssh, ssh-config, smoke, benchmark,
+interactive (i), check, start, status, shell, ssh, ssh-config, smoke,
 cluster up, cluster status, cluster connect, cluster disconnect,
-cluster reset, cluster delete, cluster forward, onboard, doctor, stop,
-restart, delete, list, profiles, clone, boot, efi, native, slots,
+cluster reset, cluster delete, cluster forward, doctor, stop,
+restart, delete, list, profiles, boot, efi, native, slots,
 perf, agent-info, version, audit, logs, load, pkg.
 .B ssh-config
-prints the guest's Lima-generated SSH config — what
+prints an OpenSSH stanza for the running native instance —
+.BR HostName ,
+.BR Port ,
+.BR User ,
+.B IdentityFile
+and
+.B UserKnownHostsFile
+inside the instance directory — for
 .B ssh \-F
-consumes; an instance that never started has none yet, and the verb
-fails rather than printing nothing.
+or
+.BR ~/.ssh/config ;
+it fails until the guest has started and recorded its IP.
 .B restart
 is a scoped stop then a scoped start on the same instance and state
 disk (one lifecycle diagnostic for the pair).

@@ -36,6 +36,69 @@ priv fn close_watch(move watch: std.sys.SignalWatcher) needs { std.sys.Signals, 
 priv fn boot_cmd(args: Vec<str>) needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.boot_cmd(args)? }
 priv fn slots_cmd(args: Vec<str>) needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } { hemlin.boot.slots_cmd(args)? }
 
+// The host verbs' own help (`hemvm VERB -h`). boot/efi/slots describe
+// the hemlin.boot surface the CLI re-exports; native/perf/agent-info
+// keep their blocks in their verb files. load answers its own -h in
+// load.blood (it also accepts the word `help` and `load iso -h`).
+const BOOT_USAGE: str = r#"usage: hemvm boot --images DIR | --seed ARCHIVE [options]
+       hemvm boot --check-kernel DIR
+
+OS boot qualification under qemu TCG: boot the image (or the seed
+initramfs) and wait for the boot marker on the serial console.
+
+Options:
+  --images DIR          the image directory (Image + rootfs.ext2)
+  --seed ARCHIVE        the gzipped seed archive, instead of an image
+  --daemon BIN          inject an ARM64 nasd binary before booting
+  --require-blood       also require the HEMLIN_BLOOD_OK marker
+  --check-kernel DIR    verify DIR/Image carries the pinned kernel
+  -h, --help            show this help
+"#
+
+const EFI_USAGE: str = r#"usage: hemvm efi [--images DIR] [--firmware FD]
+
+The OVMF EFI two-boot gate: boot Image + rootfs + a 32M state disk
+under edk2, verify SSH (HEMLIN_EFI_SSH_OK), write a token, reboot and
+verify the token persisted.
+
+Options:
+  --images DIR          the image directory; default bin/os-daemon
+  --firmware FD         edk2 aarch64 firmware; default
+                        /opt/homebrew/share/qemu/edk2-aarch64-code.fd
+  -h, --help            show this help
+"#
+
+const SLOTS_USAGE: str = r#"usage: hemvm slots ROOT stage|boot|rollback|status [--images DIR]
+
+A/B slot management for the installed image: stage a candidate into
+the inactive slot, boot-qualify it and keep it only when it qualifies;
+rollback re-enters the previous slot. ROOT holds slots.json, the lock
+and the A/B directories (created when missing).
+
+Arguments:
+  ROOT                  the slot root directory
+  stage                 copy the candidate into the inactive slot
+  boot                  boot the pending (or active) slot and confirm it
+  rollback              re-enter the previous slot
+  status                print the slots.json state as JSON
+
+Options:
+  --images DIR          the candidate source; default bin/os-daemon
+  -h, --help            show this help
+"#
+
+priv fn host_verb_help(verb: str) -> Option<str> {
+    match verb {
+        "boot" => .Some(BOOT_USAGE),
+        "efi" => .Some(EFI_USAGE),
+        "slots" => .Some(SLOTS_USAGE),
+        "native" => .Some(NATIVE_USAGE),
+        "perf" => .Some(PERF_USAGE),
+        "agent-info" => .Some(AGENT_INFO_USAGE),
+        _ => .None,
+    }
+}
+
 // The host verbs dispatch to the boot package (boot|efi|slots), the
 // native launcher surface (native|perf|agent-info) and the load verb
 // (load: x86_64 ISO both boot paths + the native surface).
@@ -48,10 +111,42 @@ priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.s
 }
 
 priv fn host_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } {
+    // `hemvm boot|efi|slots|native|perf|agent-info -h` prints the verb's
+    // own help before any argument validation.
+    if args.len() >= 2 && (args[1] == "-h" || args[1] == "--help") {
+        match host_verb_help(args[0]) {
+            .Some(text) => {
+                try { std.sys.Stdio.write_out(text)?; return 0u8 }
+                catch { std.sys.IoError { .. } => return 1u8 }
+            },
+            .None => {},
+        }
+    }
     try {
         host_dispatch(args)?
         0u8
     } catch {
         std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("hemvm: $kind $path"); 1u8 },
     }
+}
+
+test "every host verb answers -h with its own help" {
+    let verbs: Vec<str> = ["boot", "efi", "slots", "native", "perf", "agent-info"]
+    let seen: Vec<str> = Vec.new()
+    for verb in verbs {
+        let text = ""
+        match host_verb_help(verb) {
+            .Some(value) => text = value,
+            .None => {},
+        }
+        assert text.len() > 8u64
+        assert text.contains(verb)
+        assert text.contains("-h")
+        assert !seen.contains(text)
+        seen.push(text)
+    }
+    // load keeps its own handler in load.blood.
+    let own = false
+    match host_verb_help("load") { .None => own = true, .Some(_) => {} }
+    assert own
 }

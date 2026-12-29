@@ -1,5 +1,31 @@
 namespace hemvm.cli
 
+// `hemvm perf -h` and `hemvm agent-info -h` (host.blood prints them via
+// host_verb_help; the verbs answer their own -h too).
+const PERF_USAGE: str = r#"usage: hemvm perf BINARY [BINARY ...]
+
+Guest daemon performance: run each binary with a private state dir and
+time health-endpoint requests — three rounds of N requests each,
+reporting wall ms per request and daemon CPU ms per request.
+
+Options:
+  -h, --help            show this help
+
+Environment:
+  N                     requests per round; positive, default 300
+"#
+
+const AGENT_INFO_USAGE: str = r#"usage: hemvm agent-info [-p NAME]
+
+Retired: native Hemlin OS guests do not run lima-guestagent. Given a
+hex GetInfo frame on stdin it still parses one and reports the local
+port count; otherwise it fails as retired.
+
+Options:
+  -p, --profile NAME    select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help            show this help
+"#
+
 // A unary gRPC response containing GuestService.Info.local_ports.
 // Guest curl handles HTTP/2 and trailers. Bound every protobuf field here.
 priv fn varint(data: [u8], mut at: u64) -> u64 fails { std.sys.IoError } {
@@ -99,6 +125,9 @@ fn agent_instance_from(flagged: Option<str>, primary: Option<str>, alias: Option
 // guest itself and parses the answer the same way, instead of
 // failing on an empty frame.
 priv fn agent_info(args: Vec<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    for arg in args {
+        if arg == "-h" || arg == "--help" { say(AGENT_INFO_USAGE)?; return }
+    }
     if !std.sys.Stdio.is_tty(0) {
         let input = std.sys.Stdio.read_all_bytes(4194304)?
         let text = try { input.to_str()?.trim().clone() } catch {
@@ -205,6 +234,7 @@ priv fn benchmark(binary: str, n: u64) -> str needs { std.sys.Fs, std.sys.Proces
 }
 
 priv fn perf_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    if args.len() > 1 && (args[1] == "-h" || args[1] == "--help") { say(PERF_USAGE)?; return }
     require(args.len() > 1, "perf BINARY [BINARY ...]")?
     let n = number(std.sys.Env.var("N") ?? "300")?
     require(n > 0, "N must be positive")?

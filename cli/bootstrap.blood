@@ -187,7 +187,7 @@ priv fn service_policy(lock: SeedLock, preset: str) fails { std.sys.IoError } {
     }
 }
 
-priv fn build_bootstrap_state(work: str, preset: str, generation: str)
+priv fn build_bootstrap_state(work: str, preset: str, generation: str, disk: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     new_client(work)?
     let device = file_hash("$work/client.pub")?
@@ -201,7 +201,8 @@ priv fn build_bootstrap_state(work: str, preset: str, generation: str)
     save("$work/schema", "2\n")?
     // Keep only the authenticated lock for portal asset checks after seed removal.
     std.sys.Fs.copy_file("$work/seed/deployment.lock", "$work/qualified.lock")?
-    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", "$work/state.ext4", "32G"])?
+    require(disk.ends_with("G") && size_valid(disk.strip_suffix("G") ?? "", 8, 4096), "Invalid disk size")?
+    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", "$work/state.ext4", disk.clone()])?
     let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/seed", "$work/seed.ext4", "1G"])?
 }
 
@@ -217,7 +218,7 @@ priv fn qualify_bootstrap(args: Vec<str>)
     let lock = stage_bootstrap(args[3], args[4], pins, work)?
     service_policy(lock, preset)?
     let generation = pins.generation
-    build_bootstrap_state(work, preset, generation)?
+    build_bootstrap_state(work, preset, generation, "32G")?
     let token = capture(["openssl", "rand", "-hex", "12"])?.trim()
     native_boot(work, preset, true, "seed", token)?
     std.sys.Fs.remove("$work/seed.ext4")?
@@ -250,7 +251,6 @@ priv fn enroll_bootstrap(args: Vec<str>)
     defer clean(tmp)
     let lock = stage_bootstrap(args[3], args[4], pins, tmp)?
     service_policy(lock, preset)?
-    build_bootstrap_state(tmp, preset, pins.generation)?
     let work = private_instance(dir)?
     let lease = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lease)
@@ -258,6 +258,7 @@ priv fn enroll_bootstrap(args: Vec<str>)
     for name in ["Image", "rootfs.ext2", "state.ext4", "seed.ext4", "client", "preset", "schema"] {
         require(!std.sys.Fs.exists("$work/$name")?, "Bootstrap instance already exists. Choose a fresh --instance directory")?
     }
+    build_bootstrap_state(tmp, preset, pins.generation, "${read_settings(work)?.disk}G")?
     for name in ["Image", "rootfs.ext2", "state.ext4", "seed.ext4", "client",
                  "qualified.lock", "device", "generation", "preset", "schema"] {
         std.sys.Fs.copy_file("$tmp/$name", "$work/$name")?

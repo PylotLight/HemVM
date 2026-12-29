@@ -5,8 +5,8 @@ const CLI_VERSION: str = "0.5.5"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
-const USAGE: str = "HemVM — macOS VM manager running Hemlin OS natively on Apple Virtualization.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate host prerequisites\n  start               Start the managed ARM64 Hemlin OS VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  cluster forward     Forward a guest TCP port to loopback\n  doctor              Host + guest health checks\n  stop                Stop the instance (restores contexts)\n  restart             Stop then start the same instance and state disk\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List instances and their status\n  profiles            List instance profiles\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
-const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes] [--no-activate]\nStart a managed ARM64 Hemlin OS VM (Apple Virtualization, signed v2 bootstrap), connect Docker and activate its context.\n  -p, --profile NAME   select a named instance\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
+const USAGE: str = "HemVM — macOS VM manager running Hemlin OS natively on Apple Virtualization.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate host prerequisites\n  start               Start the managed ARM64 Hemlin OS VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  cluster forward     Forward a guest TCP port to loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List instances and their status\n  profiles            List instance profiles\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
+const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]\nConfigure, create or resume the ARM64 VM and connect Docker in one step.\nIn a terminal, start guides setup. Use -k for quick start with kubectl.\nResource flags skip the guided setup; they persist in ~/.hemlin-vm/<instance>/resources.\nCPU and memory can change while stopped. Disk size and preset are fixed at creation.\n  -p, --profile NAME   select a named instance\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  --cpu N              vCPUs, 1-32 (default 2)\n  --memory GIB         guest memory in GiB, 2-128 (default 4)\n  --disk GIB           new state disk in GiB, 8-4096 (default 32; creation only)\n  --preset MODE        runtime (default: Docker + k3s) or reference (+ Hemlin portal);\n                       first start only, must agree with the recorded preset\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 
 // A guest name: 1-32 lowercase alphanumerics and dashes, leading alphanumeric.
@@ -69,7 +69,9 @@ fn ssh_config(root: str, instance: str) -> u8 needs { std.sys.Fs, std.sys.Stdio 
         return 1u8
     }
     let ip = load(ip_path)?.trim().clone()
-    std.sys.Stdio.write_out("Host $instance\n  HostName $ip\n  User probe\n  IdentityFile $work/client\n  UserKnownHostsFile $work/hosts\n  StrictHostKeyChecking yes\n")?
+    let preset = managed_preset(work)?
+    let ssh_port = managed_read_config(work, preset)?.ssh
+    std.sys.Stdio.write_out("Host $instance\n  HostName $ip\n  Port $ssh_port\n  User probe\n  IdentityFile $work/client\n  UserKnownHostsFile $work/hosts\n  StrictHostKeyChecking yes\n")?
     0u8
 }
 
@@ -119,14 +121,237 @@ const INTERACTIVE_HELP: str = r#"Usage: hemvm [-p NAME] interactive [--no-activa
   VM                            Kubernetes
    1  status                     6  cluster status
    2  list                       7  cluster up
-   3  start                      8  cluster connect
-   4  start -k                   9  cluster disconnect
+   3  setup & start              8  cluster connect
+   4  quick start -k             9  cluster disconnect
    5  stop                      10  cluster reset   (erases cluster state)
    d  doctor                    11  cluster delete  (removes k3s and state)
   12  delete   (removes VM and state disk)
+   f  force stop   (cuts power and may lose unsaved data)
 
 Use arrow keys and Enter, or type a number or command.  ?  menu    q  quit
+
+Options:
+  -p, --profile NAME    the instance the menu manages
+  --no-activate         register contexts without switching the active one
+  -h, --help            show this help
 "#
+
+// The per-verb help texts. `hemvm VERB -h` (and `--help`) prints the
+// verb's own block — usage shape, what it does, and every flag,
+// argument and setting the verb reads — while a bare `--help` keeps
+// the top-level USAGE. verb_help below picks one; the host verbs'
+// blocks live with their dispatchers (host.blood, native.blood,
+// probe.blood) and load/pkg keep their own handlers.
+const CHECK_USAGE: str = r#"usage: hemvm [-p NAME] check
+
+Validate host prerequisites: the native VZ launcher (bin/hemvm-vm
+beside hemvm, or HEMVM_VM_LAUNCHER). The named instance is not
+inspected — the check is host-wide.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const STATUS_USAGE: str = r#"usage: hemvm [-p NAME] status
+
+Show one instance: name, running state, arch, CPU/memory/disk limits,
+runtime preset and its k3s API endpoint. Recorded ports come from the
+instance config; an absent instance is reported, not an error.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const SHELL_USAGE: str = r#"usage: hemvm [-p NAME] shell
+
+Interactive shell in the guest over key-only SSH: user probe, the
+instance client key and the instance known-hosts file. The guest must
+be running and its IP recorded.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const SSH_USAGE: str = r#"usage: hemvm [-p NAME] ssh
+
+Key-only SSH into the running guest — the same transport as shell,
+for scripts: user probe, the instance client key and
+StrictHostKeyChecking via the instance known-hosts file.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const SSH_CONFIG_USAGE: str = r#"usage: hemvm [-p NAME] ssh-config
+
+Print an OpenSSH stanza for the running instance — HostName (the
+recorded guest IP), Port (the instance SSH port), User probe,
+IdentityFile and UserKnownHostsFile inside the instance directory —
+for ssh -F or ~/.ssh/config. Fails until the guest has started and
+recorded its IP.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const SMOKE_USAGE: str = r#"usage: hemvm [-p NAME] smoke
+
+Guest Docker smoke test over the instance docker socket: run busybox
+uname -m with no network and print the result. Requires a running
+instance with a ready Docker socket.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const CLUSTER_USAGE: str = r#"usage: hemvm [-p NAME] cluster <action> [ports] [--no-activate]
+
+k3s cluster actions for one instance:
+  up                     wait for the k3s node Ready and activate its
+                         kubeconfig, starting the VM first when needed
+  status                 show the instance's kubectl nodes, pods and services
+  connect                merge the instance kubeconfig into ~/.kube/config
+                         and activate it, starting the VM first when needed
+  disconnect             restore the previous kubectl context
+  reset                  native Hemlin OS: prints the replacement
+                         (stop, delete, start -k) and exits 1
+  delete                 native Hemlin OS: the same replacement, exit 1
+  forward GUEST_PORT HOST_PORT
+                         forward a guest TCP port to loopback over SSH;
+                         HOST_PORT is 1024-65535 without a leading zero
+                         and the guest must be running
+
+TCP LoadBalancer Services (>= 1024) are also reconciled automatically
+onto 127.0.0.1 while the native supervisor runs; colliding or reserved
+host ports are skipped with a warning.
+
+Options:
+  --no-activate          register contexts without switching the active one
+  -p, --profile NAME     select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help             show this help
+"#
+
+const DOCTOR_USAGE: str = r#"usage: hemvm [-p NAME] doctor
+
+Host + guest health checks: the VZ launcher, host tools (docker,
+kubectl, ssh, openssl, curl, mke2fs, debugfs), the instance state
+(running, preset, resources, endpoints) and — when running — the
+Docker socket and kubeconfig. Exits 1 when anything is missing.
+
+Options:
+  -p, --profile NAME   select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help           show this help
+"#
+
+const STOP_USAGE: str = r#"usage: hemvm [-p NAME] stop [-f|--force]
+
+Request a clean shutdown — SIGTERM to the verified supervisor, up to
+60s for guest services and disk shutdown — then restore the host's
+Docker and kubectl contexts.
+
+Options:
+  -f, --force           cut power immediately (SIGKILL to the verified
+                        VZ launcher); unsaved guest data may be lost
+  -p, --profile NAME    select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help            show this help
+"#
+
+const RESTART_USAGE: str = r#"usage: hemvm [-p NAME] restart [-k|--kubernetes] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]
+
+A scoped stop then a scoped start on the same instance and state
+disk — one lifecycle diagnostic for the pair.
+
+Options:
+  -k, --kubernetes      the start leg also waits for k3s Ready and
+                        activates its kubectl context
+  --no-activate         keep the current Docker and kubectl contexts
+  --cpu N               vCPUs, 1-32 (default 2)
+  --memory GIB          guest memory in GiB, 2-128 (default 4)
+  --disk GIB            new state disk in GiB, 8-4096 (default 32; creation only)
+  --preset MODE         runtime (default: Docker + k3s) or reference (+ Hemlin portal);
+                        first start only, must agree with the recorded preset
+  -p, --profile NAME    select a named instance (HEMVM_INSTANCE, else hemlin)
+  -h, --help            show this help
+"#
+
+const DELETE_USAGE: str = r#"usage: hemvm [-p NAME] delete NAME
+
+Delete the instance directory — state disk, keys, images — and
+unregister its Docker context and kubeconfig entries. Stop the
+instance first.
+
+Arguments:
+  NAME                  1-32 lowercase alphanumerics and dashes,
+                        starting alphanumeric
+
+Options:
+  -p, --profile NAME    when given, must agree with NAME
+  -h, --help            show this help
+"#
+
+const LIST_USAGE: str = r#"usage: hemvm list
+
+List every enrolled instance under ~/.hemlin-vm with its status,
+arch, CPU/memory/disk limits, runtime preset and k3s API endpoint.
+Fleet-wide: the instance flag is accepted and ignored.
+
+Options:
+  -h, --help            show this help
+"#
+
+const PROFILES_USAGE: str = r#"usage: hemvm profiles
+
+List instance names, their runtime presets and home directories
+under ~/.hemlin-vm. Fleet-wide: the instance flag is accepted and
+ignored.
+
+Options:
+  -h, --help            show this help
+"#
+
+const VERSION_USAGE: str = r#"usage: hemvm version | hemvm --version
+
+Print the HemVM version. Instance-independent: the instance flag is
+accepted and ignored.
+
+Options:
+  -h, --help            show this help
+"#
+
+// One verb's own help: `hemvm VERB -h` prints it when the verb stands
+// alone with only flags the verb accepts (-k belongs to start and
+// restart, -f to stop). .None falls through to the top-level USAGE.
+priv fn verb_help(verb: str, with_k3s: bool, force: bool) -> Option<str> {
+    if with_k3s && verb != "start" && verb != "restart" { return .None }
+    if force && verb != "stop" { return .None }
+    match verb {
+        "interactive" => .Some(INTERACTIVE_HELP),
+        "check" => .Some(CHECK_USAGE),
+        "start" => .Some(START_USAGE),
+        "status" => .Some(STATUS_USAGE),
+        "shell" => .Some(SHELL_USAGE),
+        "ssh" => .Some(SSH_USAGE),
+        "ssh-config" => .Some(SSH_CONFIG_USAGE),
+        "smoke" => .Some(SMOKE_USAGE),
+        "cluster" => .Some(CLUSTER_USAGE),
+        "doctor" => .Some(DOCTOR_USAGE),
+        "stop" => .Some(STOP_USAGE),
+        "restart" => .Some(RESTART_USAGE),
+        "delete" => .Some(DELETE_USAGE),
+        "list" => .Some(LIST_USAGE),
+        "profiles" => .Some(PROFILES_USAGE),
+        "version" => .Some(VERSION_USAGE),
+        "audit" => .Some(AUDIT_USAGE),
+        "logs" => .Some(LOGS_USAGE),
+        _ => .None,
+    }
+}
 
 // The standard descriptors belong to the caller. Give them back still open.
 priv fn return_terminal(move fd: std.os.Fd) { let _ = std.os.into_raw(move fd) }
@@ -227,14 +452,14 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs
     fails { std.sys.IoError, std.Malformed } {
     // Every left label is 14 chars; every right label is 22 chars.
     let labels = [
-        " 1  status    ", " 2  list      ", " 3  start     ", " 4  start -k  ",
+        " 1  status    ", " 2  list      ", " 3  start…    ", " 4  quick -k  ",
         " 5  stop      ", " d  doctor    ", "12  delete    ",
         " 6  cluster status    ", " 7  cluster up        ", " 8  cluster connect   ",
-        " 9  cluster disconnect", "10  cluster reset     ", "11  cluster delete    ",
+        " 9  cluster disconnect", "10  cluster reset     ", "11  cluster delete    ", " f  force stop",
     ]
-    let dangers = [false, false, false, false, false, false, true, false, false, false, false, true, true]
+    let dangers = [false, false, false, false, false, false, true, false, false, false, false, true, true, true]
     let commands = ["status", "list", "start", "start -k", "stop", "doctor", "delete",
-                    "cluster status", "cluster up", "cluster connect", "cluster disconnect", "cluster reset", "cluster delete"]
+                    "cluster status", "cluster up", "cluster connect", "cluster disconnect", "cluster reset", "cluster delete", "force stop"]
     let esc = "\u{1b}"
     let rule = "──────────────────────────────────────────────────────────"
     let line = std.bytes.Bytes.new()
@@ -250,8 +475,9 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs
             frame = "$frame$header_line\r\n"
             frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
             frame = "$frame$esc[2m│$esc[0m  $esc[1;36m   VM$esc[0m                     $esc[1;36m   Kubernetes$esc[0m                 $esc[2m│$esc[0m\r\n"
-            for row in 0..7 {
-                let left = menu_cell(labels[row], dangers[row], selected == row)
+            for row in 0..8 {
+                let index = if row == 7 { 13u64 } else { row }
+                let left = menu_cell(labels[index], dangers[index], selected == index)
                 let right = if row < 6 {
                     menu_cell(labels[row + 7], dangers[row + 7], selected == row + 7)
                 } else {
@@ -280,10 +506,10 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs
                 if key < 64 { continue }
                 prefix = 0u8
                 match key {
-                    65 => selected = if selected < 7 { (selected + 6) % 7 } else { 7 + (selected - 7 + 5) % 6 },
-                    66 => selected = if selected < 7 { (selected + 1) % 7 } else { 7 + (selected - 7 + 1) % 6 },
-                    67 => if selected < 7 { selected = 7 + (if selected == 6 { 5 } else { selected }) },
-                    68 => if selected >= 7 { selected = selected - 7 },
+                    65 => selected = if selected == 0 { 13 } else if selected == 13 { 6 } else if selected < 7 { selected - 1 } else { 7 + (selected - 7 + 5) % 6 },
+                    66 => selected = if selected == 6 { 13 } else if selected == 13 { 0 } else if selected < 7 { selected + 1 } else { 7 + (selected - 7 + 1) % 6 },
+                    67 => if selected < 7 || selected == 13 { selected = 7 + (if selected >= 6 { 5 } else { selected }) },
+                    68 => if selected >= 7 && selected < 13 { selected = selected - 7 },
                     _ => continue,
                 }
                 line.clear()
@@ -386,6 +612,68 @@ priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str
     }
 }
 
+// In cooked terminal mode Enter accepts a default. EOF and q never commit.
+priv fn setup_field(label: str, fallback: str, options: Vec<str>, low: u64, high: u64) -> str
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    loop {
+        std.sys.Stdio.write_out("  $label [$fallback] > ")?
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { return "" }
+        let answer = chunk.to_str()?.trim().ascii_lower_str()
+        if answer == "q" { return "" }
+        let choice = if answer.is_empty() { fallback.clone() } else { answer }
+        if options.contains(choice) || (high > 0 && size_valid(choice, low, high)) { return choice }
+        say("  Invalid setting. Enter a listed choice or q to cancel.")?
+    }
+}
+
+priv fn guided_start(root: str, instance: str, activate: bool) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed } {
+    if !valid_name(instance) { return 2u8 }
+    let work = managed_dir(root, instance)
+    let enrolled = managed_enrolled(work)?
+    let running = managed_running(work)?
+    let cfg = read_settings(work)?
+    say("HemVM · $instance · ARM64 guest\nEnter accepts a default. q cancels without saving.")?
+    if running {
+        say("Already running. Reconnect now or stop first to change resources.")?
+    } else {
+        if !enrolled {
+            if !std.sys.Fs.exists("$work/resources")? { cfg.preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime") }
+            cfg.preset = setup_field("Preset · runtime / reference (+ portal)", cfg.preset, ["runtime","reference"], 0, 0)?
+            if cfg.preset.is_empty() { return 0u8 }
+            cfg.disk = setup_field("New disk · GiB, 8–4096", cfg.disk, [], 8, 4096)?
+            if cfg.disk.is_empty() { return 0u8 }
+        } else {
+            say("Keeping ${cfg.preset} and the existing ${cfg.disk} GiB disk.")?
+        }
+        cfg.cpus = setup_field("Virtual CPUs · 1–32", cfg.cpus, [], 1, 32)?
+        if cfg.cpus.is_empty() { return 0u8 }
+        cfg.memory = setup_field("Memory · GiB, 2–128", cfg.memory, [], 2, 128)?
+        if cfg.memory.is_empty() { return 0u8 }
+        cfg.arch = setup_field("Containers · auto / arm64 / rosetta (+ amd64)", cfg.arch, ["auto","arm64","rosetta"], 0, 0)?
+        if cfg.arch.is_empty() { return 0u8 }
+    }
+    if activate {
+        cfg.kube = setup_field("k3s runs in the guest. Connect kubectl? yes / no", cfg.kube, ["yes","no"], 0, 0)?
+        if cfg.kube.is_empty() { return 0u8 }
+    } else { say("Context switching disabled.")? }
+    let action = if running { "Reconnect" } else if enrolled { "Start and connect" } else { "Create, start and connect" }
+    say("  ${cfg.preset} · ${cfg.cpus} CPUs · ${cfg.memory} GiB RAM · ${cfg.disk} GiB disk · ${cfg.arch}")?
+    if setup_field("$action? yes / no", "yes", ["yes","no"], 0, 0)? != "yes" { return 0u8 }
+    if !running {
+        let dir = private_instance(work)?
+        let lease = std.sys.Fs.open("$dir/lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move lease)
+        std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+        require(managed_enrolled(dir)? == enrolled, "Instance changed during setup")?
+        let data = "${cfg.cpus} ${cfg.memory} ${cfg.disk} ${cfg.arch} ${cfg.kube} ${cfg.preset}\n"
+        std.sys.Fs.write_durable("$dir/resources", std.bytes.of_str(data), .Stable)?
+    }
+    managed_manage(if cfg.kube == "yes" && activate { "start-k3s" } else { "start" }, root, instance, activate)?
+}
+
 priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Tty }
     fails { std.sys.IoError, std.Malformed } {
@@ -431,7 +719,7 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             if pending != "" {
                 let confirm_word = if pending == "vm-delete" { "delete" } else { pending.clone() }
                 if input == "$confirm_word $target" {
-                    op = if pending == "vm-delete" { "delete" } else { "cluster-$pending" }
+                    op = if pending == "vm-delete" { "delete" } else if pending == "force" { "force-stop" } else { "cluster-$pending" }
                 } else if tty {
                     notice = "Cancelled."
                 } else {
@@ -445,6 +733,7 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     "3" | "start" => op = "start",
                     "4" | "start -k" => op = "start-k3s",
                     "5" | "stop" => op = "stop",
+                    "f" | "force stop" | "stop --force" | "stop -f" => { target = instance.clone(); pending = "force" },
                     "6" | "cluster status" => op = "cluster-status",
                     "7" | "cluster up" => op = "cluster-up",
                     "8" | "cluster connect" => op = "cluster-connect",
@@ -480,7 +769,8 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             }
             if pending != "" {
                 let word = if pending == "vm-delete" { "delete" } else { pending.clone() }
-                let what = if pending == "vm-delete" { "deletes VM instance $target and its state disk" } else { "erases k3s state on $target" }
+                let what = if pending == "vm-delete" { "deletes VM instance $target and its state disk" }
+                    else if pending == "force" { "cuts power to $target. Unsaved data may be lost" } else { "erases k3s state on $target" }
                 if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;31mHemVM · $target · confirm $word\u{1b}[0m\n\n")? }
                 std.sys.Stdio.write_out("This $what. Type '$word $target' to confirm > ")?
                 continue
@@ -495,7 +785,8 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     if op == "list" {
                         let _ = table_list(root)?
                     } else {
-                        let status = scoped_manage(op, root, run_inst, verbose, activate)?
+                        let status = if tty && op == "start" { guided_start(root, run_inst, activate)? }
+                                     else { scoped_manage(op, root, run_inst, verbose, activate)? }
                         if status != 0u8 { std.sys.Stdio.eprintln("$op failed (exit $status)") }
                     }
                 } catch {
@@ -557,16 +848,22 @@ pub fn main() -> u8 {
             return code
         }
         // One optional instance flag anywhere in argv; everything else is
-        // positional. --disk only scopes `clone`. std.os.args() carries the
-        // arguments only — no argv[0].
+        // positional. The bare --disk form only scopes `clone`; the
+        // resource flags below belong to start/restart. std.os.args()
+        // carries the arguments only — no argv[0].
         let pos: Vec<str> = Vec.new()
         let flagged: Option<str> = .None
         let with_disk = false
+        let force = false
         let with_k3s = false
         let activate = true
         let help = false
         let verbose = 0u8
         let malformed = false
+        let cpu_flag = ""
+        let memory_flag = ""
+        let disk_flag = ""
+        let preset_flag = ""
         let i = 0u64
         while i < args.len() {
             let a = args[i]
@@ -583,8 +880,23 @@ pub fn main() -> u8 {
                 if verbose < 1u8 { verbose = 1u8 }
             } else if a == "--very-verbose" {
                 verbose = 2u8
-            } else if a == "--disk" {
-                with_disk = true
+            } else if a == "--force" || a == "-f" {
+                force = true
+            } else if a.starts_with("--cpu") || a.starts_with("--memory") ||
+                       a.starts_with("--disk") || a.starts_with("--preset") {
+                let next: Option<str> = if i + 1 < args.len() { .Some(args[i + 1].clone()) } else { .None }
+                if resource_flag(a, next) is .Some(flag) {
+                    if flag.0 == "cpu" { cpu_flag = flag.1 }
+                    else if flag.0 == "memory" { memory_flag = flag.1 }
+                    else if flag.0 == "disk" { disk_flag = flag.1 }
+                    else { preset_flag = flag.1 }
+                    i += flag.2 - 1u64
+                } else if a == "--disk" {
+                    with_disk = true
+                } else {
+                    malformed = true
+                    break
+                }
             } else if a == "-k" || a == "--kubernetes" {
                 with_k3s = true
             } else if a == "--no-activate" {
@@ -603,25 +915,29 @@ pub fn main() -> u8 {
             }
             i += 1
         }
+        let resources = StartFlags { cpu: cpu_flag, memory: memory_flag, disk: disk_flag, preset: preset_flag }
         if pos.len() == 1 && pos[0] == "i" { pos[0] = "interactive" }
-        if !malformed && help && pos.len() >= 1 && pos[0] == "cluster" && !with_disk && !with_k3s {
-            try {
-                std.sys.Stdio.write_out("Usage: hemvm [-p NAME] cluster <up|status|connect|disconnect|reset|delete|forward GUEST_PORT HOST_PORT> [--no-activate] [flags]\n")?
-                return 0u8
-            } catch { std.sys.IoError { .. } => return 1u8 }
+        // `hemvm VERB -h` answers with the verb's own help (verb_help);
+        // `cluster <action> -h` answers with the cluster help. Anything
+        // else falls through to the top-level USAGE below.
+        if !malformed && help && !with_disk {
+            if pos.len() == 1 {
+                match verb_help(pos[0], with_k3s, force) {
+                    .Some(text) => {
+                        try { std.sys.Stdio.write_out(text)?; return 0u8 }
+                        catch { std.sys.IoError { .. } => return 1u8 }
+                    },
+                    .None => {},
+                }
+            } else if pos.len() == 2 && pos[0] == "cluster" && !with_k3s && !force {
+                try { std.sys.Stdio.write_out(CLUSTER_USAGE)?; return 0u8 }
+                catch { std.sys.IoError { .. } => return 1u8 }
+            }
         }
-        if !malformed && help && pos.len() == 1 && pos[0] == "start" && !with_disk {
-            try {
-                std.sys.Stdio.write_out(START_USAGE)?
-                return 0u8
-            } catch { std.sys.IoError { .. } => return 1u8 }
-        }
-        if !malformed && help && pos.len() == 1 && pos[0] == "interactive" && !with_disk && !with_k3s {
-            try { std.sys.Stdio.write_out(INTERACTIVE_HELP)?; return 0u8 }
-            catch { std.sys.IoError { .. } => return 1u8 }
-        }
-        if malformed || help || pos.len() == 0 || (pos[0] == "start" && (with_disk || pos.len() != 1))
+        if malformed || help || pos.len() == 0 || (force && pos[0] != "stop")
+                || ((pos[0] == "start" || pos[0] == "stop") && (with_disk || pos.len() != 1))
                 || (with_k3s && pos[0] != "start" && pos[0] != "restart")
+                || (flags_given(resources) && pos[0] != "start" && pos[0] != "restart")
                 || (!activate && pos[0] != "start" && pos[0] != "restart" && pos[0] != "cluster" && pos[0] != "interactive") {
             usage()
             return 2u8
@@ -673,7 +989,10 @@ pub fn main() -> u8 {
                 // diagnostic for the pair — not one per leg.
                 let instance = resolve_instance(flagged)
                 let start_op = if with_k3s { "start-k3s" } else { "start" }
-                let stopped = scoped_manage("stop", root, instance.clone(), verbose, activate)?
+                let resourced = flags_given(resources)
+                let applied = if resourced { apply_start_flags(root, instance.clone(), resources)? } else { 0u8 }
+                let stopped = if applied != 0u8 { applied }
+                    else { scoped_manage("stop", root, instance.clone(), verbose, activate)? }
                 let status = if stopped == 0u8 {
                     scoped_manage(start_op, root, instance.clone(), verbose, activate)?
                 } else {
@@ -706,8 +1025,13 @@ pub fn main() -> u8 {
                 }
             } else if verbs.contains(verb) {
                 let instance = resolve_instance(flagged)
-                let op = if verb == "start" && with_k3s { "start-k3s" } else { verb.clone() }
-                let status = scoped_manage(op, root, instance, verbose, activate)?
+                let op = if force { "force-stop" } else if verb == "start" && with_k3s { "start-k3s" } else { verb.clone() }
+                let resourced = flags_given(resources)
+                let applied = if resourced { apply_start_flags(root, instance.clone(), resources)? } else { 0u8 }
+                // Explicit resource flags beat the guided setup.
+                let status = if applied != 0u8 { applied }
+                    else if op == "start" && menu_terminal() && !resourced { guided_start(root, instance, activate)? }
+                    else { scoped_manage(op, root, instance, verbose, activate)? }
                 if valid_name(instance) {
                     let _ = diagnostic("lifecycle", "verb=$verb profile=$instance exit=$status")
                 }
@@ -745,4 +1069,30 @@ test "kubeconfig context rename rewrites default entries" {
     assert renamed.contains("current-context: hemlin\n")
     assert renamed.contains("- name: hemlin\n")
     assert !renamed.contains("default")
+}
+
+test "every lifecycle verb answers -h with its own help" {
+    let verbs: Vec<str> = ["interactive", "check", "start", "status", "shell", "ssh",
+                           "ssh-config", "smoke", "cluster", "doctor", "stop", "restart",
+                           "delete", "list", "profiles", "version", "audit", "logs"]
+    let seen: Vec<str> = Vec.new()
+    for verb in verbs {
+        let text = ""
+        match verb_help(verb, false, false) {
+            .Some(value) => text = value,
+            .None => {},
+        }
+        assert text.len() > 8u64
+        assert text.contains("usage") || text.contains("Usage")
+        assert text.contains("-h")
+        assert !seen.contains(text)
+        seen.push(text)
+    }
+    // The flag scoping holds: -k belongs to start/restart only, -f to stop.
+    let scoped = true
+    match verb_help("status", true, false) { .None => {}, .Some(_) => scoped = false }
+    match verb_help("start", false, true) { .None => {}, .Some(_) => scoped = false }
+    match verb_help("restart", true, false) { .Some(_) => {}, .None => scoped = false }
+    match verb_help("stop", false, true) { .Some(_) => {}, .None => scoped = false }
+    assert scoped
 }

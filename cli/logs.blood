@@ -1,5 +1,17 @@
 namespace hemvm.cli
 
+// `hemvm logs -h` (main.blood's verb_help prints it).
+const LOGS_USAGE: str = r#"usage: hemvm logs
+
+List host-side diagnostics: the HemVM launch and lifecycle logs under
+Library/Logs/HemVM and the HemVM-*.ips Apple crash reports under
+Library/Logs/DiagnosticReports, both below HOME. Never guest serial
+streams.
+
+Options:
+  -h, --help            show this help
+"#
+
 // Only host diagnostics. Never persist guest serial streams, environment,
 // keys, user-supplied command lines, or input events.
 priv fn log_root() -> str needs { std.sys.Env } {
