@@ -1,7 +1,7 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.5.3"
+const CLI_VERSION: str = "0.5.4"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
@@ -237,7 +237,7 @@ priv fn menu_read(mut selected: u64, header_line: str) -> str needs { std.sys.St
     let first = true
     loop {
         if redraw {
-            let frame = if first { "" } else { "$esc[13A\r" }
+            let frame = if first { "" } else { "$esc[14A\r$esc[J" }
             first = false
             frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
             frame = "$frame$header_line\r\n"
@@ -330,8 +330,8 @@ priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str
     let redraw = true
     loop {
         if redraw {
-            let up = 5u64 + count
-            let frame = if first { "$esc[2J$esc[H" } else { "$esc[${up}A\r" }
+            let up = 6u64 + count
+            let frame = if first { "$esc[2J$esc[H" } else { "$esc[${up}A\r$esc[J" }
             first = false
             frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
             frame = "$frame$esc[2m│$esc[0m  $esc[1;31mDelete VM instance$esc[0m                                      $esc[2m│$esc[0m\r\n"
