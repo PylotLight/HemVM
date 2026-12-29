@@ -345,7 +345,6 @@ priv fn lifecycle(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } 
         "curl -q --noproxy * -fsS --max-time 5 http://127.0.0.1:18199/api/shares",
         "curl -q --noproxy * -fsS --max-time 5 http://127.0.0.1:18199/api/onboarding"], "", 0)?
     profiles(home, instance, config, disks, good)?
-    let _ = execute(["bash", "tests/vm-transport.sh"], [], 0)?
 }
 
 priv fn profiles(home: str, instance: str, config: str, disks: str, good: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {

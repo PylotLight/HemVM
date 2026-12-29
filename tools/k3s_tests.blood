@@ -1,0 +1,225 @@
+namespace hemvm.tools
+
+// The builder and the runtime on the same ARM64 node — converted from
+// tests/k3s.sh (the scripts close-out). Exercise both: build an image for
+// each architecture in the guest's Docker store, deploy it as a
+// Deployment + Service, reach it through ServiceLB on the Mac loopback,
+// and prove the served body. Set K3S_KEEP=1 to retain the namespace and
+// the images (the bash suite's --keep).
+
+// The per-architecture Dockerfile and manifest. The placeholders stand in
+// for the namespace, the architecture and the host port; `$(uname -m)`
+// stays literal — it runs inside the container.
+const K3S_DOCKERFILE: str = r#"FROM busybox:1.37.0-musl
+RUN test "$(uname -m)" = "__MACHINE__"
+USER 65534:65534
+CMD ["sh","-ec","echo __NS__ $(uname -m) > /tmp/index.html; exec httpd -f -h /tmp -p 8080"]
+"#
+
+const K3S_MANIFEST: str = r#"apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-__ARCH__
+spec:
+  selector:
+    matchLabels: {app: web-__ARCH__}
+  template:
+    metadata:
+      labels: {app: web-__ARCH__}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: web
+          image: __NS__:__ARCH__
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+          readinessProbe:
+            httpGet: {path: /, port: 8080}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-__ARCH__
+spec:
+  type: LoadBalancer
+  selector: {app: web-__ARCH__}
+  ports:
+    - {port: __PORT__, targetPort: 8080}
+"#
+
+// Run argv in dir with env, capturing stdout (stderr inherits).
+priv fn k3s_run(argv: Vec<str>, dir: str, env: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = hemlin.boot.command_at(dir, argv)
+    cmd.env = .Some(env.clone())
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 600000000000u64
+    std.sys.Process.run_status(cmd)?
+}
+
+// Run argv with `data` on stdin, capturing stdout (the build and the
+// manifest feeds — the bash suite's heredocs).
+priv fn k3s_piped(argv: Vec<str>, dir: str, env: Vec<str>, data: str) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = hemlin.boot.command_at(dir, argv)
+    cmd.env = .Some(env.clone())
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 600000000000u64
+    let child = std.sys.spawn_io(cmd, .piped())?
+    defer std.sys.IoChild.abort(move child)
+    let _ = child.write_all(std.bytes.of_str(data).view_of())?
+    child.close_stdin()
+    let log = ""
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut chunk, 300000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if n == 0u64 { break }
+        log = std.text.concat(log, std.bytes.Bytes.into_str_lossy(move chunk))
+    }
+    let status = wait_child(mut child)?
+    std.sys.Output { status: status, stdout: log, stderr: "", timed_out: false }
+}
+
+@tag("k3s")
+@timeout(ms: 1200000)
+test "the builder and the runtime agree on the same ARM64 node" {
+    provide { std.sys.Host } {
+        // The docker/k3s env the guest tools own: the ambient copies are
+        // dropped so `docker context show` reports the real active context.
+        let words = env_minus(["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH", "BUILDX_BUILDER", "BUILDKIT_HOST", "DOCKER_DEFAULT_PLATFORM"])
+        let active = hemlin.boot.capture(["docker", "context", "show"])?
+        let context_out = k3s_run(["kubectl", "config", "current-context"], "..", words.clone())?
+        let context = if exit_ok(context_out) { context_out.stdout.trim().clone() } else { "" }
+        let config = std.text.concat(guest_home(), "/hemlin/kubeconfig")
+
+        // The connect legs the bash suite ran first.
+        let _ = execute(["bin/hemvm-tools", "docker", "connect"], "..", words.clone(), 0)?
+        let _ = execute(["bin/hemvm", "cluster", "connect"], "..", words.clone(), 0)?
+        hemlin.boot.say("k3s: docker and cluster are connected")?
+
+        let node = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            "get", "node", "hemlin", "-o", "jsonpath={.status.nodeInfo.architecture}"], "..", words.clone())?
+        expect(exit_ok(node) && node.stdout.trim() == "arm64",
+            "the node must be arm64\n${node.stdout}${node.stderr}")?
+        hemlin.boot.say("k3s: the node is arm64")?
+
+        let pid = std.sys.Process.pid()
+        let seed = std.sys.Clock.now() % 32768u64
+        let ns = "hemlin-test-$pid-$seed"
+        let created = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            "create", "namespace", ns.clone()], "..", words.clone())?
+        expect(exit_ok(created), "the namespace must be created\n${created.stdout}${created.stderr}")?
+        hemlin.boot.say("k3s: namespace $ns is up")?
+
+        let keep = !std.sys.Env.var("K3S_KEEP").unwrap_or("").is_empty()
+        let failed = false
+        for arch in ["arm64", "amd64"] {
+            let machine = if arch == "arm64" { "aarch64" } else { "x86_64" }
+            let port = if arch == "arm64" { "8083" } else { "8082" }
+            let tag = std.text.concat(ns, std.text.concat(":", arch))
+            let dockerfile = K3S_DOCKERFILE.replace("__MACHINE__", machine)
+                .replace("__NS__", ns.clone())
+            let build = k3s_piped(["docker", "--context", "hemlin", "build", "--quiet",
+                "--platform", std.text.concat("linux/", arch), "--provenance=false", "-t", tag.clone(), "-"],
+                "..", words.clone(), dockerfile)?
+            if !exit_ok(build) {
+                hemlin.boot.say("k3s: the $arch build failed")?
+                failed = true
+                break
+            }
+            let inspect = k3s_run(["docker", "--context", "hemlin", "image", "inspect", tag.clone(),
+                "--format", "{{.Architecture}}"], "..", words.clone())?
+            if !exit_ok(inspect) || inspect.stdout.trim() != arch {
+                hemlin.boot.say("k3s: the $arch image is not $arch")?
+                failed = true
+                break
+            }
+            let uname = k3s_run(["docker", "--context", "hemlin", "run", "--platform",
+                std.text.concat("linux/", arch), "--rm", "--network", "none", tag.clone(), "uname", "-m"], "..", words.clone())?
+            if !exit_ok(uname) || uname.stdout.trim() != machine {
+                hemlin.boot.say("k3s: the $arch container is not $machine")?
+                failed = true
+                break
+            }
+            let manifest = K3S_MANIFEST.replace("__NS__", ns.clone())
+                .replace("__ARCH__", arch).replace("__PORT__", port)
+            let applied = k3s_piped(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                "-n", ns.clone(), "create", "-f", "-"], "..", words.clone(), manifest)?
+            if !exit_ok(applied) {
+                hemlin.boot.say("k3s: the $arch manifest failed")?
+                failed = true
+                break
+            }
+            let rolled = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                "-n", ns.clone(), "rollout", "status", std.text.concat("deployment/web-", arch),
+                "--timeout=100s"], "..", words.clone())?
+            if !exit_ok(rolled) {
+                hemlin.boot.say("k3s: the $arch rollout failed")?
+                failed = true
+                break
+            }
+            let waited = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                "-n", ns.clone(), "wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}",
+                std.text.concat("service/web-", arch), "--timeout=100s"], "..", words.clone())?
+            if !exit_ok(waited) {
+                hemlin.boot.say("k3s: the $arch ServiceLB never landed")?
+                failed = true
+                break
+            }
+            let url = std.text.concat("http://127.0.0.1:1", port)
+            let body = k3s_run(["curl", "-q", "--noproxy", "*", "-fsS", "--retry", "8",
+                "--retry-delay", "1", "--retry-all-errors", "--max-time", "3", url.clone()], "..", words.clone())?
+            let want = std.text.concat(ns, std.text.concat(" ", machine))
+            if !exit_ok(body) || body.stdout.trim() != want {
+                hemlin.boot.say("k3s: the $arch body was not '$want'")?
+                failed = true
+                break
+            }
+            let evidence = std.text.concat(std.text.concat(std.text.concat("k3s: ", url), " returned "), body.stdout.trim())
+            hemlin.boot.say(evidence)?
+        }
+
+        // The context preservation the bash suite checked on every exit.
+        let after = hemlin.boot.capture(["docker", "context", "show"])?
+        let ctx = k3s_run(["kubectl", "config", "current-context"], "..", words.clone())?
+        let ctx_now = if exit_ok(ctx) { ctx.stdout.trim().clone() } else { "" }
+        let preserved = after == active && ctx_now == context
+
+        let clean = true
+        if keep {
+            hemlin.boot.say(std.text.concat("Retained namespace ",
+                std.text.concat(ns, " and Docker images $ns:arm64 and $ns:amd64")))?
+        } else {
+            if failed {
+                let _ = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                    "-n", ns.clone(), "get", "pods,svc", "-o", "wide"], "..", words.clone())?
+                let _ = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                    "-n", ns.clone(), "get", "events", "--sort-by=.lastTimestamp"], "..", words.clone())?
+            }
+            let deleted = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                "delete", "namespace", ns.clone(), "--timeout=90s"], "..", words.clone())?
+            if !exit_ok(deleted) { clean = false }
+            for arch in ["arm64", "amd64"] {
+                let tag = std.text.concat(ns, std.text.concat(":", arch))
+                let inspect = k3s_run(["docker", "--context", "hemlin", "image", "inspect", tag.clone()], "..", words.clone())?
+                if exit_ok(inspect) {
+                    let removed = k3s_run(["docker", "--context", "hemlin", "image", "rm", tag.clone()], "..", words.clone())?
+                    if !exit_ok(removed) { clean = false }
+                }
+            }
+        }
+
+        expect(!failed, "the architecture loop must complete")?
+        expect(preserved, "the docker context and kubectl context must be preserved")?
+        expect(clean, "the namespace and images must be cleaned up")?
+        hemlin.boot.say("Builder and runtime agree on the ARM64 node")?
+    }
+}

@@ -1,0 +1,268 @@
+namespace hemvm.tools
+
+// Fresh-instance share publication, end to end — converted from
+// tests/share-publish.sh (the scripts close-out). A disposable guest under
+// a scratch LIMA_HOME runs the whole scripted path — deploy,
+// share-publish, onboard — and the published share is then proven from
+// the client side: an NFS client mount (root-squashed client denied,
+// shareteam member write, root read-back) and an authenticated Samba
+// list/put/get. ACL inheritance is checked on the share and on a
+// directory created through Samba. The second share-publish run must
+// not restart the daemon and must hand the onboarding user the ACL
+// group; the run after that converges with nothing to do. The instance
+// is deleted on exit, like tests/lifecycle.sh --disposable.
+//
+// The guest-side probes stay the bash they always were (the guest twins
+// are sh by design); the host side gains the transport and the checks.
+
+const BOUNDARY: str = r#"
+for path in /etc /home /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/subuid /etc/subgid; do
+  [[ -e $path ]] || continue
+  [[ $(stat -c %u "$path") == 0 ]]
+  if runuser -u hemlin -- test -w "$path"; then exit 1; fi
+done
+[[ $(stat -c '%U:%G:%a' /var/lib/samba/private) == root:root:700 ]]
+if runuser -u hemlin -- test -x /var/lib/samba/private; then exit 1; fi
+client() { runuser -u hemlin -- "/opt/hemlin/helpers/$1" "${@:2}"; }
+useradd -m -s /usr/sbin/nologin unmanagedprobe
+if client useradd -o bogus || client userdel -r unmanagedprobe; then exit 1; fi
+id unmanagedprobe
+userdel -r unmanagedprobe
+client useradd -m probeacct
+id probeacct
+client userdel -r probeacct
+if id probeacct 2>/dev/null; then exit 1; fi
+"#
+
+const ONBOARD: str = r#"
+url=http://127.0.0.1:8199
+get() { curl -q --noproxy '*' -fsS --max-time 5 "$url$1"; }
+post() { curl -q --noproxy '*' -fsS --max-time 30 -H 'content-type: application/json' -d "$2" "$url$1"; }
+step() { # step <needle> <response> — print the response on failure
+    grep -qF "$1" <<<"$2" || { echo "$2" >&2; exit 1; }
+}
+step '"name":"hemlin"' "$(get /api/health)"
+step '"state":"done"' "$(post /api/users '{"name":"admin"}')"
+step '"state":"done"' "$(post /api/disks '{"name":"data0","size_mb":256}')"
+step '"mounted":true' "$(get /api/disks | grep -F '"name":"data0"')"
+step '"state":"done"' "$(post /api/shares '{"name":"data","disk":"data0"}')"
+step '"complete":true' "$(get /api/onboarding)"
+echo "onboarded: user admin, disk data0, share data"
+"#
+
+const FRAGMENTS: str = r#"
+share=/var/lib/hemlin/mnt/data0/data
+grep -qF "$share *(rw,sync,no_subtree_check)" /etc/exports.d/hemlin.exports
+grep -qF '[data]' /etc/samba/hemlin/hemlin.conf
+getfacl -p "$share" | grep -qF 'group:shareteam:rwx'
+getfacl -p "$share" | grep -qF 'default:group:shareteam:rwx'
+echo "fragments published, share ACL granted at creation"
+"#
+
+const VERIFY: str = r#"
+set -o pipefail
+share=/var/lib/hemlin/mnt/data0/data
+pass=hemlin-share
+work=$(mktemp -d /var/tmp/shareprobe.XXXXXXXX)
+# Mount over the mktemp dir itself: admin must traverse no root-owned
+# parent to reach the share root, whose ACL grants the write.
+mp=$work
+cleanup() {
+  if mountpoint -q "$mp"; then umount "$mp" || return 1; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+# 1 — NFS: the kernel export is live; the root-squashed client is
+# denied a create, a shareteam member writes through the ACL, and
+# root reads the member's file back.
+exportfs -v | grep -qF "$share"
+mount -t nfs "localhost:$share" "$mp"
+if sudo -u admin sh -c "echo nfs-probe > '$mp/nfs.txt'"; then
+  :
+else
+  echo "shareteam member write through NFS failed" >&2; exit 1
+fi
+[[ $(sudo cat "$mp/nfs.txt") == nfs-probe ]]
+if sudo sh -c "echo denied > '$mp/root.txt'" 2>/dev/null; then
+  echo "root_squash did not deny the root write" >&2; exit 1
+fi
+umount "$mp"
+
+# 2 — Samba: hemlin does not provision credentials, so seed the
+# onboarding user's password, then list, put and get through it.
+printf '%s\n%s\n' "$pass" "$pass" | smbpasswd -s -a admin
+listing=$(smbclient -L //localhost -U "admin%$pass")
+grep -qw data <<<"$listing" || { echo "$listing" >&2; exit 1; }
+printf 'smb-probe\n' > "$work/local.txt"
+putout=$(smbclient "//localhost/data" -U "admin%$pass" \
+  -c "cd; put $work/local.txt smb.txt; mkdir viasmb; ls")
+grep -qF 'smb.txt' <<<"$putout" || { echo "$putout" >&2; exit 1; }
+smbclient "//localhost/data" -U "admin%$pass" \
+  -c "cd; get smb.txt $work/back.txt; rm smb.txt"
+cmp "$work/local.txt" "$work/back.txt"
+
+# 3 — ACL inheritance: the directory created through Samba carries the
+# share's default group grant, not just the creator's primary group.
+inherited=$(getfacl -p "$share/viasmb")
+grep -qF 'group:shareteam:rwx' <<<"$inherited" ||
+  { echo "$inherited" >&2; exit 1; }
+smbclient "//localhost/data" -U "admin%$pass" -c 'rmdir viasmb'
+echo "NFS client access, Samba list/put/get and ACL inheritance passed"
+"#
+
+// Run a guest command, capturing stdout (stderr inherits).
+priv fn share_guest(argv: Vec<str>, lima: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let words: Vec<str> = ["limactl", "shell", "--workdir=/", "hemlin"]
+    for arg in argv { words.push(arg.clone()) }
+    let cmd = hemlin.boot.command_at("..", words)
+    cmd.env = .Some(guest_env_for(lima))
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 600000000000u64
+    std.sys.Process.run_status(cmd)?
+}
+
+// Run a guest shell script on stdin (the bash suite's heredocs),
+// optionally under sudo -n, capturing stdout.
+priv fn share_guest_script(sudo: bool, script: str, lima: str) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let work = hemlin.boot.scratch()?
+    defer hemlin.boot.clean(work)
+    let payload = "$work/script"
+    hemlin.boot.save(payload, script)?
+    let words: Vec<str> = ["limactl", "shell", "--workdir=/", "hemlin"]
+    if sudo { words.push("sudo"); words.push("-n") }
+    words.push("bash"); words.push("-seu")
+    let cmd = hemlin.boot.command_at("..", words)
+    cmd.env = .Some(guest_env_for(lima))
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 600000000000u64
+    let child = std.sys.spawn_io(cmd, .piped())?
+    defer std.sys.IoChild.abort(move child)
+    let data = std.sys.Fs.read(payload)?
+    child.write_all(data.view_of())?
+    child.close_stdin()
+    let log = ""
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut chunk, 300000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if n == 0u64 { break }
+        log = std.text.concat(log, std.bytes.Bytes.into_str_lossy(move chunk))
+    }
+    let status = wait_child(mut child)?
+    std.sys.Output { status: status, stdout: log, stderr: "", timed_out: false }
+}
+
+// The daemon unit's InvocationID — the restart detector.
+priv fn share_stamp(lima: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let script = r#"u=hemlin-nasd; [[ -f /etc/systemd/system/hemlin.service ]] && u=hemlin; systemctl show "$u" -p InvocationID --value"#
+    let words: Vec<str> = ["limactl", "shell", "--workdir=/", "hemlin", "bash", "-c", script]
+    let cmd = hemlin.boot.command_at("..", words)
+    cmd.env = .Some(guest_env_for(lima))
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 120000000000u64
+    let out = std.sys.Process.run_status(cmd)?
+    out.stdout.trim().clone()
+}
+
+@tag("share-publish")
+@timeout(ms: 1800000)
+test "fresh-instance share publication holds end to end" {
+    provide { std.sys.Host } {
+        // The pre-check the bash suite ran before the scratch home.
+        let platform = env_with(["PLATFORM=linux/arm64"])
+        let _ = execute(["bin/hemvm-tools", "run", "--check"], "..", platform, 0)?
+        hemlin.boot.say("share: the platform check passed")?
+
+        let mk = hemlin.boot.capture(["mktemp", "-d", "/private/tmp/hemlin-share.XXXXXXXX"])?
+        let scratch = mk.split_whitespace()[0].clone()
+        hemlin.boot.say("share: the scratch is $scratch")?
+        let inst = "hemlin"
+        // The instance teardown, as the bash suite's EXIT trap: stop and
+        // delete the disposable instance under its scratch home, then
+        // remove the scratch.
+        defer {
+            let present = try { std.sys.Fs.exists(std.text.concat(scratch, "/hemlin"))? }
+                catch { std.sys.IoError { .. } => false }
+            if present {
+                for verb in ["stop", "delete"] {
+                    let cmd = hemlin.boot.command_at("..", ["limactl", verb.clone(), inst.clone()])
+                    cmd.env = .Some(guest_env_for(scratch.clone()))
+                    cmd.stderr = .Inherit
+                    cmd.timeout_ns = 600000000000u64
+                    let _ = try {
+                        let out = std.sys.Process.run_status(cmd)?
+                        exit_ok(out)
+                    } catch { std.sys.IoError { .. } => false }
+                }
+            }
+            let _ = try {
+                let out = std.sys.Process.run_status(hemlin.boot.command_at("", ["rm", "-rf", scratch.clone()]))?
+                exit_ok(out)
+            } catch { std.sys.IoError { .. } => false }
+        }
+
+        let words = env_with(["LIMA_HOME=$scratch"])
+        let _ = execute(["limactl", "start", "-y", "--timeout=10m", "--name=$inst", "vm/lima.yaml"],
+            "..", words.clone(), 0)?
+        hemlin.boot.say("share: the disposable guest is up")?
+
+        // The deploy: the three-file archive piped into the guest's install.
+        let install = hemlin.boot.load("../vm/install.sh")?
+        let tar_env = env_with(["COPYFILE_DISABLE=1"])
+        let deployed = pump(["tar", "--no-xattrs", "-cf", "-",
+            "bin/hemlin-nasd", "web/index.html", "vm/hemlin-nasd.service"], "..", tar_env,
+            ["limactl", "shell", "--workdir=/", inst.clone(), "sudo", "-n", "sh", "-ec", install],
+            "..", words.clone(), "")?
+        expect(deployed, "the guest deploy must succeed")?
+        hemlin.boot.say("share: the guest is deployed")?
+
+        let _ = execute(["bin/hemvm-tools", "share-publish", inst.clone()], "..", words.clone(), 0)?
+        hemlin.boot.say("share: the first publication ran")?
+
+        let boundary = share_guest_script(true, BOUNDARY, scratch.clone())?
+        expect(exit_ok(boundary), "the boundary checks must pass\n${boundary.stdout}")?
+        let onboarded = share_guest_script(false, ONBOARD, scratch.clone())?
+        expect(exit_ok(onboarded), "the guest onboarding must pass\n${onboarded.stdout}")?
+        hemlin.boot.say(onboarded.stdout)?
+        let fragments = share_guest_script(true, FRAGMENTS, scratch.clone())?
+        expect(exit_ok(fragments), "the published fragments must hold\n${fragments.stdout}")?
+        hemlin.boot.say(fragments.stdout)?
+
+        // Idempotency: the second run may only add the ACL group
+        // membership — no restart — and the third converges.
+        let before = share_stamp(scratch.clone())?
+        let second = execute(["bin/hemvm-tools", "share-publish", inst.clone()], "..", words.clone(), 0)?
+        expect(second.stdout.contains("admin joined shareteam"),
+            "the second run must join the ACL group\n${second.stdout}${second.stderr}")?
+        expect(share_stamp(scratch.clone())? == before, "the second run must not restart the daemon")?
+        let groups = share_guest(["id", "-nG", "admin"], scratch.clone())?
+        let member = false
+        for group in groups.stdout.split_whitespace() { if group == "shareteam" { member = true } }
+        expect(member, "admin must be in shareteam\n${groups.stdout}")?
+        let third = execute(["bin/hemvm-tools", "share-publish", inst.clone()], "..", words.clone(), 0)?
+        expect(third.stdout.contains("share publication converged"),
+            "the third run must converge\n${third.stdout}${third.stderr}")?
+        expect(share_stamp(scratch.clone())? == before, "the third run must not restart the daemon")?
+        hemlin.boot.say("share: the second run joined the ACL group without restarting; third converged")?
+
+        // An interrupted publication after the unit was installed.
+        let _ = share_guest(["sudo", "-n", "rm", "-f", "/etc/exports.d/hemlin.exports",
+            "/etc/samba/hemlin/hemlin.conf"], scratch.clone())?
+        let _ = execute(["bin/hemvm-tools", "share-publish", inst.clone()], "..", words.clone(), 0)?
+        expect(share_stamp(scratch.clone())? != before, "the interrupted run must restart the daemon")?
+        let exports = share_guest(["sudo", "-n", "grep", "-qF", "/var/lib/hemlin/mnt/data0/data",
+            "/etc/exports.d/hemlin.exports"], scratch.clone())?
+        expect(exit_ok(exports), "the exports fragment must be back\n${exports.stdout}")?
+        let smb = share_guest(["sudo", "-n", "grep", "-qF", "[data]",
+            "/etc/samba/hemlin/hemlin.conf"], scratch.clone())?
+        expect(exit_ok(smb), "the smb fragment must be back\n${smb.stdout}")?
+
+        let verify = share_guest_script(true, VERIFY, scratch.clone())?
+        expect(exit_ok(verify), "the client access must hold\n${verify.stdout}")?
+        hemlin.boot.say(verify.stdout)?
+        hemlin.boot.say("Fresh-instance share publication passed end to end")?
+    }
+}

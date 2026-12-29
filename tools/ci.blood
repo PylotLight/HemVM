@@ -97,7 +97,14 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
     let tools = ctx.tools.clone()
     let root = ctx.root.clone()
     if name == "blood-tools" {
-        return plan_of([step(["blood", "test", "hemvm.tools"], tools),
+        return plan_of([step(["blood", "test", "hemvm.tools",
+                "--skip-tag", "docker-mock", "--skip-tag", "workspace-mock",
+                "--skip-tag", "workspace-live", "--skip-tag", "lima-offline",
+                "--skip-tag", "vm-transport", "--skip-tag", "instances",
+                "--skip-tag", "onboard", "--skip-tag", "x86_64",
+                "--skip-tag", "guestagent-vz", "--skip-tag", "share-publish",
+                "--skip-tag", "k3s", "--skip-tag", "e2e",
+                "--skip-tag", "e2e-cleanup"], tools),
             step(["blood", "lint"], tools),
             step(["bun", "test", "tests/artifact.test.ts"], root)])
     }
@@ -138,7 +145,7 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
         if !blood_ok()? { return skip_plan("no blood or toolchain 0.0.26 not installed") }
         return plan_of([verb(tools, ["build", "sdk"]),
             verb(tools, ["build", "boot"]),
-            step(["blood", "test", "hemlin.boot", "--skip-tag", "slots"], "$root/boot"),
+            step(["blood", "test", "hemlin.boot", "--skip-tag", "slots", "--skip-tag", "in-hemlin"], "$root/boot"),
             step(["blood", "lint"], "$root/boot")])
     }
     if name == "blood-nasd" {
@@ -155,19 +162,23 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
     }
     // ------------------------------------------------------------------- mocks --
     if name == "docker-mock" {
-        if !std.sys.Fs.exists("$root/tests/docker.sh")? { return skip_plan("no docker mock in this checkout") }
-        return plan_of([step(["bash", "tests/docker.sh"], root)])
+        if !std.sys.Fs.exists("$root/tools/docker_tests.blood")? { return skip_plan("no docker mock in this checkout") }
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "docker-mock"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "workspace-mock" {
-        if !(is_darwin()? && std.sys.Fs.exists("$root/tests/workspace.sh")?) {
+        if !(is_darwin()? && std.sys.Fs.exists("$root/tools/workspace_tests.blood")?) {
             return skip_plan("needs macOS path semantics and the workspace mock")
         }
-        return plan_of([step(["bash", "tests/workspace.sh"], root)])
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "workspace-mock"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "lima-offline" {
         let steps: Vec<Step> = Vec.new()
-        if std.sys.Fs.exists("$root/tests/lima-offline.sh")? { steps.push(step(["bash", "tests/lima-offline.sh"], root)) }
-        if std.sys.Fs.exists("$root/tests/x86_64-artifacts.sh")? { steps.push(step(["bash", "tests/x86_64-artifacts.sh"], root)) }
+        if std.sys.Fs.exists("$root/tools/lima_offline_tests.blood")? {
+            steps.push(step_env(["blood", "test", "hemvm.tools", "--tag", "lima-offline"],
+                "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"]))
+        }
         if steps.is_empty() { return skip_plan("no lima offline tests in this checkout") }
         return Plan { skip: .None, steps: steps, persist: true }
     }
@@ -199,15 +210,18 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
             step(["blood", "lint"], "$root/tests"),
             step(build, "$root/tests"),
             step(["bin/hemlin-tests", "cli"], root),
-            step(["bash", "tests/vm-transport.sh"], root)])
+            step_env(["blood", "test", "hemvm.tools", "--tag", "vm-transport"],
+                "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "instances" {
         let home = guest_home()
-        if !(have("limactl") && std.sys.Fs.exists("$root/tests/instances.sh")?
+        if !(have("limactl") && std.sys.Fs.exists("$root/tools/instances_tests.blood")?
                 && std.sys.Fs.exists("$home/hemlin/lima.yaml")?) {
             return skip_plan("need limactl + a hemlin guest + the instance test")
         }
-        return plan_of([step(["bash", "tests/instances.sh"], root)])
+        // The instance proof lives in the tools package's test batch.
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "instances"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "native-daemon" {
         if !(blood_ok()? && have("cc") && std.sys.Fs.exists("$root/nasd")?) {
@@ -219,7 +233,8 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
         if !(blood_ok()? && have("cc") && std.sys.Fs.exists("$root/nasd")?) {
             return skip_plan("need blood + cc + the daemon package")
         }
-        return plan_of([step(["bash", "tests/onboard.sh"], root)])
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "onboard"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     // -------------------------------------------------------------------- boots --
     if name == "boot-seed" {
@@ -288,7 +303,8 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
         if !guest_image_present(root)? {
             return skip_plan("no x86-64 image in the guest — run blood run tools -- x86_64 build in Hemlin first")
         }
-        return plan_of([step(["bash", "tests/x86_64.sh"], root)])
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "x86_64"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "minimal-vm" {
         return skip_plan("run blood run tools -- minimal vm in the Hemlin checkout")
@@ -297,43 +313,49 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
         if !(guest_up()? && images_ok("$root/bin/os-daemon")?) {
             return skip_plan("need running guest + bin/os-daemon images")
         }
+        // The nested-boot suite lives in the boot package's test batch.
         return plan_of([verb(tools, ["build", "cli"]),
-            step(["bash", "tests/hemlin-in-hemlin.sh"], root)])
+            step(["blood", "test", "hemlin.boot", "--tag", "in-hemlin"], "$root/boot")])
     }
     if name == "guestagent-vz" {
         if !guest_up()? { return skip_plan("guest hemlin not running") }
-        if !std.sys.Fs.exists("$root/tests/guestagent-vz.sh")? { return skip_plan("no guestagent-vz test in this checkout") }
+        if !std.sys.Fs.exists("$root/tools/guestagent_vz_tests.blood")? { return skip_plan("no guestagent-vz test in this checkout") }
         return plan_of([verb(tools, ["build", "cli"]),
-            step(["bash", "tests/guestagent-vz.sh"], root)])
+            step_env(["blood", "test", "hemvm.tools", "--tag", "guestagent-vz"],
+                "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "share-publish" {
-        if !(have("limactl") && daemon_ok("$root/bin/hemlin-nasd")? && std.sys.Fs.exists("$root/tests/share-publish.sh")?) {
+        if !(have("limactl") && daemon_ok("$root/bin/hemlin-nasd")? && std.sys.Fs.exists("$root/tools/share_publish_tests.blood")?) {
             return skip_plan("need limactl + bin/hemlin-nasd + the share test")
         }
-        return plan_of([step(["bash", "tests/share-publish.sh"], root)])
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "share-publish"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "k3s" {
-        if !k3s_ready()? || !std.sys.Fs.exists("$root/tests/k3s.sh")? {
+        if !k3s_ready()? || !std.sys.Fs.exists("$root/tools/k3s_tests.blood")? {
             return skip_plan("guest hemlin/k3s not ready, or no k3s test here")
         }
         let steps: Vec<Step> = Vec.new()
         if have("kubectl") {
             k3s_prune()?
         }
-        steps.push(step(["bash", "tests/k3s.sh"], root))
+        steps.push(step_env(["blood", "test", "hemvm.tools", "--tag", "k3s"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"]))
         return plan_of(steps)
     }
     if name == "e2e" {
-        if !k3s_ready()? || !std.sys.Fs.exists("$root/tests/e2e.sh")? {
+        if !k3s_ready()? || !std.sys.Fs.exists("$root/tools/e2e_tests.blood")? {
             return skip_plan("guest hemlin/k3s not ready, or no e2e test here")
         }
-        return plan_of([step(["bash", "tests/e2e.sh"], root)])
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "e2e"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "e2e-cleanup" {
-        if !k3s_ready()? || !std.sys.Fs.exists("$root/tests/e2e-cleanup.sh")? {
+        if !k3s_ready()? || !std.sys.Fs.exists("$root/tools/e2e_cleanup_tests.blood")? {
             return skip_plan("guest hemlin/k3s not ready, or no e2e cleanup test here")
         }
-        return plan_of([step(["bash", "tests/e2e-cleanup.sh"], root)])
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "e2e-cleanup"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "cutover" {
         if !native_up()? {

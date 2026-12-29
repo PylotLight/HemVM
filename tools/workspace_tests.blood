@@ -1,0 +1,188 @@
+namespace hemvm.tools
+
+// The workspace contract suite — converted from tests/workspace.sh (the
+// scripts close-out): macOS path semantics (spaces, commas, symlinks) with
+// the docker/limactl guards off, then the mock lifecycle scenarios through
+// tests/workspace-mock.sh — a fixture driver, sh by design. The live leg
+// (the bash suite's --live) is the second test: a real host build through
+// the live bind mount, run as evidence, not wired into ci.
+
+// The live leg's guest command — the bash suite's <<'COMMAND' heredoc,
+// verbatim: everything inside is guest-side, so nothing is interpolated.
+const LIVE_COMMAND: str = r#"
+[[ $PWD == "$1" && $LIMA_HOME == /private/tmp/fw.* ]]
+[[ $DOCKER_HOST == "unix://$LIMA_HOME/dev/sock/docker.sock" && -z ${DOCKER_CONTEXT-} ]]
+[[ -z ${BUILDX_BUILDER-}${BUILDKIT_HOST-} ]]
+guest=$(limactl shell --workdir=/ dev -- docker info --format '{{.ID}}' </dev/null)
+[[ -n $guest && $(docker info --format '{{.ID}}') == "$guest" ]]
+docker build -t workspace-test -f - . <<'DOCKERFILE'
+FROM busybox:1.37.0-musl
+COPY input /built
+DOCKERFILE
+printf 'edited-%s\n' "$2" > input
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user "$(id -u):$(id -g)" --mount "type=bind,src=$PWD,dst=/work" \
+  workspace-test sh -ec 'cat /built /work/input > /work/output'
+printf '%s\n' "$LIMA_HOME" > instance-path
+"#
+
+priv fn workspace_reject(scratch: str, expected: u8, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    // The guard PATH: docker and limactl resolve to /usr/bin/false.
+    let words = env_minus(["PATH"])
+    words.push("PATH=$scratch/guards:/usr/bin:/bin")
+    let argv: Vec<str> = ["bin/hemvm-tools", "workspace"]
+    for arg in args { argv.push(arg.clone()) }
+    let out = run(argv, "..", words)?
+    out.status == .Code { code: expected }
+}
+
+struct Scenario { name: str, expected: u8, actions: str }
+
+// The workspace lives below your home or /private/tmp — the same physical
+// path dance the bash suite's `cd -P && pwd` did.
+priv fn workspace_scratch() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let mk = hemlin.boot.capture(["mktemp", "-d", "/tmp/workspace-test.XXXXXXXX"])?
+    let dir = mk.split_whitespace()[0].clone()
+    let out = execute(["pwd"], dir, Vec.new(), 0)?
+    out.stdout.split_whitespace()[0].clone()
+}
+
+@tag("workspace-mock")
+@timeout(ms: 900000)
+test "the workspace opt-in, path guards and mock lifecycle hold" {
+    provide { std.sys.Host } {
+        let scratch = workspace_scratch()?
+        defer hemlin.boot.clean(scratch)
+        let project = "$scratch/test project"
+        hemlin.boot.capture(["mkdir", project.clone(), "$scratch/a,b"])?
+        std.sys.Fs.symlink(home_dir(), "$scratch/home")?
+        std.sys.Fs.symlink(project.clone(), "$scratch/link")?
+
+        // Guard tests cannot start a VM, even on a regression.
+        hemlin.boot.capture(["mkdir", "$scratch/guards"])?
+        for tool in ["docker", "limactl"] {
+            std.sys.Fs.symlink("/usr/bin/false", "$scratch/guards/$tool")?
+        }
+        expect(workspace_reject(scratch, 2, ["$project", "--", "true"]),
+            "a read-only workspace must reject the form")?
+        expect(workspace_reject(scratch, 2, ["--writable", "$project", "--"]),
+            "the writable form must reject the empty command")?
+        expect(workspace_reject(scratch, 2, ["--writable", "$project", "true", "true"]),
+            "the writable form must reject two commands")?
+        expect(workspace_reject(scratch, 2, ["--writable", "", "--", "true"]),
+            "an empty workspace must reject")?
+        for path in ["/", "/Users", "/tmp", "/private/tmp", home_dir(),
+                     "$scratch/home", "$scratch/a,b", "$scratch/missing", "-"] {
+            expect(workspace_reject(scratch, 1, ["--writable", path.clone(), "--", "true"]),
+                "the writable path $path must be guarded")?
+        }
+        hemlin.boot.say("Workspace opt-in and path guards passed")?
+
+        // The mock scenarios: the driver records its actions; the suite
+        // checks the status, the recorded actions and the session side.
+        let normal = "create start shell ping command stop delete "
+        let scenarios: [Scenario; 17] = [
+            Scenario { name: "success", expected: 0, actions: normal.clone() },
+            Scenario { name: "command_error", expected: 42, actions: normal.clone() },
+            Scenario { name: "terminated", expected: 143, actions: normal.clone() },
+            Scenario { name: "stop_error", expected: 0, actions: normal.clone() },
+            Scenario { name: "delete_error", expected: 1, actions: normal.clone() },
+            Scenario { name: "leftover", expected: 1, actions: normal.clone() },
+            Scenario { name: "partial", expected: 1, actions: "create " },
+            Scenario { name: "start_error", expected: 23, actions: "create start stop delete " },
+            Scenario { name: "wrong_source", expected: 1, actions: "create stop delete " },
+            Scenario { name: "drift", expected: 1, actions: "create start stop delete " },
+            Scenario { name: "wrong_state", expected: 1, actions: "create start stop delete " },
+            Scenario { name: "extra", expected: 1, actions: "create start shell stop delete " },
+            Scenario { name: "readonly", expected: 1, actions: "create start shell stop delete " },
+            Scenario { name: "ping_error", expected: 1, actions: "create start shell ping stop delete " },
+            Scenario { name: "late_drift", expected: 1, actions: "create start shell ping stop delete " },
+            Scenario { name: "replace_home", expected: 1, actions: "create start shell ping command " },
+            Scenario { name: "replace_guest", expected: 1, actions: "create start shell ping command " },
+        ]
+        for scenario in scenarios {
+            let name = scenario.name.clone()
+            let expected = scenario.expected
+            let actions = scenario.actions.clone()
+            let root = "$scratch/$name"
+            hemlin.boot.capture(["mkdir", root.clone()])?
+            // Absolute — the driver's own cwd is the checkout's business.
+            let driver = std.path.resolve("../tests/workspace-mock.sh")?
+            let out = run(["bash", driver, name.clone(), root.clone(),
+                project.clone(), "$scratch/link"], "..", Vec.new())?
+            expect(out.status == .Code { code: expected },
+                "unexpected $name status\n${out.stdout}${out.stderr}")?
+            // The driver's combined output is the log — the bash suite's
+            // `>"$root/log" 2>&1` contract.
+            let log = std.text.concat(out.stdout, out.stderr)
+            hemlin.boot.save("$root/log", log.clone())?
+            let recorded = hemlin.boot.load("$root/actions")?
+            expect(recorded == actions, "unexpected $name actions: $recorded")?
+            let session = name == "partial" || name == "delete_error" || name == "leftover"
+                || name == "replace_home" || name == "replace_guest"
+            if session {
+                expect(std.sys.Fs.exists("$root/session/dev")? && std.sys.Fs.exists("$root/session/marker")?,
+                    "$name must leave the session side behind")?
+                expect(log.contains("LIMA_HOME=$root/session"),
+                    "$name must scope the session home\n$log")?
+            } else {
+                expect(!std.sys.Fs.exists("$root/session")?, "$name must not leave a session\n")?
+            }
+        }
+        hemlin.boot.say("Mock workspace mount, drift and lifecycle checks passed")?
+    }
+}
+
+// The live leg: a real host build through the live bind mount, then the
+// source edit that distinguishes a mount from a baked copy.
+@tag("workspace-live")
+@timeout(ms: 1200000)
+test "the live workspace builds, mounts and preserves the context" {
+    provide { std.sys.Host } {
+        let before = hemlin.boot.capture(["docker", "context", "show"])?
+        let scratch = workspace_scratch()?
+        defer hemlin.boot.clean(scratch)
+        let project = "$scratch/test project"
+        hemlin.boot.capture(["mkdir", project.clone()])?
+        std.sys.Fs.symlink(project.clone(), "$scratch/link")?
+        let token = "workspace-live-token"
+        hemlin.boot.save("$project/input", "$token\n")?
+
+        let words = env_minus(["DOCKER_CONTEXT", "DOCKER_HOST", "BUILDX_BUILDER", "BUILDKIT_HOST"])
+        words.push("DOCKER_CONTEXT=invalid")
+        words.push("DOCKER_HOST=unix:///wrong")
+        words.push("BUILDX_BUILDER=invalid")
+        words.push("BUILDKIT_HOST=tcp://wrong")
+        let argv: Vec<str> = ["bin/hemvm-tools", "workspace", "--writable", "$scratch/link",
+            "--", "bash", "-seu", "--", project.clone(), token.clone()]
+        let cmd = hemlin.boot.command_at("..", argv)
+        cmd.env = .Some(words)
+        cmd.timeout_ns = 1200000000000u64
+        let opts = std.sys.SpawnOptions.piped()
+        opts.own_group = true
+        opts.stderr = .Inherit
+        opts.stdin = .Pipe
+        opts.stdout = .File { path: "$scratch/live.log", append: false }
+        let child = std.sys.spawn_io(cmd, opts)?
+        defer std.sys.IoChild.abort(move child)
+        let _ = run(["sleep", "2"], "..", Vec.new())?
+        let script = LIVE_COMMAND
+        let _ = child.write_all(std.bytes.of_str(script).view_of())?
+        child.close_stdin()
+        let _ = wait_child(mut child)?
+
+        let output = hemlin.boot.load("$project/output")?
+        expect(output == "$token\nedited-$token\n", "the live bind must carry the edits\n$output")?
+        let owned = run(["test", "-O", "$project/output"], "..", Vec.new())?
+        expect(exit_ok(owned), "the output must be owned by the Mac user")?
+        let writable = run(["test", "-w", "$project/output"], "..", Vec.new())?
+        expect(exit_ok(writable), "the output must stay writable")?
+        let instance = hemlin.boot.load("$project/instance-path")?
+        let instance = instance.split_whitespace()[0].clone()
+        expect(instance.starts_with("/private/tmp/fw."), "the instance path must be the live one\n$instance")?
+        expect(!std.sys.Fs.exists(instance)?, "the live instance must be removed")?
+        let after = hemlin.boot.capture(["docker", "context", "show"])?
+        expect(after == before, "the docker context must be preserved\n$after")?
+        hemlin.boot.say("Docker build, live bind, Mac ownership, VM removal and context preservation passed")?
+    }
+}

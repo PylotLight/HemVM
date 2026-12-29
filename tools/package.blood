@@ -13,6 +13,15 @@ Package {
                  caps: [.Env, .Fs, .Process, .Stdio, .Clock] }]
     batches: [
         Batch { name: "hemvm.tools", marks: [.Leaf], include: ["tools/main.blood", "tools/host.blood", "tools/build.blood", "tools/ci.blood", "tools/artifact.blood"] },
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["tools/main_tests.blood", "tools/host.blood", "tools/build.blood", "tools/ci.blood", "tools/artifact.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: [
+            "tools/main_tests.blood", "tools/host.blood", "tools/build.blood",
+            "tools/ci.blood", "tools/artifact.blood", "tools/test_support.blood",
+            "tools/instances_tests.blood", "tools/e2e_cleanup_tests.blood",
+            "tools/docker_tests.blood", "tools/workspace_tests.blood",
+            "tools/onboard_tests.blood", "tools/k3s_tests.blood",
+            "tools/guestagent_vz_tests.blood", "tools/vm_transport_tests.blood",
+            "tools/x86_64_tests.blood", "tools/share_publish_tests.blood",
+            "tools/lima_offline_tests.blood", "tools/e2e_tests.blood"
+        ] }
     ]
 }

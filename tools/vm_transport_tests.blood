@@ -1,0 +1,211 @@
+namespace hemvm.tools
+
+// The SSH master and saved-kubeconfig transaction, exercised without a VM
+// — converted from tests/vm-transport.sh (the scripts close-out). The
+// limactl/ssh/lsof/curl/kubectl mocks are shell functions in the bash
+// suite; here they are the same function bodies written as PATH shims, so
+// the compiled tool sees exactly the commands it would on a Mac. Each mode
+// resets the master/portal/log side files, runs `bin/hemvm cluster
+// connect`, and checks the status, the kubeconfig, the recorded ssh calls
+// and the master's emptiness — plus the second-connect reuse for the
+// passing modes.
+
+const LIMACTL_SHIM: str = r#"
+limactl() {
+  case "$*" in
+    'list --format {{.Status}} hemlin') echo Running ;;
+    'shell --workdir=/ hemlin ip -4 -o addr show dev eth0 scope global')
+      echo "2: eth0 inet $lease/24 scope global eth0" ;;
+    'shell --workdir=/ hemlin curl '*)
+      [[ $mode != undeployed ]] || return 7
+      echo '{"ok":true,"name":"hemlin"}' ;;
+    'shell --workdir=/ hemlin sudo -n cat /etc/rancher/k3s/k3s.yaml')
+      echo '    server: https://127.0.0.1:6443'
+      if [[ $mode == duplicate ]]; then echo '    server: https://example.invalid'; fi ;;
+    *) return 91 ;;
+  esac
+}
+"#
+
+const SSH_SHIM: str = r#"
+ssh() {
+  echo "$*" >>"$log"
+  [[ $* == *'/sock/k3s.sock '* && ${!#} == lima-hemlin ]] || return 93
+  case "$*" in
+    *'-O check'*) [[ -f $master ]] || return 1; echo 'Master running (pid=123)' >&2 ;;
+    *'-O exit'*) rm -f "$master" ;;
+    *'-O forward -L 127.0.0.1:18199:'*)
+      [[ $mode != occupied ]] || return 1
+      touch "$portal" ;;
+    *'-O forward -L 127.0.0.1:18081:'*)
+      [[ ! -s $master ]] ;;
+    *'-O forward -L '*) return 0 ;;
+    *'-O cancel -L '*)
+      [[ $* == *"1:$(cat "$master"):8081 "* ]] || return 1
+      : >"$master" ;;
+    *'-fNT'*) [[ $mode != busy ]] || return 1; : >"$master" ;;
+    *) return 92 ;;
+  esac
+}
+"#
+
+const LSOFS_SHIM: str = r#"
+lsof() {
+  [[ $* == *'-p 123 '* ]] || return 1
+  echo p123
+  echo n127.0.0.1:16443
+  if [[ $mode != foreign ]]; then echo n127.0.0.1:18081; fi
+  if [[ $mode == shared ]]; then echo n127.0.0.1:19000; fi
+}
+"#
+
+const CURL_SHIM: str = r#"
+curl() {
+  [[ ${!#} == http://127.0.0.1:18199/api/health && -f $portal ]] || return 7
+  echo '{"ok":true,"name":"hemlin"}'
+}
+"#
+
+const KUBECTL_SHIM: str = r#"
+kubectl() {
+  echo "kubectl $*" >>"$log"
+  [[ $* == *'--context hemlin wait --for=condition=Ready node/hemlin '* &&
+     $mode != timeout && $mode != existing ]]
+}
+"#
+
+// The forward line every fresh master must carry (the bash suite's grep -qF).
+const FORWARD_LINE: str = "-L 127.0.0.1:16443:127.0.0.1:6443 -L 127.0.0.1:18081:127.0.0.1:8081 -L 127.0.0.1:18082:127.0.0.1:8082 -L 127.0.0.1:18083:127.0.0.1:8083"
+
+// Write one shim: the shebang, the function body, then the call.
+priv fn write_shim(tools: str, name: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$tools/$name"
+    let call = std.text.concat(name, " \"$$@\"\n")
+    let script = std.text.concat("#!/bin/bash\n",
+        std.text.concat(body, std.text.concat("\n", call)))
+    hemlin.boot.save(path, script)?
+    let _ = hemlin.boot.capture(["chmod", "+x", path.clone()])?
+}
+
+// Count the log lines carrying a needle (the bash grep -c).
+priv fn log_count(log: str, needle: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = hemlin.boot.load(log) ?? ""
+    let count = 0u64
+    for line in text.lines() { if line.contains(needle) { count += 1u64 } }
+    count
+}
+
+@tag("vm-transport")
+@timeout(ms: 600000)
+test "the SSH master and kubeconfig transaction hold across every mode" {
+    provide { std.sys.Host } {
+        let home = hemlin.boot.scratch()?
+        defer hemlin.boot.clean(home)
+        let vm = "$home/.hemlin-lima-hemlin/hemlin"
+        hemlin.boot.capture(["mkdir", "-p", "$vm/sock", "$home/tools"])?
+        let _ = hemlin.boot.capture(["cp", "../vm/lima.yaml", "$vm/lima.yaml"])?
+        let log = "$home/calls"
+        let master = "$home/master"
+        let portal = "$home/portal"
+        write_shim("$home/tools", "limactl", LIMACTL_SHIM)?
+        write_shim("$home/tools", "ssh", SSH_SHIM)?
+        write_shim("$home/tools", "lsof", LSOFS_SHIM)?
+        write_shim("$home/tools", "curl", CURL_SHIM)?
+        write_shim("$home/tools", "kubectl", KUBECTL_SHIM)?
+        hemlin.boot.say("vm-transport: the mocks are in place")?
+
+        let base = env_minus(["LIMA_HOME", "HEMLIN_INSTANCE", "HEMVM_INSTANCE", "PATH", "HOME",
+            "mode", "lease", "log", "master", "portal", "vm"])
+        base.push("HOME=$home")
+        base.push("PATH=$home/tools:/usr/bin:/bin")
+        base.push("log=$log")
+        base.push("master=$master")
+        base.push("portal=$portal")
+        base.push("vm=$vm")
+
+        let modes: [str; 12] = ["busy", "duplicate", "timeout", "existing", "success",
+            "undeployed", "occupied", "migrate", "pod", "dhcp", "foreign", "shared"]
+        for mode in modes {
+            let lease = "192.0.2.12"
+            // Reset the side files, then seed the mode's starting state.
+            let _ = hemlin.boot.capture(["rm", "-f", master.clone(), portal.clone()])?
+            hemlin.boot.capture(["touch", portal.clone()])?
+            if mode == "existing" {
+                hemlin.boot.capture(["touch", master.clone()])?
+            } else if mode == "undeployed" || mode == "occupied" || mode == "success" {
+                hemlin.boot.capture(["rm", portal.clone()])?
+            } else if mode == "migrate" {
+                hemlin.boot.save(master.clone(), "$lease\n")?
+            } else if mode == "pod" || mode == "foreign" || mode == "shared" {
+                hemlin.boot.save(master.clone(), "10.42.0.33\n")?
+            } else if mode == "dhcp" {
+                hemlin.boot.save(master.clone(), "$lease\n")?
+                lease = "192.0.2.51"
+                hemlin.boot.capture(["rm", portal.clone()])?
+            }
+            let expected = mode == "success" || mode == "undeployed" || mode == "migrate"
+                || mode == "pod" || mode == "dhcp"
+            hemlin.boot.save(log, "")?
+            hemlin.boot.save("$vm/kubeconfig", "original\n")?
+
+            let words = base.clone()
+            words.push("mode=$mode")
+            words.push("lease=$lease")
+            let out = run(["bin/hemvm", "cluster", "connect"], "..", words)?
+            let kubeconfig = hemlin.boot.load("$vm/kubeconfig")?
+            if exit_ok(out) {
+                expect(expected, "unexpected pass for $mode\n${out.stdout}${out.stderr}")?
+                expect(text_has_line(kubeconfig, "    server: https://127.0.0.1:16443"),
+                    "the kubeconfig must carry the master server\n$kubeconfig")?
+            } else {
+                expect(!expected, "unexpected fail for $mode\n${out.stdout}${out.stderr}")?
+                expect(kubeconfig.trim() == "original",
+                    "a failed connect must roll the kubeconfig back\n$kubeconfig")?
+            }
+            // No leftover .kubeconfig.* transaction files.
+            let leftover = run(["bash", "-c", "compgen -G \"$vm/.kubeconfig.*\" > /dev/null"],
+                "..", words)?
+            expect(!exit_ok(leftover), "leftover kubeconfig transactions in $mode")?
+
+            // The -O exit / -fNT / 18199 / cancel groups, mode by mode.
+            let calls = hemlin.boot.load(log) ?? ""
+            if mode == "timeout" || mode == "occupied" || mode == "pod" || mode == "dhcp" {
+                expect(calls.contains("-O exit"), "$mode must exit the master\n$calls")?
+            } else {
+                expect(!calls.contains("-O exit"), "$mode must not exit the master\n$calls")?
+            }
+            if mode == "existing" || mode == "duplicate" || mode == "migrate"
+                || mode == "shared" || mode == "foreign" {
+                expect(!calls.contains("-fNT"), "$mode must not spawn a master\n$calls")?
+            } else {
+                expect(calls.contains(FORWARD_LINE), "$mode must forward the kube and app ports\n$calls")?
+            }
+            if mode == "success" || mode == "occupied" || mode == "dhcp" {
+                expect(calls.contains("-O forward -L 127.0.0.1:18199:127.0.0.1:8199"),
+                    "$mode must forward the portal port\n$calls")?
+            } else {
+                expect(!calls.contains("18199"), "$mode must not touch the portal port\n$calls")?
+            }
+            if mode == "dhcp" || mode == "migrate" {
+                let cancel = std.text.concat(std.text.concat("-O cancel -L 127.0.0.1:18081:", lease), ":8081")
+                expect(calls.contains(cancel), "$mode must cancel the stale forward\n$calls")?
+            }
+            if expected {
+                // The master exists and is empty, and a second connect reuses
+                // it: at most one -fNT across both runs.
+                expect(std.sys.Fs.exists(master.clone())?, "$mode must leave the master")?
+                let mtext = hemlin.boot.load(master.clone())?
+                expect(mtext.is_empty(), "$mode must leave an empty master\n$mtext")?
+                let again = run(["bin/hemvm", "cluster", "connect"], "..", words)?
+                expect(exit_ok(again), "the second connect must pass for $mode\n${again.stdout}${again.stderr}")?
+                expect(log_count(log, "-fNT")? <= 1u64,
+                    "$mode must reuse the master (no second -fNT)")?
+            }
+            if mode == "duplicate" || mode == "busy" {
+                expect(!calls.contains("kubectl"), "$mode must not reach kubectl\n$calls")?
+            }
+            hemlin.boot.say("vm-transport: mode $mode holds")?
+        }
+        hemlin.boot.say("SSH forward and credential rollback tests passed")?
+    }
+}

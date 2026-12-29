@@ -3,6 +3,7 @@
     "clone_in_loop",
     "empty_catch_swallow",
     "silent_catch",
-    "silent_try_discard"
+    "silent_try_discard",
+    "sleep_in_test"
   ]
 }

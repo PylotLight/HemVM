@@ -1,0 +1,77 @@
+namespace hemvm.tools
+
+// The live multi-instance proof — converted from tests/instances.sh (the
+// scripts close-out): clone a named guest, show the registry
+// (list/profiles), scope a verb to it (-p status), delete it. Fast by
+// design — no second boot; the state machine's Boot/Deploy paths are
+// covered under the mock, and the live start path is the overnight
+// evidence in docs/instances.md.
+
+@tag("instances")
+@timeout(ms: 600000)
+test "the live clone, registry, scoped status and delete proof passes" {
+    provide { std.sys.Host } {
+        let lima = guest_home()
+        expect(std.sys.Fs.exists("$lima/hemlin/lima.yaml")?, "no hemlin guest to clone")?
+        hemlin.boot.say("instances: the guest is there")?
+
+        let tmp = hemlin.boot.scratch()?
+        defer hemlin.boot.clean(tmp)
+        // A unique name per run, as the bash suite's $$ did. The scratch
+        // leaf carries a dot (hemlin.XXXX), and the lima verbs reject
+        // dotted and uppercase names — take the random segment and fold
+        // it to lowercase.
+        let parts = tmp.split("/")
+        let last = parts.len()
+        let leaf = parts.slice(last - 1u64, last)[0].clone()
+        let leaf_parts = leaf.split(".")
+        let leaf_last = leaf_parts.len()
+        let raw = leaf_parts.slice(leaf_last - 1u64, leaf_last)[0].clone()
+        let lowered = std.bytes.Bytes.new()
+        for i in 0..raw.len() {
+            let c = raw.byte(i)
+            if c >= 65u8 && c <= 90u8 { lowered.push_byte(c + 32u8) } else { lowered.push_byte(c) }
+        }
+        let name = std.text.concat("citest-", std.bytes.Bytes.into_str_lossy(lowered))
+        let user_home = home_dir()
+        let instance = "$user_home/.hemlin-lima-$name"
+        hemlin.boot.say("instances: the name is $name")?
+        expect(!std.sys.Fs.exists(instance)?, "a stale instance home must be gone")?
+
+        let cloned = run(["bin/hemvm-tools", "vm", "clone", "hemlin", name.clone()], "..", Vec.new())?
+        hemlin.boot.say("instances: the clone returned ${cloned.stdout}${cloned.stderr}")?
+        expect(exit_ok(cloned), "the clone must pass")?
+        hemlin.boot.say("instances: cloned $name")?
+        expect(std.sys.Fs.exists("$instance/$name/lima.yaml")?, "the clone left no config behind")?
+        hemlin.boot.say("instances: the config is there")?
+        // Absolute paths — the child's cwd is the tool's own business.
+        let repo = std.path.resolve("..")?
+        let compared = run(["cmp", "$repo/vm/lima.yaml", "$instance/$name/lima.yaml"], repo, Vec.new())?
+        expect(exit_ok(compared), "the clone config must differ or match unexpectedly\n${compared.stdout}${compared.stderr}")?
+        hemlin.boot.say("instances: the clone config matches")?
+
+        let listed = run(["bin/hemvm-tools", "vm", "list"], "..", Vec.new())?
+        expect(exit_ok(listed), "vm list must pass\n${listed.stderr}")?
+        let shown = false
+        for line in listed.stdout.lines() { if line.starts_with("$name ") { shown = true } }
+        expect(shown, "list did not show the named guest\n${listed.stdout}")?
+        hemlin.boot.say("instances: the registry shows the clone")?
+
+        let profiles = run(["bin/hemvm-tools", "vm", "profiles"], "..", Vec.new())?
+        expect(exit_ok(profiles), "vm profiles must pass\n${profiles.stderr}")?
+        let profiled = false
+        for line in profiles.stdout.lines() { if line.starts_with("$name ") { profiled = true } }
+        expect(profiled, "profiles did not show the named guest\n${profiles.stdout}")?
+        hemlin.boot.say("instances: the profiles show the clone")?
+
+        // A config-only clone is Stopped; the verb scopes to its dedicated home.
+        let status = run(["bin/hemvm-tools", "vm", "-p", name.clone(), "status"], "..", Vec.new())?
+        expect(status.stdout.contains(name), "scoped status did not show the guest\n${status.stdout}${status.stderr}")?
+
+        let _ = execute(["bin/hemvm-tools", "vm", "delete", name.clone()], "..", Vec.new(), 0)?
+        expect(std.sys.Fs.exists(instance)?,
+            "delete removed the whole home; the shared Lima state should remain")?
+        hemlin.boot.clean(instance)
+        hemlin.boot.say("Live clone/list/profiles/scoped-status/delete passed")?
+    }
+}

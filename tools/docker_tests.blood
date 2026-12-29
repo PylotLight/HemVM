@@ -1,0 +1,165 @@
+namespace hemvm.tools
+
+// The docker contract suite — converted from tests/docker.sh (the scripts
+// close-out): mock docker, limactl and curl as PATH scripts in a fixture
+// directory, then exercise the tool's docker verb across the context
+// lifecycle (missing/ready/unavailable/collision/wrongengine), the smoke
+// path (ready/stale/busy) and the benchmark. No daemon, VM or socket.
+
+const EXPECTED_SOCKET: str = "unix:///mock-home/.hemlin-lima-hemlin/hemlin/sock/docker.sock"
+// The bash suite's printf '%064d' 1 / 2 — 64-char digest and container id
+// the mocks hand back.
+const DIGEST: str = "0000000000000000000000000000000000000000000000000000000000000001"
+const CID: str = "0000000000000000000000000000000000000000000000000000000000000002"
+
+const DOCKER_MOCK: str = r#"#!/bin/bash
+docker() {
+  echo "docker $*" >>"$fixture/trace"
+  [[ -z ${DOCKER_CONTEXT-}${DOCKER_HOST-}${BUILDX_BUILDER-}${BUILDKIT_HOST-} ]] || exit 33
+  case "$*" in
+    'context ls --format {{.Name}}')
+      echo colima
+      if [[ $mode != missing ]]; then echo hemlin; fi ;;
+    "context create hemlin --docker host=$expected") ;;
+    'context inspect hemlin --format {{.Endpoints.docker.Host}}')
+      if [[ $mode == collision ]]; then echo unix:///other; else echo "$expected"; fi ;;
+    '--context hemlin info --format {{.ID}}') echo hemlin-id ;;
+    '--context hemlin version --format '*|'--context hemlin info --format '*) ;;
+    '--context hemlin build --quiet -')
+      definition=$(cat)
+      token=$(sed -n 's/.*echo \([^ ]*\) > .*/\1/p' <<< "$definition")
+      [[ -n $token ]]
+      echo "$token" > "$fixture/token"
+      [[ $definition == *"echo $token > /www/index.html"* ]] || exit 32
+      echo "sha256:$digest" ;;
+    '--context hemlin run --detach '*'--publish 127.0.0.1:8080:8080 sha256:'"$digest")
+      if [[ $mode == busy ]]; then exit 19; fi
+      echo "$cid" ;;
+    "--context hemlin container rm --force $cid"|"--context hemlin image rm sha256:$digest") ;;
+    *) exit 31 ;;
+  esac
+}
+docker "$@"
+"#
+
+const LIMACTL_MOCK: str = r#"#!/bin/bash
+limactl() {
+  [[ $LIMA_HOME == /mock-home/.hemlin-lima-hemlin &&
+     $* == 'shell --workdir=/ hemlin docker --host unix:///var/run/docker.sock info --format {{.ID}}' ]] || exit 35
+  if [[ $mode == wrongengine ]]; then echo wrong-id; else echo hemlin-id; fi
+}
+limactl "$@"
+"#
+
+const CURL_MOCK: str = r#"#!/bin/bash
+curl() {
+  echo "curl $*" >>"$fixture/trace"
+  case "$*" in
+    *"--unix-socket ${expected#unix://} "*"http://localhost/_ping")
+      if [[ $mode == unavailable ]]; then exit 7; fi
+      echo OK ;;
+    *"http://127.0.0.1:18080/")
+      if [[ $mode == stale ]]; then echo unrelated; else cat "$fixture/token"; fi ;;
+    *) exit 30 ;;
+  esac
+}
+curl "$@"
+"#
+
+struct DockerExercise { ok: bool, trace: str }
+
+// One exercise: truncate the trace, run the tool's docker verb under the
+// fixture's PATH and env, and return the status verdict plus the trace —
+// exactly the bash suite's exercise() contract.
+priv fn docker_exercise(fixture: str, mode: str, op: str, expected: u8) -> DockerExercise needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    hemlin.boot.say("docker: exercising $mode/$op")?
+    hemlin.boot.save("$fixture/trace", "")?
+    let words = env_minus(["LIMA_HOME", "LIMA_INSTANCE", "HEMVM_INSTANCE", "HEMLIN_INSTANCE",
+        "mode", "fixture", "digest", "cid", "expected",
+        "PATH", "HOME", "DOCKER_CONTEXT", "DOCKER_HOST", "BUILDX_BUILDER", "BUILDKIT_HOST"])
+    words.push("mode=$mode")
+    words.push("fixture=$fixture")
+    words.push("digest=$DIGEST")
+    words.push("cid=$CID")
+    words.push("expected=$EXPECTED_SOCKET")
+    words.push("PATH=$fixture:/usr/bin:/bin")
+    words.push("HOME=/mock-home")
+    words.push("DOCKER_CONTEXT=colima")
+    words.push("DOCKER_HOST=unix:///wrong")
+    words.push("BUILDX_BUILDER=elsewhere")
+    words.push("BUILDKIT_HOST=tcp://wrong")
+    let out = run(["bin/hemvm-tools", "docker", op.clone()], "..", words)?
+    hemlin.boot.say("docker: the tool said\n${out.stderr}")?
+    let trace_out = run(["cat", "$fixture/trace"], "..", Vec.new())?
+    DockerExercise { ok: out.status == .Code { code: expected }, trace: trace_out.stdout }
+}
+
+@tag("docker-mock")
+@timeout(ms: 600000)
+test "the docker context, isolation, smoke cleanup and benchmark contract holds" {
+    provide { std.sys.Host } {
+        let fixture = hemlin.boot.scratch()?
+        defer hemlin.boot.clean(fixture)
+        hemlin.boot.save("$fixture/docker", DOCKER_MOCK)?
+        hemlin.boot.save("$fixture/limactl", LIMACTL_MOCK)?
+        hemlin.boot.save("$fixture/curl", CURL_MOCK)?
+        for tool in ["docker", "limactl", "curl"] {
+            hemlin.boot.capture(["chmod", "755", "$fixture/$tool"])?
+        }
+
+        let missing = docker_exercise(fixture, "missing", "connect", 0)?
+        expect(missing.ok, "missing/connect must pass with the trace\n${missing.trace}")?
+        expect(missing.trace.contains("context create hemlin --docker host=$EXPECTED_SOCKET"),
+            "the missing mode must create the context\n${missing.trace}")?
+
+        let ready = docker_exercise(fixture, "ready", "connect", 0)?
+        expect(ready.ok, "ready/connect must pass with the trace\n${ready.trace}")?
+        expect(!ready.trace.contains("context create"), "the ready mode must not recreate\n${ready.trace}")?
+        expect(ready.trace.contains("--context hemlin version"), "the ready mode must version-check\n${ready.trace}")?
+
+        let unavailable = docker_exercise(fixture, "unavailable", "connect", 1)?
+        expect(unavailable.ok, "unavailable/connect must fail with the trace\n${unavailable.trace}")?
+        expect(!unavailable.trace.contains("context create"), "unavailable must not create the context\n${unavailable.trace}")?
+
+        let collision = docker_exercise(fixture, "collision", "connect", 1)?
+        expect(collision.ok, "collision/connect must fail with the trace\n${collision.trace}")?
+        expect(!collision.trace.contains("--context hemlin"), "collision must not touch the context\n${collision.trace}")?
+        expect(!collision.trace.contains("context create"), "collision must not create the context\n${collision.trace}")?
+
+        let collided_smoke = docker_exercise(fixture, "collision", "smoke", 1)?
+        expect(collided_smoke.ok, "collision/smoke must fail with the trace\n${collided_smoke.trace}")?
+        expect(!collided_smoke.trace.contains("--context hemlin"), "collision/smoke must not touch the context\n${collided_smoke.trace}")?
+
+        let wrongengine = docker_exercise(fixture, "wrongengine", "smoke", 1)?
+        expect(wrongengine.ok, "wrongengine/smoke must fail with the trace\n${wrongengine.trace}")?
+        expect(!wrongengine.trace.contains("--context hemlin build"),
+            "wrongengine must not build against the wrong engine\n${wrongengine.trace}")?
+
+        let smoke = docker_exercise(fixture, "ready", "smoke", 0)?
+        hemlin.boot.say("docker: the smoke trace\n${smoke.trace}")?
+        expect(smoke.ok, "ready/smoke must pass with the trace\n${smoke.trace}")?
+        expect(smoke.trace.contains("container rm --force $CID") && smoke.trace.contains("image rm sha256:$DIGEST"),
+            "the smoke must clean the container and the image\n${smoke.trace}")?
+
+        let stale = docker_exercise(fixture, "stale", "smoke", 1)?
+        expect(stale.ok, "stale/smoke must fail with the trace\n${stale.trace}")?
+        expect(stale.trace.contains("container rm --force $CID") && stale.trace.contains("image rm sha256:$DIGEST"),
+            "the stale smoke must still clean up\n${stale.trace}")?
+
+        let busy = docker_exercise(fixture, "busy", "smoke", 19)?
+        expect(busy.ok, "busy/smoke must surface the busy status with the trace\n${busy.trace}")?
+        expect(!busy.trace.contains("container rm"), "busy must not remove the container\n${busy.trace}")?
+        expect(busy.trace.contains("image rm sha256:$DIGEST"), "busy must still remove the image\n${busy.trace}")?
+
+        let benchmark = docker_exercise(fixture, "ready", "benchmark", 0)?
+        expect(benchmark.ok, "ready/benchmark must pass with the trace\n${benchmark.trace}")?
+        let pings = 0u64
+        for line in benchmark.trace.lines() { if line.contains("ping_seconds") { pings += 1u64 } }
+        expect(pings == 5u64, "the benchmark must ping five times, saw $pings\n${benchmark.trace}")?
+
+        let unknown = docker_exercise(fixture, "ready", "unknown", 2)?
+        expect(unknown.ok, "ready/unknown must surface the usage status\n${unknown.trace}")?
+
+        hemlin.boot.say("Docker context, isolation, smoke cleanup and benchmark tests passed")?
+    }
+}

@@ -1,0 +1,66 @@
+namespace hemvm.tools
+
+// The deferred e2e cleanup — converted from tests/e2e-cleanup.sh (the
+// scripts close-out): retry the stale workload namespaces and the locally
+// built app images. The e2e gate itself does not wait for k3s namespace
+// termination on the 2-CPU/2-GiB reference node.
+
+@tag("e2e-cleanup")
+@timeout(ms: 1500000) // Namespace termination on the reference node is slow.
+test "the deferred e2e namespaces and app images are cleaned" {
+    provide { std.sys.Host } {
+        let lima = guest_home()
+        let config = "$lima/hemlin/kubeconfig"
+        expect(std.sys.Fs.exists(config)?, "No Hemlin kubeconfig at $config")?
+        let words = guest_env()
+
+        let names = run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            "get", "namespaces", "-o", "name"], "..", words.clone())?
+        expect(exit_ok(names), "the namespaces must be listable\n${names.stderr}")?
+        let suffixes: Vec<str> = Vec.new()
+        for line in names.stdout.lines() {
+            if line.starts_with("namespace/hemlin-e2e-") {
+                suffixes.push((line.strip_prefix("namespace/hemlin-e2e-") ?? "").clone())
+            }
+        }
+        for suffix in suffixes {
+            let ns = "hemlin-e2e-$suffix"
+            let gone = false
+            for attempt in 0..12u64 {
+                let _ = attempt
+                let _ = run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                    "delete", "namespace", ns.clone(), "--wait=false", "--ignore-not-found"],
+                    "..", words.clone())?
+                let inner = false
+                for i in 0..10u64 {
+                    let _ = i
+                    let probe = run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                        "get", "namespace", ns.clone()], "..", words.clone())?
+                    if !exit_ok(probe) { inner = true; break }
+                    let _ = run(["sleep", "2"], "..", Vec.new())?
+                }
+                if inner { gone = true; break }
+            }
+            expect(gone, "namespace $ns is still terminating; retry the suite")?
+            hemlin.boot.say("cleaned: $ns")?
+        }
+
+        let images_out = run(["docker", "--context", "hemlin", "image", "ls",
+            "--format", "{{.Repository}}:{{.Tag}}"], "..", words.clone())?
+        let images: Vec<str> = Vec.new()
+        if exit_ok(images_out) {
+            for line in images_out.stdout.lines() {
+                if line.starts_with("hemlin-e2e-app:") {
+                    let dup = false
+                    for seen in images { if seen == line { dup = true } }
+                    if !dup { images.push(line.clone()) }
+                }
+            }
+        }
+        for image in images {
+            let rm = run(["docker", "--context", "hemlin", "image", "rm", image.clone()], "..", words.clone())?
+            expect(exit_ok(rm), "retained: $image")?
+            hemlin.boot.say("cleaned: $image")?
+        }
+    }
+}

@@ -1,0 +1,838 @@
+namespace hemvm.tools
+
+// The full e2e gate — converted from tests/e2e.sh (the scripts close-out):
+// docker pull -> automatically usable in k3s, like Colima. The hemlin guest
+// runs one k3s node whose cri-dockerd shares the Docker image store, so
+// `docker --context hemlin pull` is the whole distribution step: no
+// registry, no push. Each proof deploys a pulled (or locally built) image
+// as a Deployment + Service, reaches it through ServiceLB on the Mac
+// loopback AND through cluster DNS, then writes and reads data back.
+//
+// The 2 GiB guest hosts the small workloads together and ClickHouse last
+// with its memory measured. Sizing notes: docs/e2e.md. The bash suite's
+// --keep flag is the E2E_KEEP environment variable: E2E_KEEP=1 retains the
+// namespace, the locally built image and the ServiceLB tunnels (the same
+// "Retained ..." lines print). The bash EXIT trap becomes the deferred
+// cleanup: on failure it dumps pods/svc/events first, then deletes the
+// namespace (waiting for it to go), removes the built images with the
+// ancestor wait, and re-checks the docker and kubectl contexts last — the
+// trap's rc.
+
+// --- the manifests and build bodies (the bash heredocs, verbatim) --------
+
+const MONGO_MANIFEST: str = r#"apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mongo
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mongo}}
+  template:
+    metadata:
+      labels: {app: mongo}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: mongo
+          image: @IMAGE@
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 27017}]
+          readinessProbe:
+            tcpSocket: {port: 27017}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+spec:
+  type: LoadBalancer
+  selector: {app: mongo}
+  ports:
+    - {port: 27017, targetPort: 27017}
+"#
+
+const POSTGRES_MANIFEST: str = r#"apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: @IMAGE@
+          imagePullPolicy: IfNotPresent
+          env: [{name: POSTGRES_HOST_AUTH_METHOD, value: trust}]
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [pg_isready, -U, postgres]}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  type: LoadBalancer
+  selector: {app: postgres}
+  ports:
+    - {port: 5432, targetPort: 5432}
+"#
+
+const VALKEY_MANIFEST: str = r#"apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: valkey}}
+  template:
+    metadata:
+      labels: {app: valkey}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: valkey
+          image: @IMAGE@
+          imagePullPolicy: IfNotPresent
+          args: [valkey-server, --save, "", --appendonly, "no"]
+          ports: [{containerPort: 6379}]
+          readinessProbe:
+            exec: {command: [valkey-cli, ping]}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+spec:
+  type: LoadBalancer
+  selector: {app: valkey}
+  ports:
+    - {port: 6379, targetPort: 6379}
+"#
+
+const LOCALAPP_MANIFEST: str = r#"apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: local-app
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: local-app}}
+  template:
+    metadata:
+      labels: {app: local-app}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: app
+          image: @IMAGE@
+          imagePullPolicy: Never
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /, port: 8080}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: local-app
+spec:
+  type: LoadBalancer
+  selector: {app: local-app}
+  ports:
+    - {port: 8080, targetPort: 8080}
+"#
+
+const CLICKHOUSE_MANIFEST: str = r#"apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: clickhouse}}
+  template:
+    metadata:
+      labels: {app: clickhouse}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: clickhouse
+          image: @IMAGE@
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: CLICKHOUSE_USER, value: default}
+            - {name: CLICKHOUSE_PASSWORD, value: @PASSWORD@}
+          ports: [{containerPort: 8123}]
+          readinessProbe:
+            httpGet: {path: /ping, port: 8123}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+spec:
+  type: LoadBalancer
+  selector: {app: clickhouse}
+  ports:
+    - {port: 8123, targetPort: 8123}
+"#
+
+// The registry-free build's Dockerfile (the bash engine build ... - <<EOF).
+const LOCAL_DOCKERFILE: str = r#"FROM busybox:1.37.0-musl
+RUN mkdir /www && echo built-locally-in-guest > /www/index.html
+USER 65534:65534
+CMD ["sh","-ec","exec httpd -f -h /www -p 8080"]
+"#
+
+// The ClickHouse password the manifests, the SQL pods and the Mac readback
+// all share (the bash ch_pass).
+const CH_PASS: str = "hemlin-e2e"
+
+// The raw-wire probes: bash printf pipelines, verbatim from tests/e2e.sh.
+// The pods speak their protocols; these prove the ServiceLB port answers
+// them from the Mac.
+//
+// A raw OP_QUERY isMaster (admin.$cmd, {ismaster:1}) — verified against
+// mongod 9.0: 304 bytes back.
+const MONGO_HELLO: str = r#"printf '\x36\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\xd4\x07\x00\x00admin.$cmd\x00\x00\x00\x00\x00\xff\xff\xff\xff\x13\x00\x00\x00\x10ismaster\x00\x01\x00\x00\x00\x00' | nc -w 3 127.0.0.1 17017 | wc -c | tr -d ' '"#
+
+// A protocol-3.0 startup message for user/database postgres; the first
+// reply byte must be 'R' (AuthenticationOk under trust) — hex 52.
+const PG_STARTUP: str = r#"printf '\x00\x00\x00\x29\x00\x03\x00\x00user\x00postgres\x00database\x00postgres\x00\x00' | nc -w 3 127.0.0.1 15432 | head -c 1 | od -An -tx1 | tr -d ' \n'"#
+
+// The plain RESP inline protocol from the Mac.
+const VALKEY_MAC: str = r#"printf 'SET hemlin-e2e mac-ok\r\nGET hemlin-e2e\r\n' | nc -w 3 127.0.0.1 16379 | tr -d '\r'"#
+
+// --- the run's accumulated state ------------------------------------------
+
+// The bash cleanup()'s closure over ns/tunnels/built/active/context, plus
+// the child environment and the guest paths every helper needs.
+struct E2EState {
+    env: Vec<str>,
+    config: str,
+    vm: str,
+    ns: str,
+    node_ip: str,
+    tunnels: Vec<str>,
+    built: Vec<str>,
+    active: str,
+    context: str,
+    keep: bool,
+}
+
+// --- the process vocabulary (the bash cluster/here/engine) ----------------
+
+// The engine verb (the bash engine()): docker --context hemlin ..., asserting
+// the exit code like the bash set -e did.
+priv fn e2e_engine(state: E2EState, args: Vec<str>, code: u8) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["docker", "--context", "hemlin"]
+    for arg in args { argv.push(arg.clone()) }
+    execute(argv, "..", state.env, code)?
+}
+
+// The engine verb whatever the status — the caller asserts.
+priv fn e2e_engine_out(state: E2EState, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["docker", "--context", "hemlin"]
+    for arg in args { argv.push(arg.clone()) }
+    run(argv, "..", state.env)?
+}
+
+// The cluster verb scoped to the e2e namespace (the bash here()), asserting
+// the exit code.
+priv fn e2e_here(state: E2EState, args: Vec<str>, code: u8) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["kubectl", "--kubeconfig", state.config.clone(), "--context", "hemlin", "-n", state.ns.clone()]
+    for arg in args { argv.push(arg.clone()) }
+    execute(argv, "..", state.env, code)?
+}
+
+// The cluster verb whatever the status — the caller asserts.
+priv fn e2e_here_out(state: E2EState, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["kubectl", "--kubeconfig", state.config.clone(), "--context", "hemlin", "-n", state.ns.clone()]
+    for arg in args { argv.push(arg.clone()) }
+    run(argv, "..", state.env)?
+}
+
+// Run and swallow the spawn failure too (the bash || true contract): the
+// caller inspects the status and streams. Never fails, so the deferred
+// cleanup can lean on it.
+priv fn e2e_soft(argv: Vec<str>, env: Vec<str>) -> std.sys.Output needs { std.sys.Process } {
+    let cmd = hemlin.boot.command_at("..", argv)
+    if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "", timed_out: false }
+    }
+}
+
+// Feed <payload> to <argv>'s stdin and return the captured stdout — the
+// bash heredoc-on-stdin contract (here apply -f - <<EOF, engine build -
+// <<EOF). The payload is bytes on the child's stdin; nothing re-parses it.
+priv fn e2e_stdin_cmd(argv: Vec<str>, env: Vec<str>, payload: str, timeout_ns: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = hemlin.boot.command_at("..", argv)
+    cmd.env = .Some(env.clone())
+    cmd.timeout_ns = timeout_ns
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, opts)?
+    defer std.sys.IoChild.abort(move child)
+    let _ = child.write_all(std.bytes.of_str(payload).view_of())?
+    child.close_stdin()
+    let log = ""
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut chunk, 300000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if n == 0u64 { break }
+        log = std.text.concat(log, std.bytes.Bytes.into_str_lossy(move chunk))
+    }
+    let status = wait_child(mut child)?
+    std.sys.Output { status: status, stdout: log, stderr: "", timed_out: false }
+}
+
+// The kubectl apply with the manifest on stdin (the bash here apply -f -).
+priv fn e2e_apply(state: E2EState, manifest: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["kubectl", "--kubeconfig", state.config.clone(), "--context", "hemlin", "-n", state.ns.clone(), "apply", "-f", "-"]
+    e2e_stdin_cmd(argv, state.env.clone(), manifest, 120000000000u64)?
+}
+
+// The registry-free build: the Dockerfile on stdin (the bash
+// engine build --quiet --platform linux/arm64 --provenance=false -t ... -).
+priv fn e2e_build(state: E2EState, tag: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["docker", "--context", "hemlin", "build", "--quiet",
+        "--platform", "linux/arm64", "--provenance=false", "-t", tag.clone(), "-"]
+    e2e_stdin_cmd(argv, state.env.clone(), LOCAL_DOCKERFILE, 600000000000u64)?
+}
+
+// --- the ServiceLB tunnels (the bash tunnel_up/tunnel_down) ---------------
+
+// The bash tunnel_down: -O exit the master (the destination is needed even
+// on macOS ssh), then remove the control socket. Both soft — never fails.
+priv fn e2e_tunnel_down(state: E2EState, name: str) -> () needs { std.sys.Process, std.sys.Fs } {
+    let vm = state.vm.clone()
+    let sock = "$vm/sock/e2e-$name.sock"
+    let argv: Vec<str> = ["ssh", "-F", "$vm/ssh.config", "-S", sock.clone(), "-O", "exit", "lima-hemlin"]
+    let cmd = hemlin.boot.command_at("..", argv)
+    cmd.env = .Some(state.env.clone())
+    cmd.stderr = .Null
+    let _ = try { let _ = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { let _ = std.sys.Fs.remove(sock)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+// ServiceLB publishes via netfilter, which Lima's socket discovery cannot
+// see, so every localhost check needs its own SSH forward. One master per
+// port, its own control socket, and the nc poll that proves the forward.
+priv fn e2e_tunnel_up(state: E2EState, name: str, guest_port: str, host_port: str) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    e2e_tunnel_down(state, name)
+    let vm = state.vm.clone()
+    let node_ip = state.node_ip.clone()
+    let sock = "$vm/sock/e2e-$name.sock"
+    let argv: Vec<str> = ["ssh", "-F", "$vm/ssh.config", "-S", sock,
+        "-o", "ControlMaster=yes", "-o", "ControlPersist=no", "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-fNT",
+        "-L", "127.0.0.1:$host_port:$node_ip:$guest_port", "lima-hemlin"]
+    let cmd = hemlin.boot.command_at("..", argv)
+    cmd.env = .Some(state.env.clone())
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 120000000000u64
+    let opened = std.sys.Process.run_status(cmd)?
+    if !exit_ok(opened) {
+        std.sys.Stdio.eprintln("tunnel $name did not open 127.0.0.1:$host_port -> $node_ip:$guest_port")
+        return false
+    }
+    for _ in 0..20u64 {
+        let probe = e2e_soft(["nc", "-z", "-w", "1", "127.0.0.1", host_port.clone()], state.env)
+        if exit_ok(probe) { return true }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    std.sys.Stdio.eprintln("tunnel $name did not open 127.0.0.1:$host_port -> $node_ip:$guest_port")
+    false
+}
+
+// --- the client pods (the bash client_pod/pod_finished/expect_log) --------
+
+// A client pod: one disposable run with the image's own client (the bash
+// client_pod). Its completion is e2e_pod_finished's business.
+priv fn e2e_client_pod(state: E2EState, name: str, image: str, args: Vec<str>) -> () needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["kubectl", "--kubeconfig", state.config.clone(), "--context", "hemlin", "-n", state.ns.clone(),
+        "run", name.clone(), "--image=$image", "--image-pull-policy=IfNotPresent", "--restart=Never",
+        "--overrides={\"spec\":{\"automountServiceAccountToken\":false}}", "--command", "--"]
+    for arg in args { argv.push(arg.clone()) }
+    let _ = execute(argv, "..", state.env, 0)?
+}
+
+// A client pod is done when it reaches Succeeded (or Failed). The bash
+// suite waited 90s per client pod; on this 2-CPU node the mongot JVM
+// window right after the mongo section makes 90s marginal (the client
+// pods' DNS and the servers' replies stretch under that load), so the
+// converted waits here are 180s — the same gate, the same checks.
+priv fn e2e_pod_finished(state: E2EState, name: str, seconds: u64) -> bool needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + seconds * 1000000000u64
+    loop {
+        if std.sys.Clock.now() >= deadline { return false }
+        let phase = e2e_here_out(state, ["get", "pod", name.clone(), "-o", "jsonpath={.status.phase}"])?
+        if exit_ok(phase) {
+            let text = phase.stdout.trim()
+            if text == "Succeeded" || text == "Failed" { return true }
+        }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+}
+
+// The bash expect_log (grep -F): the pod's logs must carry the pattern; the
+// matching lines are the return value.
+priv fn e2e_expect_log(state: E2EState, name: str, pattern: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let logs = e2e_here_out(state, ["logs", name.clone()])?
+    let text = logs.stdout
+    let matched: Vec<str> = Vec.new()
+    for line in text.lines() {
+        if line.contains(pattern) { matched.push(line.clone()) }
+    }
+    if matched.is_empty() {
+        std.sys.Stdio.eprintln("expected '$pattern' in pod $name:")
+        std.sys.Stdio.eprintln(text)
+        fail std.sys.io(.Invalid, "expected '$pattern' in pod $name")
+    }
+    std.text.join(matched, "\n")
+}
+
+// metrics-server needs a scrape cycle before a new pod reports. Retry, then
+// degrade to "n/a" — the memory figure is evidence, not a proof gate. The
+// empty string is the caller's signal to degrade.
+priv fn e2e_top_mem(state: E2EState, selector: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..15u64 {
+        let top = e2e_here_out(state, ["top", "pod", "-l", selector.clone(), "--no-headers"])?
+        if exit_ok(top) {
+            let values: Vec<str> = Vec.new()
+            for line in top.stdout.lines() {
+                let fields = line.split_whitespace()
+                if fields.len() >= 3u64 { values.push(fields[2].clone()) }
+            }
+            if !values.is_empty() { return std.text.join(values, "\n") }
+        }
+        std.sys.Clock.sleep(std.time.millis(4000))
+    }
+    ""
+}
+
+// One SQL statement through a disposable busybox pod (wget --post-data);
+// the pod's logs are the return (the bash sql_pod). The statement must not
+// contain single quotes.
+priv fn e2e_sql_pod(state: E2EState, name: str, sql: str) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let script = std.text.concat(std.text.concat("wget -qO /tmp/out --post-data='", sql),
+        std.text.concat("' http://default:", std.text.concat(CH_PASS, "@clickhouse:8123/ && cat /tmp/out")))
+    e2e_client_pod(state, name, "busybox:1.37.0-musl", ["sh", "-ec", script])?
+    if !e2e_pod_finished(state, name, 180)? {
+        let tail = e2e_here_out(state, ["logs", name.clone(), "--tail=5"])?
+        std.sys.Stdio.eprintln("clickhouse $name did not finish:\n${tail.stdout}")
+        fail std.sys.io(.Invalid, "clickhouse $name did not finish")
+    }
+    let phase = e2e_here_out(state, ["get", "pod", name.clone(), "-o", "jsonpath={.status.phase}"])?
+    let text = phase.stdout.trim()
+    if text != "Succeeded" {
+        let tail = e2e_here_out(state, ["logs", name.clone(), "--tail=5"])?
+        std.sys.Stdio.eprintln("clickhouse $name finished as $text:\n${tail.stdout}")
+        fail std.sys.io(.Invalid, "clickhouse $name finished as $text")
+    }
+    let logs = e2e_here_out(state, ["logs", name.clone()])?
+    logs.stdout
+}
+
+// --- the guest address and the wire probes --------------------------------
+
+// The bash guest_ip's IPv4 literal shape.
+priv fn e2e_ipv4(text: str) -> bool {
+    let parts = text.split(".")
+    if parts.len() != 4u64 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if c < 48u8 || c > 57u8 { return false }
+        }
+    }
+    true
+}
+
+// The guest's eth0 address (the bash guest_ip): every ServiceLB forward
+// points at it.
+priv fn e2e_guest_ip() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let out = guest_run(guest_home(), "hemlin", ["ip", "-4", "-o", "addr", "show", "dev", "eth0", "scope", "global"])?
+    if !exit_ok(out) { return "" }
+    for line in out.stdout.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() >= 4u64 {
+            let cidr = fields[3].clone()
+            let address = cidr.split("/")[0].clone()
+            if e2e_ipv4(address) { return address }
+        }
+    }
+    ""
+}
+
+// Run one wire probe through bash; the empty string is the probe's failure
+// answer (the bash || true / empty default).
+priv fn e2e_wire(state: E2EState, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = run(["bash", "-c", script.clone()], "..", state.env)?
+    if !exit_ok(out) { return "" }
+    out.stdout
+}
+
+// The byte counter's parse: wc -c's number, zero on anything else (the
+// bash arithmetic's empty-string default).
+priv fn e2e_count(text: str) -> u64 {
+    try { std.num.parse_u64(text.trim())? } catch { _ => 0u64 }
+}
+
+// --- the deferred cleanup (the bash cleanup() EXIT trap) ------------------
+
+// The trap's whole body: the tunnels down unless kept, the failure dump,
+// the namespace delete with the gone wait, the built images with the
+// ancestor wait, and the docker + kubectl context preservation check last
+// — its verdict is the trap's rc.
+priv fn e2e_cleanup(state: E2EState, failed: bool) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if failed || !state.keep {
+        for tunnel in state.tunnels {
+            let name = tunnel.split(":")[0].clone()
+            e2e_tunnel_down(state, name)
+        }
+    }
+    if failed {
+        let dump = e2e_here_out(state, ["get", "pods,svc", "-o", "wide"])?
+        if exit_ok(dump) { hemlin.boot.say(dump.stdout)? }
+        let events = e2e_here_out(state, ["get", "events", "--sort-by=.lastTimestamp"])?
+        if exit_ok(events) {
+            let lines = events.stdout.lines()
+            let from = if lines.len() > 20u64 { lines.len() - 20u64 } else { 0u64 }
+            hemlin.boot.say(std.text.join(lines.slice(from, lines.len()), "\n"))?
+        }
+    }
+    if state.keep {
+        let built_text = if state.built.is_empty() { "none" } else { std.text.join(state.built, " ") }
+        let tunnel_text = if state.tunnels.is_empty() { "none" } else { std.text.join(state.tunnels, " ") }
+        let ns = state.ns.clone()
+        let vm = state.vm.clone()
+        hemlin.boot.say("Retained namespace $ns, images $built_text and tunnels $tunnel_text.")?
+        hemlin.boot.say("Close a tunnel later with: ssh -F $vm/ssh.config -S $vm/sock/e2e-NAME.sock -O exit")?
+    } else {
+        let ns = state.ns.clone()
+        let _ = e2e_here_out(state, ["delete", "namespace", ns.clone(), "--wait=false"])?
+        let gone = false
+        for _ in 0..20u64 {
+            let probe = e2e_here_out(state, ["get", "namespace", ns.clone()])?
+            if !exit_ok(probe) { gone = true; break }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+        if !gone {
+            hemlin.boot.say("Retained namespace $ns; k3s teardown is still running.")?
+            hemlin.boot.say("Retry cleanup with: blood test hemvm.tools --tag e2e-cleanup")?
+        }
+        for image in state.built {
+            // The pod's container can still reference the image while the
+            // namespace tears down; wait the container out, then report a
+            // remaining conflict instead of failing an otherwise green gate.
+            let waited = 0u64
+            loop {
+                let ps = e2e_engine_out(state, ["ps", "-a", "-q", "--filter", "ancestor=$image"])?
+                let busy = exit_ok(ps) && !ps.stdout.trim().is_empty()
+                if !busy || waited >= 60u64 { break }
+                std.sys.Clock.sleep(std.time.millis(1000))
+                waited += 1u64
+            }
+            let inspected = e2e_engine_out(state, ["image", "inspect", image.clone()])?
+            if exit_ok(inspected) {
+                let removed = e2e_engine_out(state, ["image", "rm", image.clone()])?
+                if !exit_ok(removed) {
+                    hemlin.boot.say("Retained image $image; retry cleanup with: blood test hemvm.tools --tag e2e-cleanup")?
+                }
+            }
+        }
+    }
+    let now_active = run(["docker", "context", "show"], "..", state.env)?
+    let now_context = e2e_soft(["kubectl", "config", "current-context"], state.env)
+    let context_now = if exit_ok(now_context) { now_context.stdout.trim() } else { "" }
+    exit_ok(now_active) && now_active.stdout.trim() == state.active && context_now == state.context
+}
+
+// --- the gate --------------------------------------------------------------
+
+@tag("e2e")
+@timeout(ms: 2700000) // Image pulls, five rollouts and the client pods on a 2-CPU node.
+test "the pull/build, Deployment, ServiceLB and DNS e2e passes" {
+    provide { std.sys.Host } {
+        expect(guest_up()?, "the hemlin guest must be running")?
+        hemlin.boot.say("e2e: the guest is up")?
+        expect(k3s_ready()?, "the hemlin guest's k3s must be ready")?
+        hemlin.boot.say("e2e: k3s is ready")?
+
+        let lima = guest_home()
+        let vm = "$lima/hemlin"
+        let config = "$vm/kubeconfig"
+        let keep = !std.sys.Env.var("E2E_KEEP").unwrap_or("").is_empty()
+
+        // The bash suite's unset contract: every child sees the fleet's
+        // LIMA_HOME and none of the Docker routing keys.
+        let words = env_minus(["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH", "BUILDX_BUILDER", "BUILDKIT_HOST", "DOCKER_DEFAULT_PLATFORM", "LIMA_HOME"])
+        words.push("LIMA_HOME=$lima")
+
+        // The contexts the trap's final check preserves, captured before the
+        // connects (the bash suite's order).
+        let active_out = run(["docker", "context", "show"], "..", words)?
+        expect(exit_ok(active_out), "the docker context must be readable\n${active_out.stderr}")?
+        let active = active_out.stdout.trim()
+        let context_out = run(["kubectl", "config", "current-context"], "..", words)?
+        let context = if exit_ok(context_out) { context_out.stdout.trim() } else { "" }
+
+        let _ = execute(["bin/hemvm-tools", "docker", "connect"], "..", words, 0)?
+        hemlin.boot.say("e2e: the docker context is connected")?
+        let _ = execute(["bin/hemvm", "cluster", "connect"], "..", words, 0)?
+        hemlin.boot.say("e2e: the cluster is connected")?
+
+        let node_ip = e2e_guest_ip()?
+        expect(e2e_ipv4(node_ip.clone()), "the guest's eth0 address is not an IPv4 literal\n$node_ip")?
+        hemlin.boot.say("e2e: the guest address is $node_ip")?
+
+        // The bash $$-$RANDOM namespace: the pid plus a clock draw.
+        let pid = std.sys.Process.pid()
+        let seed = std.sys.Clock.now() % 32768u64
+        let ns = "hemlin-e2e-$pid-$seed"
+        let app_tag = "hemlin-e2e-app:$seed"
+        let _ = execute(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            "create", "namespace", ns.clone()], "..", words, 0)?
+        hemlin.boot.say("e2e: the namespace $ns is created")?
+
+        let state = E2EState { env: words.clone(), config: config.clone(), vm: vm.clone(),
+            ns: ns.clone(), node_ip: node_ip.clone(), tunnels: Vec.new(), built: Vec.new(),
+            active: active.clone(), context: context.clone(), keep: keep }
+        // The EXIT trap, deferred: on any failure path it runs with the
+        // accumulated state; the success path calls it explicitly below.
+        errdefer { let _ = e2e_cleanup(state, true) ?? false }
+
+        // ---------------------------------------------------------------- mongo ----
+        // mongodb/mongodb-atlas-local:9 is the image the Mac workloads already
+        // use. It bundles mongod 9.0 plus the mongot (Atlas Search) JVM and
+        // self-initialises a single-node replica set. It must run WITHOUT a
+        // /data volume: the image ships /data pre-chowned for uid 1000, while
+        // an empty volume root is root:root 755, and mongot then dies with
+        // AccessDeniedException on /data/mongot.
+        let mongo_image = "mongodb/mongodb-atlas-local:9"
+        hemlin.boot.say("== mongo: pulling $mongo_image into the shared store (no push follows)")?
+        let _ = e2e_engine(state, ["pull", mongo_image.clone()], 0)?
+        let inspected = e2e_engine_out(state, ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", mongo_image.clone()])?
+        expect(exit_ok(inspected) && inspected.stdout.trim() == "linux/arm64",
+            "the mongo image must be linux/arm64, saw ${inspected.stdout}")?
+        let applied = e2e_apply(state, MONGO_MANIFEST.replace("@IMAGE@", mongo_image))?
+        expect(exit_ok(applied), "the mongo manifests must apply\n${applied.stdout}")?
+        let _ = e2e_here(state, ["rollout", "status", "deployment/mongo", "--timeout=240s"], 0)?
+        let _ = e2e_here(state, ["wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}", "service/mongo", "--timeout=120s"], 0)?
+        let lb_out = e2e_here_out(state, ["get", "service/mongo", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}"])?
+        let mongo_lb = lb_out.stdout.trim()
+        hemlin.boot.say("e2e: mongo is deployed at $mongo_lb")?
+        let mongo_up = e2e_tunnel_up(state, "mongo", "27017", "17017")?
+        expect(mongo_up, "the mongo tunnel must open")?
+        state.tunnels.push("mongo:17017")
+        // Client A writes and reads through cluster DNS; client B through the
+        // ServiceLB address. Both use the image's own mongosh.
+        let _ = e2e_client_pod(state, "mongo-dns", mongo_image.clone(),
+            ["mongosh", "--quiet", "mongodb://mongo:27017/e2e", "--eval",
+             r#"db.items.insertOne({via:"dns",ok:true}); print("MARKER " + db.items.findOne({via:"dns"}).ok)"#])?
+        let dns_done = e2e_pod_finished(state, "mongo-dns", 180)?
+        if !dns_done {
+            let tail = e2e_here_out(state, ["logs", "mongo-dns", "--tail=10"])?
+            std.sys.Stdio.eprintln(tail.stdout)
+            fail std.sys.io(.Invalid, "the mongo-dns pod did not finish")
+        }
+        let dns_line = e2e_expect_log(state, "mongo-dns", "MARKER true")?
+        hemlin.boot.say("mongo DNS: $dns_line")?
+        let _ = e2e_here(state, ["delete", "pod", "mongo-dns", "--wait=false"], 0)?
+        let _ = e2e_client_pod(state, "mongo-lb", mongo_image.clone(),
+            ["mongosh", "--quiet", "mongodb://$mongo_lb:27017/e2e", "--eval",
+             r#"db.items.insertOne({via:"lb",ok:true}); print("MARKER " + db.items.findOne({via:"lb"}).ok)"#])?
+        let lb_done = e2e_pod_finished(state, "mongo-lb", 180)?
+        if !lb_done {
+            let tail = e2e_here_out(state, ["logs", "mongo-lb", "--tail=10"])?
+            std.sys.Stdio.eprintln(tail.stdout)
+            fail std.sys.io(.Invalid, "the mongo-lb pod did not finish")
+        }
+        let lb_line = e2e_expect_log(state, "mongo-lb", "MARKER true")?
+        hemlin.boot.say("mongo ServiceLB IP: $lb_line")?
+        let _ = e2e_here(state, ["delete", "pod", "mongo-lb", "--wait=false"], 0)?
+        // Mac loopback: the raw OP_QUERY must come back through the ServiceLB
+        // tunnel. Retry while the tunnel and mongod settle under load.
+        let hello_bytes = 0u64
+        for _ in 0..10u64 {
+            let hello = e2e_wire(state, MONGO_HELLO)?
+            hello_bytes = e2e_count(hello)
+            if hello_bytes >= 100u64 { break }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        expect(hello_bytes >= 100u64, "the mongo isMaster query got $hello_bytes bytes")?
+        hemlin.boot.say("mongo ServiceLB on 127.0.0.1:17017 answered the OP_QUERY isMaster with $hello_bytes bytes")?
+        let mongo_mem = e2e_top_mem(state, "app=mongo")?
+        let mongo_mem = if mongo_mem.is_empty() { "n/a" } else { mongo_mem }
+        hemlin.boot.say("mongo working set: $mongo_mem (metrics-server)")?
+
+        // ------------------------------------------------------------ postgres ----
+        // postgres:17 with trust auth. A psql client pod creates a table,
+        // inserts and selects through DNS; the Mac loopback proves the
+        // ServiceLB port responds.
+        let postgres_image = "postgres:17"
+        hemlin.boot.say("== postgres: pulling $postgres_image into the shared store")?
+        let _ = e2e_engine(state, ["pull", postgres_image.clone()], 0)?
+        let applied = e2e_apply(state, POSTGRES_MANIFEST.replace("@IMAGE@", postgres_image))?
+        expect(exit_ok(applied), "the postgres manifests must apply\n${applied.stdout}")?
+        let _ = e2e_here(state, ["rollout", "status", "deployment/postgres", "--timeout=180s"], 0)?
+        let _ = e2e_here(state, ["wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}", "service/postgres", "--timeout=120s"], 0)?
+        hemlin.boot.say("e2e: postgres is deployed")?
+        let pg_up = e2e_tunnel_up(state, "postgres", "5432", "15432")?
+        expect(pg_up, "the postgres tunnel must open")?
+        state.tunnels.push("postgres:15432")
+        let _ = e2e_client_pod(state, "pg-client", postgres_image.clone(),
+            ["sh", "-ec", r#"psql -U postgres -h postgres -v ON_ERROR_STOP=1 -tA <<SQL
+CREATE TABLE e2e (k text primary key, v int);
+INSERT INTO e2e VALUES ('hemlin', 6);
+SELECT k || '=' || v FROM e2e;
+SQL"#])?
+        let pg_done = e2e_pod_finished(state, "pg-client", 180)?
+        if !pg_done {
+            let tail = e2e_here_out(state, ["logs", "pg-client", "--tail=10"])?
+            std.sys.Stdio.eprintln(tail.stdout)
+            fail std.sys.io(.Invalid, "the pg-client pod did not finish")
+        }
+        let pg_line = e2e_expect_log(state, "pg-client", "hemlin=6")?
+        hemlin.boot.say("postgres DNS: $pg_line")?
+        let _ = e2e_here(state, ["delete", "pod", "pg-client", "--wait=false"], 0)?
+        // A protocol-3.0 startup message for user/database postgres; the
+        // first reply byte must be 'R' (AuthenticationOk under trust).
+        let pg_first = ""
+        for _ in 0..10u64 {
+            pg_first = e2e_wire(state, PG_STARTUP)?
+            if pg_first == "52" { break }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        expect(pg_first == "52", "the postgres startup reply was $pg_first, expected 52 (R)")?
+        hemlin.boot.say("postgres ServiceLB on 127.0.0.1:15432 answered the wire startup with R")?
+
+        // ------------------------------------------------------------- valkey ----
+        // valkey/valkey:8.0 is already in use on the Mac. Pin the ARM64
+        // manifest so the native node runs it without emulation, then drive
+        // it with the plain RESP inline protocol: once from a client pod over
+        // DNS, once from the Mac.
+        let valkey_image = "valkey/valkey:8.0"
+        hemlin.boot.say("== valkey: pulling the ARM64 manifest of $valkey_image")?
+        let _ = e2e_engine(state, ["pull", "--platform", "linux/arm64", valkey_image.clone()], 0)?
+        let inspected = e2e_engine_out(state, ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", valkey_image.clone()])?
+        expect(exit_ok(inspected) && inspected.stdout.trim() == "linux/arm64",
+            "the valkey image must be linux/arm64, saw ${inspected.stdout}")?
+        let applied = e2e_apply(state, VALKEY_MANIFEST.replace("@IMAGE@", valkey_image))?
+        expect(exit_ok(applied), "the valkey manifests must apply\n${applied.stdout}")?
+        let _ = e2e_here(state, ["rollout", "status", "deployment/valkey", "--timeout=120s"], 0)?
+        let _ = e2e_here(state, ["wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}", "service/valkey", "--timeout=120s"], 0)?
+        hemlin.boot.say("e2e: valkey is deployed")?
+        let vk_up = e2e_tunnel_up(state, "valkey", "6379", "16379")?
+        expect(vk_up, "the valkey tunnel must open")?
+        state.tunnels.push("valkey:16379")
+        let _ = e2e_client_pod(state, "vk-client", "busybox:1.37.0-musl",
+            ["sh", "-ec", r#"printf "SET hemlin-e2e dns-ok\r\nGET hemlin-e2e\r\n" | nc -w 5 valkey 6379;
+   printf "DEL hemlin-e2e\r\n" | nc -w 5 valkey 6379"#])?
+        let vk_done = e2e_pod_finished(state, "vk-client", 180)?
+        if !vk_done {
+            let tail = e2e_here_out(state, ["logs", "vk-client", "--tail=10"])?
+            std.sys.Stdio.eprintln(tail.stdout)
+            fail std.sys.io(.Invalid, "the vk-client pod did not finish")
+        }
+        let vk_line = e2e_expect_log(state, "vk-client", "dns-ok")?
+        let vk_lines = vk_line.lines()
+        let vk_last = vk_lines.slice(vk_lines.len() - 1u64, vk_lines.len())[0].clone()
+        hemlin.boot.say("valkey DNS: $vk_last")?
+        let _ = e2e_here(state, ["delete", "pod", "vk-client", "--wait=false"], 0)?
+        let valkey_local = ""
+        for _ in 0..10u64 {
+            valkey_local = e2e_wire(state, VALKEY_MAC)?
+            if valkey_local.contains("mac-ok") { break }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        expect(valkey_local.contains("mac-ok"), "the valkey ServiceLB round trip failed: $valkey_local")?
+        hemlin.boot.say("valkey ServiceLB on 127.0.0.1:16379: SET/GET from the Mac returned mac-ok")?
+
+        // ------------------------------------------- local build, no registry ----
+        // The litellm pattern: docker build inside the guest, deploy straight
+        // from the shared store with imagePullPolicy Never. Nothing is pushed
+        // anywhere.
+        hemlin.boot.say("== local build: $app_tag (registry-free, litellm pattern)")?
+        let built_out = e2e_build(state, app_tag.clone())?
+        expect(exit_ok(built_out), "the local build must pass\n${built_out.stdout}")?
+        let built_id = built_out.stdout.trim()
+        if !built_id.is_empty() { hemlin.boot.say(built_id)? }
+        state.built.push(app_tag.clone())
+        let applied = e2e_apply(state, LOCALAPP_MANIFEST.replace("@IMAGE@", app_tag))?
+        expect(exit_ok(applied), "the local-app manifests must apply\n${applied.stdout}")?
+        let _ = e2e_here(state, ["rollout", "status", "deployment/local-app", "--timeout=120s"], 0)?
+        let _ = e2e_here(state, ["wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}", "service/local-app", "--timeout=120s"], 0)?
+        hemlin.boot.say("e2e: local-app is deployed")?
+        let app_up = e2e_tunnel_up(state, "local-app", "8080", "18090")?
+        expect(app_up, "the local-app tunnel must open")?
+        state.tunnels.push("local-app:18090")
+        let body_out = run(["curl", "-q", "--noproxy", "*", "-fsS", "--retry", "8", "--retry-delay", "1",
+            "--retry-all-errors", "--max-time", "3", "http://127.0.0.1:18090/"], "..", state.env)?
+        let app_body = body_out.stdout.trim()
+        expect(exit_ok(body_out) && app_body == "built-locally-in-guest", "the local app returned: $app_body")?
+        hemlin.boot.say("local build: ServiceLB on 127.0.0.1:18090 served '$app_body' (imagePullPolicy: Never)")?
+
+        // ------------------------------------------------------------ clickhouse ----
+        // The heaviest in-use image, so it deploys last and its memory is
+        // measured. ClickHouse speaks SQL over plain HTTP, but since the 26.x
+        // image the entrypoint disables network access for user "default"
+        // unless CLICKHOUSE_USER/CLICKHOUSE_PASSWORD are set — so set them and
+        // use the http://user:password@host form (busybox wget understands it).
+        let clickhouse_image = "clickhouse/clickhouse-server:26.8.36.3"
+        hemlin.boot.say("== clickhouse: pulling $clickhouse_image into the shared store")?
+        let _ = e2e_engine(state, ["pull", clickhouse_image.clone()], 0)?
+        let applied = e2e_apply(state, CLICKHOUSE_MANIFEST
+            .replace("@IMAGE@", clickhouse_image).replace("@PASSWORD@", CH_PASS))?
+        expect(exit_ok(applied), "the clickhouse manifests must apply\n${applied.stdout}")?
+        let _ = e2e_here(state, ["rollout", "status", "deployment/clickhouse", "--timeout=300s"], 0)?
+        let _ = e2e_here(state, ["wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}", "service/clickhouse", "--timeout=120s"], 0)?
+        hemlin.boot.say("e2e: clickhouse is deployed")?
+        let ch_up = e2e_tunnel_up(state, "clickhouse", "8123", "18123")?
+        expect(ch_up, "the clickhouse tunnel must open")?
+        state.tunnels.push("clickhouse:18123")
+        let _ = e2e_sql_pod(state, "ch-ddl", "CREATE TABLE IF NOT EXISTS e2e (k String, v UInt32) ENGINE = MergeTree ORDER BY k")?
+        let _ = e2e_here(state, ["delete", "pod", "ch-ddl", "--wait=false"], 0)?
+        let _ = e2e_sql_pod(state, "ch-insert", r#"INSERT INTO e2e FORMAT JSONEachRow {"k":"hemlin","v":7}"#)?
+        let _ = e2e_here(state, ["delete", "pod", "ch-insert", "--wait=false"], 0)?
+        let ch_select = e2e_sql_pod(state, "ch-select", "SELECT concat(k, toString(v)) FROM e2e")?
+        expect(ch_select.trim() == "hemlin7", "the clickhouse select returned: ${ch_select}")?
+        hemlin.boot.say("clickhouse DNS: HTTP SQL created, inserted and selected hemlin7")?
+        let _ = e2e_here(state, ["delete", "pod", "ch-select", "--wait=false"], 0)?
+        let ch_mac = ""
+        for _ in 0..10u64 {
+            let probe = run(["curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "5",
+                "-u", std.text.concat("default:", CH_PASS), "--data-binary",
+                "SELECT concat(k, toString(v)) FROM e2e", "http://127.0.0.1:18123/"], "..", state.env)?
+            ch_mac = if exit_ok(probe) { probe.stdout.trim() } else { "" }
+            if ch_mac == "hemlin7" { break }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        expect(ch_mac == "hemlin7", "the clickhouse ServiceLB returned: $ch_mac")?
+        hemlin.boot.say("clickhouse ServiceLB on 127.0.0.1:18123 read the same row back: hemlin7")?
+        let clickhouse_mem = e2e_top_mem(state, "app=clickhouse")?
+        let clickhouse_mem = if clickhouse_mem.is_empty() { "n/a" } else { clickhouse_mem }
+        hemlin.boot.say("clickhouse working set: $clickhouse_mem (metrics-server)")?
+
+        hemlin.boot.say("E2E PASSED: pull/build into the Docker store -> Deployment -> ServiceLB + DNS -> data")?
+        // The trap's success path: the same cleanup the errdefer runs on any
+        // failure, and its context verdict is the trap's rc.
+        let preserved = e2e_cleanup(state, false)?
+        expect(preserved, "the docker and kubectl contexts must survive the e2e run")?
+    }
+}

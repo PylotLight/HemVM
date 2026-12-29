@@ -1,0 +1,341 @@
+namespace hemvm.tools
+
+// Offline Lima mock harness — converted from tests/lima-offline.sh (the
+// scripts close-out). Exercises the host tools and their guest shell
+// bodies against synthetic command output supplied through BASH_ENV and a
+// PATH limactl shim, covering in-hemlin (including split-deployment tar
+// streaming), x86_64, guestagent-vz and guestagent pin/restart modes.
+
+const OFFLINE_MOCK_ENV: str = r#"
+limactl() (
+  set -euo pipefail
+  if [[ $1 == list ]]; then
+    if [[ $* == *--format* ]]; then echo Running; else echo "hemlin Running"; fi
+    exit
+  fi
+  [[ $1 == shell && $2 == --workdir=/ && $3 == hemlin ]]
+  shift 3
+  case "$1" in
+    env)
+      export "$2" "$3"
+      code=$6 ;;
+    nice)
+      shift 6
+      code=$(cat) ;;
+    sudo)
+      if [[ $3 == unshare ]]; then
+        # Stop before the separate mount namespace and Unix RPC probe.
+        code=$(sed '/^mount -t tmpfs/,$d')
+        if [[ $scenario == truncated-rpc ]]; then
+          code+=$'\necho HEMLIN_GUESTAGENT_FRAME 000000000d0a0b'
+        elif [[ $scenario != missing-rpc ]]; then
+          code+=$'\necho HEMLIN_GUESTAGENT_FRAME 000000000d0a0b12093132372e302e302e31'
+        fi
+      else
+        export "$4"
+        code=$7
+      fi ;;
+    *) exit 99 ;;
+  esac
+  code=${code//source \/etc\/os-release/ID=fedora VERSION_ID=45 PRETTY_NAME=Fedora}
+  code=${code//\/run\/hemlin-agent.lock/$HOME\/agent.lock}
+  code=${code//\/usr\/local\/bin\/lima-guestagent/$HOME\/agent}
+  bash -c "$code" mock "$@"
+)
+uname() { if [[ ${1:-} == -sm ]]; then command uname -sm; else echo aarch64; fi; }
+flock() { : > "$HOME/locked"; }
+file() { echo 'EFI handoff entry point x86-64 statically linked'; }
+mkfs.fat() { :; }
+mcopy() { :; }
+mmd() { :; }
+truncate() { :; }
+mkfs.ext4() { :; }
+dd() { :; }
+ssh-keygen() { :; }
+nice() { shift 2; "$@"; }
+qemu-system-aarch64() { echo QEMU; }
+tar() {
+  if [[ $1 == -xf ]]; then [[ -f $HOME/locked ]] || return 1; fi
+  command tar "$@"
+}
+sha256sum() {
+  case $1 in
+    -c) shasum -a 256 -c - ;;
+    /proc/42/exe)
+      if [[ $scenario == stuck || ( $scenario == stale && ! -e $HOME/restarted ) ]]; then
+        echo stale
+      else
+        echo "$mock_digest"
+      fi ;;
+    "$HOME"/agent.*)
+      if [[ $scenario == bad-archive ]]; then echo bad; else echo "$mock_digest"; fi ;;
+    *) echo "$mock_digest" ;;
+  esac
+}
+systemctl() {
+  case $1 in
+    show) echo 42 ;;
+    restart) : > "$HOME/restarted" ;;
+    is-active) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+ss() {
+  [[ $1 == -H ]] || return 0
+  local owner=42 cid=2
+  [[ $scenario != wrong-owner ]] || owner=420
+  [[ $scenario != wrong-peer ]] || cid=20
+  echo 'v_str LISTEN 0 4096 3:2222 *:* users:(("agent",pid=42,fd=3))'
+  echo "v_str ESTAB 0 0 3:2222 $cid:5000 users:((agent,pid=$owner,fd=4))"
+}
+timeout() {
+  case "$*" in
+    *qemu-system-x86_64*)
+      [[ -f $HOME/locked ]] || return 1
+      n=$(cat "$HOME/x86count" 2>/dev/null || echo 0)
+      n=$((n + 1))
+      echo "$n" > "$HOME/x86count"
+      echo "Hemlin OS $xpin x86_64 UEFI64 pid1=init"
+      echo 'vda serial=hemlin-efi sectors=32768 ro=1'
+      echo 'vdb serial=hemlin-data-a sectors=65536 ro=0'
+      if [[ $* != *hemlin-data-b* ]]; then
+        [[ $scenario != early ]] || return 0
+        return 124
+      fi
+      if [[ $scenario != bad-iso || $* != *hemlin-x86_64.img* ]]; then
+        echo 'vdc serial=hemlin-data-b sectors=98304 ro=0'
+      fi
+      echo HEMLIN_X86_64_UEFI_OK
+      case $n in
+        1)
+          echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext4 token=written'
+          echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext4 token=written'
+          echo HEMLIN_X86_64_FS_OK ;;
+        3|4)
+          echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext4 token=verified'
+          echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext4 token=verified'
+          echo HEMLIN_X86_64_PERSIST_OK ;;
+      esac ;;
+    *qemu-system-aarch64*)
+      echo "Linux version $apin (mock)"
+      echo '[ 0.1] Run /sbin/init as init process'
+      if [[ $* == *hemlin_qualify* ]]; then
+        echo 'UEFI firmware'
+        echo 'HEMLIN_HOSTKEY ssh-ed25519 AAAA'
+        echo HEMLIN_EFI_SSH_OK
+        [[ $scenario != missing-blood ]] || { echo HEMLIN_BOOT_OK; return; }
+      fi
+      echo HEMLIN_BLOOD_OK
+      [[ $scenario != partial ]] || { echo HEMLIN_BOOT_OK_EXTRA; return; }
+      printf 'HEMLIN_BOOT_OK\r\n' ;;
+    *ssh*)
+      printf 'probe\nhemlin\nLinux %s aarch64 GNU/Linux\n' "$apin" ;;
+    *) return 99 ;;
+  esac
+}
+"#
+
+const OFFLINE_DIGEST: str = "30f2bce92655d0b1115bde2f4ff1a7b052d75459762c13b65ae4692162a8bc3c"
+
+priv fn offline_kernel_pin(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = hemlin.boot.load(path)?
+    let pin = ""
+    for line in text.lines() {
+        let prefix = "BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE=\""
+        if line.starts_with(prefix) {
+            let parts = line.split("\"")
+            if parts.len() >= 2u64 { pin = parts[1].clone() }
+        }
+    }
+    expect(!pin.is_empty(), "empty kernel pin in $path")?
+    pin
+}
+
+// Verify the in-hemlin report contract (mirrors boot/in_hemlin_tests.blood).
+priv fn offline_check_in_hemlin(dir: str, env: Vec<str>, pin: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = execute(["bin/hemvm-tools", "in-hemlin", "--efi"], dir.clone(), env.clone(), 0)?
+    let report = out.stdout
+    let kernel = false
+    let init = false
+    let blood = false
+    let boot = false
+    let ssh = false
+    let phase = 0u64
+    for line in report.lines() {
+        if line.contains("Linux version $pin ") { kernel = true }
+        if line.contains("Run /sbin/init as init process") { init = true }
+        if line == "HEMLIN_BLOOD_OK" { blood = true }
+        if line == "HEMLIN_BOOT_OK" { boot = true }
+        if line == "HEMLIN_EFI_SSH_OK" { ssh = true }
+        let fields = line.split_whitespace()
+        if fields.len() >= 2u64 && (fields[0] == "base" || fields[0] == "efi") && fields[1] == "markers" {
+            let efi = fields[0] == "efi"
+            expect(kernel && init && blood && boot && (!efi || ssh),
+                "the $line summary lacks its evidence")?
+            expect(phase == (if efi { 1u64 } else { 0u64 }), "the summaries arrive base then efi")?
+            phase += 1u64
+            kernel = false
+            init = false
+            blood = false
+            boot = false
+            ssh = false
+        }
+    }
+    expect(phase == 2u64, "expected two boot summaries")?
+    expect(report.contains("ssh\tprobe"), "no ssh probe evidence")?
+    expect(report.contains("ssh\themlin"), "no ssh hemlin evidence")?
+    expect(report.contains("ssh\tLinux $pin aarch64 "), "no ssh kernel evidence")?
+    expect(report.contains("HEMLIN_NESTED_COMPLETE"), "no nested-complete marker")?
+    let bad = execute(["env", "IMAGES=/dev/null", "bin/hemvm-tools", "in-hemlin"], dir, env, 1)?
+    expect(bad.stderr.contains("Missing Image rootfs.ext2 "), "a missing image must be named")?
+}
+
+priv fn offline_reset(home: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = hemlin.boot.capture(["rm", "-f", "$home/locked", "$home/x86count"])?
+}
+
+priv fn offline_env_with(base: Vec<str>, scenario: str) -> Vec<str> {
+    let words = base.clone()
+    words.push("scenario=$scenario")
+    words
+}
+
+@tag("lima-offline")
+@timeout(ms: 600000)
+test "the offline Lima mock harness qualifies in-hemlin, x86_64 and guestagent scenarios" {
+    provide { std.sys.Host } {
+        let root_abs = std.path.resolve("..")?
+        let _ = execute(["bin/hemvm-tools", "build", "cli"], "..", Vec.new(), 0)?
+
+        let home = hemlin.boot.scratch()?
+        defer hemlin.boot.clean(home)
+
+        let mock_env_path = "$home/mock_env.sh"
+        hemlin.boot.save(mock_env_path.clone(), OFFLINE_MOCK_ENV)?
+
+        let tools_dir = "$home/tools"
+        let images = "$home/images"
+        let out_dir = "$home/hemlin-x86_64/out/images"
+        let guest_home_dir = "$home/.hemlin-lima-hemlin"
+        let _ = hemlin.boot.capture(["mkdir", "-p", tools_dir.clone(), "$guest_home_dir/hemlin",
+            images.clone(), out_dir.clone()])?
+        hemlin.boot.save("$tools_dir/limactl", "#!/bin/bash\nlimactl \"$$@\"\n")?
+        let _ = hemlin.boot.capture(["chmod", "+x", "$tools_dir/limactl"])?
+        let _ = hemlin.boot.capture(["ln", "-s", "$root_abs/vm/lima.yaml", "$guest_home_dir/hemlin/lima.yaml"])?
+
+        for name in ["Image", "rootfs.ext2", "QEMU_EFI.fd", "QEMU_VARS.fd"] {
+            hemlin.boot.save("$images/$name", "mock\n")?
+        }
+        hemlin.boot.save("$out_dir/bzImage", "mock\n")?
+        hemlin.boot.save("$out_dir/hemlin-x86_64.img", "mock\n")?
+        hemlin.boot.save("$home/agent", "mock\n")?
+        let _ = hemlin.boot.capture(["chmod", "+x", "$home/agent"])?
+        let _ = execute(["bash", "-c", "gzip -c \"$home/agent\" > \"$home/archive.gz\""], "..",
+            env_with(["home=$home"]), 0)?
+
+        let apin = offline_kernel_pin("../os/configs/hemlin_virt_defconfig")?
+        let xpin = offline_kernel_pin("../os/x86_64/configs/hemlin_x86_64_defconfig")?
+        let orig_path = std.sys.Env.var("PATH").unwrap_or("/usr/bin:/bin")
+
+        let base = env_minus(["HOME", "LIMA_HOME", "PATH", "BASH_ENV", "IMAGES",
+            "HEMVM_CI_STRICT", "HEMVM_GUESTAGENT", "HEMLIN_GUESTAGENT", "mock_digest",
+            "apin", "xpin", "scenario"])
+        base.push("HOME=$home")
+        base.push("LIMA_HOME=$guest_home_dir")
+        base.push("PATH=$tools_dir:$orig_path")
+        base.push("BASH_ENV=$mock_env_path")
+        base.push("IMAGES=$images")
+        base.push("HEMVM_CI_STRICT=1")
+        base.push("HEMVM_GUESTAGENT=$home/archive.gz")
+        base.push("mock_digest=$OFFLINE_DIGEST")
+        base.push("apin=$apin")
+        base.push("xpin=$xpin")
+
+        // --- in-hemlin scenarios ---
+        for sc in ["good", "legacy"] {
+            offline_reset(home.clone())?
+            offline_check_in_hemlin("..", offline_env_with(base.clone(), sc.clone()), apin.clone())?
+            hemlin.boot.say("PASS in-hemlin $sc")?
+        }
+
+        // Split-deployment tar stream without IMAGES set.
+        let co = "$home/checkout"
+        let _ = hemlin.boot.capture(["mkdir", "-p", "$co/bin/os", "$co/bin/os-daemon",
+            "$co/nasd", "$co/vm", "$co/os/configs"])?
+        hemlin.boot.save("$co/nasd/main.blood", "")?
+        let _ = hemlin.boot.capture(["ln", "-s", "$root_abs/bin/hemvm-tools", "$co/bin/hemvm-tools"])?
+        let _ = hemlin.boot.capture(["cp", "$root_abs/vm/lima.yaml", "$co/vm/"])?
+        let _ = hemlin.boot.capture(["cp", "$root_abs/os/configs/hemlin_virt_defconfig", "$co/os/configs/"])?
+        for name in ["Image", "rootfs.ext2"] { hemlin.boot.save("$co/bin/os-daemon/$name", "$name\n")? }
+        for name in ["QEMU_EFI.fd", "QEMU_VARS.fd"] { hemlin.boot.save("$co/bin/os/$name", "$name\n")? }
+        let split_env: Vec<str> = Vec.new()
+        for entry in base {
+            if !entry.starts_with("IMAGES=") { split_env.push(entry.clone()) }
+        }
+        offline_reset(home.clone())?
+        offline_check_in_hemlin(co, offline_env_with(split_env, "good"), apin.clone())?
+        hemlin.boot.say("PASS in-hemlin split-checkout good")?
+
+        for sc in ["missing-blood", "partial"] {
+            offline_reset(home.clone())?
+            let ok_run = try {
+                offline_check_in_hemlin("..", offline_env_with(base.clone(), sc.clone()), apin.clone())?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            expect(!ok_run, "in-hemlin $sc must fail")?
+            hemlin.boot.say("PASS in-hemlin $sc (rejected)")?
+        }
+
+        // --- x86_64 scenarios ---
+        for sc in ["good", "legacy"] {
+            offline_reset(home.clone())?
+            x86_64_run(offline_env_with(base.clone(), sc.clone()), guest_home_dir.clone(), "1")?
+            hemlin.boot.say("PASS x86_64 $sc")?
+        }
+        for sc in ["early", "bad-iso"] {
+            offline_reset(home.clone())?
+            let ok_run = try {
+                x86_64_run(offline_env_with(base.clone(), sc.clone()), guest_home_dir.clone(), "1")?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            expect(!ok_run, "x86_64 $sc must fail")?
+            hemlin.boot.say("PASS x86_64 $sc (rejected)")?
+        }
+
+        // --- guestagent-vz scenarios ---
+        offline_reset(home.clone())?
+        let vz_ev = guestagent_vz_run(offline_env_with(base.clone(), "good"), guest_home_dir.clone(), true)?
+        expect(vz_ev.contains("HEMLIN_GUESTAGENT_VSOCK_CONNECTED "),
+            "guestagent-vz good must emit HEMLIN_GUESTAGENT_VSOCK_CONNECTED")?
+        hemlin.boot.say("PASS guestagent-vz good")?
+
+        for sc in ["wrong-owner", "wrong-peer", "missing-rpc", "truncated-rpc", "stale"] {
+            offline_reset(home.clone())?
+            let ok_run = try {
+                let _ = guestagent_vz_run(offline_env_with(base.clone(), sc.clone()), guest_home_dir.clone(), true)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            expect(!ok_run, "guestagent-vz $sc must fail")?
+            hemlin.boot.say("PASS guestagent-vz $sc (rejected)")?
+        }
+
+        // --- guestagent pin/restart scenarios ---
+        offline_reset(home.clone())?
+        let _ = execute(["bin/hemvm-tools", "guestagent"], "..", offline_env_with(base.clone(), "bad-archive"), 1)?
+        hemlin.boot.say("PASS guestagent bad-archive")?
+
+        offline_reset(home.clone())?
+        let _ = execute(["bin/hemvm-tools", "guestagent"], "..", offline_env_with(base.clone(), "good"), 0)?
+        expect(!std.sys.Fs.exists("$home/restarted")?, "guestagent good must not restart")?
+        hemlin.boot.say("PASS guestagent good")?
+
+        offline_reset(home.clone())?
+        let _ = execute(["bin/hemvm-tools", "guestagent"], "..", offline_env_with(base.clone(), "stale"), 0)?
+        expect(std.sys.Fs.exists("$home/restarted")?, "guestagent stale must restart")?
+        hemlin.boot.say("PASS guestagent stale")?
+
+        offline_reset(home.clone())?
+        let _ = execute(["bin/hemvm-tools", "guestagent"], "..", offline_env_with(base.clone(), "stuck"), 1)?
+        hemlin.boot.say("PASS guestagent stuck")?
+    }
+}
