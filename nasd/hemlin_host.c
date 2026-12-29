@@ -2085,6 +2085,13 @@ static void state_reconcile(void) {
 }
 
 uint64_t hemlin_srv_start(int port) {
+    /* HEMLIN_PORT overrides the listen port: tests and side-by-side
+     * serves must not collide with the fleet's :8199 (mirrors hemlin). */
+    const char *port_env = getenv("HEMLIN_PORT");
+    if (port_env && *port_env) {
+        int parsed = atoi(port_env);
+        if (parsed > 0 && parsed < 65536) port = parsed;
+    }
     signal(SIGPIPE, SIG_IGN);
     if (!mkdir_p(state_dir())) { perror("hemlin: state directory"); return 0; }
     if (!state_load()) {

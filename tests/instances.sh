@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -f "$HOME/.hemlin-lima-hemlin/hemlin/lima.yaml" ]] ||
   { echo "No hemlin guest to clone" >&2; exit 1; }
-name=citest-$
+name=citest-$$
 home="$HOME/.hemlin-lima-$name"
 [[ ! -e "$home" && ! -L "$home" ]] || exit 1
 bin/hemvm-tools vm clone hemlin "$name"

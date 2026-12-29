@@ -109,12 +109,12 @@ if [[ ${BASH_ENV:-} == "${BASH_SOURCE[0]}" ]]; then
         echo HEMLIN_X86_64_UEFI_OK
         case $n in
           1)
-            echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext2 token=written'
-            echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext2 token=written'
+            echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext4 token=written'
+            echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext4 token=written'
             echo HEMLIN_X86_64_FS_OK ;;
           3|4)
-            echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext2 token=verified'
-            echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext2 token=verified'
+            echo 'vdb1 serial=hemlin-data-a sectors=63488 fs=ext4 token=verified'
+            echo 'vdc1 serial=hemlin-data-b sectors=96256 fs=ext4 token=verified'
             echo HEMLIN_X86_64_PERSIST_OK ;;
         esac ;;
       *qemu-system-aarch64*)

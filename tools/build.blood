@@ -248,7 +248,14 @@ pub fn build_cli(root: str) -> u8 needs {
     } catch { std.sys.IoError { .. } => return 1u8 }
     if stale {
         std.sys.Fs.make_dir_all("$root/bin")?
-        let blood = std.sys.Env.var("BLOOD").unwrap_or(which("blood"))
+        // Same pinned-toolchain rule as build_sdk: the launcher's
+        // --version stays its own while build-app demands 0.0.25.
+        let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
+        let blood = if !blood_env.is_empty() { blood_env } else {
+            let home = home_dir()
+            let pinned = "$home/.blood/toolchains/v0.0.25/blood"
+            if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
+        }
         let app_env = env_with(["BLOOD=$blood"])
         let built = leg(["$root/thorn/sdk/build-app", "hemvm.cli.main", "bin/hemvm"], root, app_env, 1800000000000u64)?
         if !built { std.sys.Stdio.eprintln("build-app failed"); return 1u8 }
