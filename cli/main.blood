@@ -1,7 +1,7 @@
 namespace hemvm.cli
 
 // scripts/lib-instance.sh mirrors the instance home layout (docs/instances.md).
-const CLI_VERSION: str = "0.5.1"
+const CLI_VERSION: str = "0.5.2"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
@@ -123,6 +123,7 @@ const INTERACTIVE_HELP: str = r#"Usage: hemvm [-p NAME] interactive [--no-activa
   4  start -k                   9  cluster disconnect
   5  stop                      10  cluster reset   (erases cluster state)
      doctor                    11  cluster delete  (removes k3s and state)
+ 12  delete   (removes VM and state disk)
 
 Use arrow keys and Enter, or type a number or command.  ?  menu    q  quit
 "#
@@ -184,10 +185,11 @@ priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sy
 priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     let labels = ["1  status   ", "2  list     ", "3  start    ", "4  start -k ", "5  stop     ", "   doctor   ",
+                  "12  delete !",
                   " 6  cluster status", " 7  cluster up", " 8  cluster connect", " 9  cluster disconnect",
                   "10  cluster reset  !", "11  cluster delete !"]
-    let commands = ["status", "list", "start", "start -k", "stop", "doctor", "cluster status",
-                    "cluster up", "cluster connect", "cluster disconnect", "cluster reset", "cluster delete"]
+    let commands = ["status", "list", "start", "start -k", "stop", "doctor", "delete",
+                    "cluster status", "cluster up", "cluster connect", "cluster disconnect", "cluster reset", "cluster delete"]
     let esc = "\u{1b}"
     let line = std.bytes.Bytes.new()
     let prefix = 0u8
@@ -195,13 +197,17 @@ priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
     let first = true
     loop {
         if redraw {
-            let frame = if first { "" } else { "$esc[8A\r" }
+            let frame = if first { "" } else { "$esc[9A\r" }
             first = false
             frame = "$frame$esc[1;36m   VM                 Kubernetes$esc[0m\r\n"
-            for row in 0..6 {
+            for row in 0..7 {
                 let left = menu_cell(labels[row], selected == row)
-                let right = menu_cell(labels[row + 6], selected == row + 6)
-                frame = "$frame$left  $right$esc[K\r\n"
+                if row < 6 {
+                    let right = menu_cell(labels[row + 7], selected == row + 7)
+                    frame = "$frame$left  $right$esc[K\r\n"
+                } else {
+                    frame = "$frame$left$esc[K\r\n"
+                }
             }
             std.sys.Stdio.write_out("${frame}   ↑↓ move   ←→ switch   Enter run   q quit\r\n")?
             redraw = false
@@ -220,12 +226,11 @@ priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
             if prefix == 2 {
                 if key < 64 { continue }
                 prefix = 0u8
-                let col = if selected < 6 { 0u64 } else { 6u64 }
                 match key {
-                    65 => selected = col + (selected + 5) % 6,
-                    66 => selected = col + (selected + 1) % 6,
-                    67 => selected = 6 + selected % 6,
-                    68 => selected = selected % 6,
+                    65 => selected = if selected < 7 { (selected + 6) % 7 } else { 7 + (selected - 7 + 5) % 6 },
+                    66 => selected = if selected < 7 { (selected + 1) % 7 } else { 7 + (selected - 7 + 1) % 6 },
+                    67 => if selected < 7 { selected = 7 + (if selected == 6 { 5 } else { selected }) },
+                    68 => if selected >= 7 { selected = selected - 7 },
                     _ => continue,
                 }
                 line.clear()
@@ -293,8 +298,9 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             if input == "q" || input == "quit" || input == "exit" { return 0u8 }
             let op = ""
             if pending != "" {
-                if input == "$pending $instance" {
-                    op = "cluster-$pending"
+                let confirm_word = if pending == "vm-delete" { "delete" } else { pending.clone() }
+                if input == "$confirm_word $instance" {
+                    op = if pending == "vm-delete" { "delete" } else { "cluster-$pending" }
                 } else if tty {
                     notice = "Cancelled."
                 } else {
@@ -314,6 +320,7 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     "9" | "cluster disconnect" => op = "cluster-disconnect",
                     "10" | "cluster reset" => pending = "reset",
                     "11" | "cluster delete" => pending = "delete",
+                    "12" | "delete" => pending = "vm-delete",
                     "doctor" => op = "doctor",
                     "?" | "help" => {
                         if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H$INTERACTIVE_HELP")?; if menu_pause()? { return 0u8 } }
@@ -327,8 +334,10 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                 }
             }
             if pending != "" {
-                if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[HHemVM  /  $instance  /  confirm $pending\n\n")? }
-                std.sys.Stdio.write_out("This erases k3s state on $instance. Type '$pending $instance' to confirm > ")?
+                let word = if pending == "vm-delete" { "delete" } else { pending.clone() }
+                let what = if pending == "vm-delete" { "deletes VM instance $instance and its state disk" } else { "erases k3s state on $instance" }
+                if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[HHemVM  /  $instance  /  confirm $word\n\n")? }
+                std.sys.Stdio.write_out("This $what. Type '$word $instance' to confirm > ")?
                 continue
             }
             if op != "" {
