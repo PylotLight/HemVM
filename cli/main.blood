@@ -613,6 +613,28 @@ priv fn menu_keys(mut selected: u64) -> str needs { std.sys.Tty, std.sys.Stdio }
     result
 }
 
+priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\n\u{1b}[2mPress any key for menu, or q to quit...\u{1b}[0m")?
+    let input = std.os.from_raw(0)
+    defer return_terminal(move input)
+    let original = std.sys.Tty.raw_mode(input)?
+    let quit = try {
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { true }
+        else {
+            let stop = false
+            for key in chunk.view_of() {
+                if key == 3 || key == 4 || key == 113 || key == 81 { stop = true }
+            }
+            stop
+        }
+    } catch {
+        err => { std.sys.Tty.restore(input, original)?; fail err },
+    }
+    std.sys.Tty.restore(input, original)?
+    quit
+}
+
 priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     let labels = ["1  status   ", "2  list     ", "3  start    ", "4  start -k ", "5  stop     ", "   doctor   ",
@@ -629,7 +651,7 @@ priv fn menu_read(mut selected: u64) -> str needs { std.sys.Stdio }
         if redraw {
             let frame = if first { "" } else { "$esc[8A\r" }
             first = false
-            frame = "$frame$esc[1;36m   VM                Kubernetes$esc[0m\r\n"
+            frame = "$frame$esc[1;36m   VM                 Kubernetes$esc[0m\r\n"
             for row in 0..6 {
                 let left = menu_cell(labels[row], selected == row)
                 let right = menu_cell(labels[row + 6], selected == row + 6)
@@ -692,12 +714,19 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
     let selected = 0u64
     if !tty { std.sys.Stdio.write_out("HemVM  /  $instance  /  $mode\n$INTERACTIVE_HELP$prompt")? }
     let pending = ""
+    let notice = ""
     let line = std.bytes.Bytes.new()
     loop {
         // A read can contain a partial line or several complete commands.
         let chunk = std.bytes.Bytes.new()
         if tty && pending == "" {
-            std.sys.Stdio.write_out("\nHemVM  /  $instance  /  $mode\n")?
+            std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[HHemVM  /  $instance  /  $mode\n")?
+            if notice != "" {
+                std.sys.Stdio.write_out("\u{1b}[2m$notice\u{1b}[0m\n")?
+                notice = ""
+            } else {
+                std.sys.Stdio.write_out("\n")?
+            }
             let command = menu_keys(mut selected)?
             chunk.push_str("$command\n")
         } else if std.sys.Stdio.read_in(mut chunk)? == 0 {
@@ -720,6 +749,8 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             if pending != "" {
                 if input == "$pending $instance" {
                     op = "cluster-$pending"
+                } else if tty {
+                    notice = "Cancelled."
                 } else {
                     std.sys.Stdio.write_out("Cancelled.\n")?
                 }
@@ -738,16 +769,27 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     "10" | "cluster reset" => pending = "reset",
                     "11" | "cluster delete" => pending = "delete",
                     "doctor" => op = "doctor",
-                    "?" | "help" => std.sys.Stdio.write_out(INTERACTIVE_HELP)?,
+                    "?" | "help" => {
+                        if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H$INTERACTIVE_HELP")?; if menu_pause()? { return 0u8 } }
+                        else { std.sys.Stdio.write_out(INTERACTIVE_HELP)? }
+                    },
                     "" => {},
-                    _ => std.sys.Stdio.write_out("Unknown command. Enter ? for the menu.\n")?,
+                    _ => {
+                        if tty { notice = "Unknown command. Enter ? for the menu." }
+                        else { std.sys.Stdio.write_out("Unknown command. Enter ? for the menu.\n")? }
+                    },
                 }
             }
             if pending != "" {
+                if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[HHemVM  /  $instance  /  confirm $pending\n\n")? }
                 std.sys.Stdio.write_out("This erases k3s state on $instance. Type '$pending $instance' to confirm > ")?
                 continue
             }
             if op != "" {
+                if tty {
+                    let label = op.replace("-", " ")
+                    std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;36mHemVM  /  $instance  /  $label\u{1b}[0m\n\n")?
+                }
                 try {
                     if op == "list" {
                         let _ = table_list(root)?
@@ -759,6 +801,7 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("I/O error at $path"),
                     std.Malformed { .. } => std.sys.Stdio.eprintln("Invalid configuration text"),
                 }
+                if tty && menu_pause()? { return 0u8 }
             }
             if !tty { std.sys.Stdio.write_out(prompt)? }
         }
