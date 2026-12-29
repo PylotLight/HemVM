@@ -294,7 +294,7 @@ priv fn publish_clients(work: str, yaml: str, ping: str) needs { std.sys.Fs, std
 }
 
 priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase: str, token: str, mode: str,
-         watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+         watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let probe = phase == "test"
     let target = "probe@$ip"
     let yaml = ""
@@ -347,7 +347,11 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
     }
     if phase == "run" { monitor(mut vm, mut tunnel, watch)?; return }
-    let script: Vec<str> = ["bash", "tests/native-runtime.sh", work.clone(), phase.clone(), token.clone()]
+    let self_bin = if std.os.argv0_bytes() is .Some(raw) {
+        let name = std.bytes.Bytes.into_str_lossy(move raw)
+        std.sys.which(name.clone(), .BinaryOnly) ?? name
+    } else { "bin/hemvm" }
+    let script: Vec<str> = [self_bin, "native", "_check-runtime", work.clone(), phase.clone(), token.clone()]
     if bootstrap_mode(mode) { script.push(mode.clone()) }
     let check = spawn("", script, false)?
     defer std.sys.IoChild.abort(move check)
@@ -364,7 +368,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
 }
 
 priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime: bool,
-                  phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+                  phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let log = watch_console(watch, mut guest, BOOT_OK, !runtime || mode == "reference", runtime, "BOOTTIMING")?
     let ip = guest_ip(log)?
     enroll(work, log)?
@@ -444,9 +448,315 @@ priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.
     native_boot(work, "run", runtime, phase, token)?
 }
 
+priv fn valid_hex_token(token: str) -> bool {
+    if token.len() != 24u64 { return false }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { return false }
+    }
+    true
+}
+
+priv fn portal_req(instance: str, path: str, body: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "10",
+                          "--unix-socket", "$instance/portal.sock", "http://localhost$path"]
+    if !body.is_empty() {
+        args.push("-H")
+        args.push("Content-Type: application/json")
+        args.push("-d")
+        args.push(body.clone())
+    }
+    let cmd = command_at("", args)
+    std.sys.timeout(mut cmd, 30000000000u64)
+    checked(cmd)?
+}
+
+priv fn json_str_field(text: str, key: str) -> str {
+    try {
+        let bytes = std.bytes.of_str(text)
+        let doc = std.json.Cursor.new(bytes)
+        doc.field(key)?.as_str()?
+    } catch { std.json.Bad { .. } => "" }
+}
+
+priv fn json_bool_field(text: str, key: str) -> bool {
+    try {
+        let bytes = std.bytes.of_str(text)
+        let doc = std.json.Cursor.new(bytes)
+        doc.field(key)?.as_bool()?
+    } catch { std.json.Bad { .. } => false }
+}
+
+priv fn find_live_wasm_asset(html: str) -> str {
+    let marker = "/portal/assets/live."
+    let idx = 0u64
+    let found = ""
+    let parts = html.split(marker)
+    for i in 1..parts.len() {
+        let tail = parts[i].split(".wasm")
+        if tail.len() >= 2u64 {
+            let hash = tail[0]
+            let hex = !hash.is_empty()
+            for j in 0..hash.len() {
+                let c = hash.byte(j)
+                if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { hex = false; break }
+            }
+            if hex {
+                let cand = "$marker$hash.wasm"
+                if found.is_empty() { found = cand }
+                else if found != cand { return "" }
+            }
+        }
+        idx += 1u64
+    }
+    let _ = idx
+    found
+}
+
+priv fn locked_asset_sha256(lock_path: str, asset_path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = load(lock_path)?
+    let wanted = "web$asset_path"
+    // Use jq-free scan over qualified.lock JSON text lines? Parse safely via Cursor:
+    try {
+        let bytes = std.bytes.of_str(text)
+        let doc = std.json.Cursor.new(bytes)
+        let pkgs = doc.field("Packages")?
+        loop {
+            match pkgs.next_elem()? {
+                .Some(pkg) => {
+                    if pkg.field("Name")?.as_str()? == "nas" {
+                        let files = pkg.field("Files")?
+                        loop {
+                            match files.next_elem()? {
+                                .Some(f) => {
+                                    if f.field("Path")?.as_str()? == wanted {
+                                        return f.field("SHA256")?.as_str()?
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    }
+                },
+                .None => break,
+            }
+        }
+        ""
+    } catch { std.json.Bad { .. } => "" }
+}
+
+priv fn verify_reference_portal(instance: str, phase: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    capture(["/bin/test", "-S", "$instance/portal.sock"])?
+    require(load("$instance/enroll/format")?.trim() == "hemlin-host-v2", "Unexpected enroll format")?
+    require(json_bool_field(portal_req(instance, "/api/health", "")?, "ok"), "Reference portal unhealthy")?
+    let page = portal_req(instance, "/portal/", "")?
+    let asset = find_live_wasm_asset(page)
+    require(!asset.is_empty(), "Missing or ambiguous live.wasm asset in portal HTML")?
+    let expected_hash = locked_asset_sha256("$instance/qualified.lock", asset)?
+    require(expected_hash.len() == 64u64, "Missing SHA256 for web$asset in qualified.lock")?
+    let tmp = scratch()?
+    defer clean(tmp)
+    let out_file = "$tmp/asset.wasm"
+    capture(["curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "10", "--unix-socket", "$instance/portal.sock",
+             "-o", out_file.clone(), "http://localhost$asset"])?
+    require(file_hash(out_file)? == expected_hash, "Served portal wasm hash mismatch")?
+    if phase == "seed" {
+        require(json_str_field(portal_req(instance, "/api/onboarding", "")?, "next") == "user", "Expected onboarding next=user")?
+        require(json_str_field(portal_req(instance, "/api/users", "{\"name\":\"admin\"}")?, "state") == "done", "Failed enrolling admin")?
+        require(json_str_field(portal_req(instance, "/api/disks", "{\"name\":\"state\",\"source\":\"state\"}")?, "state") == "done", "Failed enrolling state disk")?
+        require(json_str_field(portal_req(instance, "/api/shares", "{\"name\":\"data\",\"disk\":\"state\"}")?, "state") == "done", "Failed enrolling data share")?
+    }
+    let users = portal_req(instance, "/api/users", "")?
+    let admin_ok = try {
+        let bytes = std.bytes.of_str(users)
+        let list = std.json.Cursor.new(bytes).field("users")?
+        let matches = 0u64
+        let ok = false
+        loop {
+            match list.next_elem()? {
+                .Some(u) => {
+                    if u.field("name")?.as_str()? == "admin" {
+                        matches += 1u64
+                        ok = u.field("exists")?.as_bool()? && u.field("uid")?.as_i64()? == 2000 && u.field("shell")?.as_str()? == "/bin/false"
+                    }
+                },
+                .None => break,
+            }
+        }
+        matches == 1u64 && ok
+    } catch { std.json.Bad { .. } => false }
+    require(admin_ok, "Reference admin user check failed")?
+
+    let disks = portal_req(instance, "/api/disks", "")?
+    let disk_ok = try {
+        let bytes = std.bytes.of_str(disks)
+        let list = std.json.Cursor.new(bytes).field("disks")?
+        let ok = false
+        loop {
+            match list.next_elem()? {
+                .Some(d) => {
+                    if d.field("name")?.as_str()? == "state" && d.field("mounted")?.as_bool()? && d.field("fs")?.as_str()? == "ext4" {
+                        ok = true
+                    }
+                },
+                .None => break,
+            }
+        }
+        ok
+    } catch { std.json.Bad { .. } => false }
+    require(disk_ok, "Reference state disk check failed")?
+
+    let shares = portal_req(instance, "/api/shares", "")?
+    let share_ok = try {
+        let bytes = std.bytes.of_str(shares)
+        let list = std.json.Cursor.new(bytes).field("shares")?
+        let ok = false
+        loop {
+            match list.next_elem()? {
+                .Some(s) => {
+                    if s.field("name")?.as_str()? == "data" && s.field("disk")?.as_str()? == "state" {
+                        ok = true
+                    }
+                },
+                .None => break,
+            }
+        }
+        ok
+    } catch { std.json.Bad { .. } => false }
+    require(share_ok, "Reference data share check failed")?
+
+    let onb = portal_req(instance, "/api/onboarding", "")?
+    require(json_bool_field(onb, "complete") && json_str_field(onb, "publication") == "disabled",
+            "Reference onboarding state check failed")?
+    say("Reference portal, admin and local share passed on $phase")?
+}
+
+priv fn native_runtime_env() -> Vec<str> needs { std.sys.Env } {
+    let words: Vec<str> = Vec.new()
+    for pair in std.sys.Env.vars() {
+        let k = pair.0
+        if k == "DOCKER_CONTEXT" || k == "DOCKER_HOST" || k == "DOCKER_TLS"
+            || k == "DOCKER_TLS_VERIFY" || k == "DOCKER_CERT_PATH"
+            || k == "KUBECONFIG" || k == "DOCKER_DEFAULT_PLATFORM" { continue }
+        words.push("$k=${pair.1}")
+    }
+    words
+}
+
+priv fn run_clean_env(argv: Vec<str>, env: Vec<str>, timeout_ns: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command_at("", argv)
+    cmd.env = .Some(env.clone())
+    std.sys.timeout(mut cmd, timeout_ns)
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn check_clean_env(argv: Vec<str>, env: Vec<str>, timeout_ns: u64) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command_at("", argv)
+    cmd.env = .Some(env.clone())
+    std.sys.timeout(mut cmd, timeout_ns)
+    checked(cmd)?
+}
+
+// Replaces tests/native-runtime.sh: isolated acceptance check against a
+// running native instance using explicit docker socket and kubeconfig.
+priv fn native_runtime_check(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let instance = if args.len() >= 3u64 { args[2].clone() } else { "$home/.hemlin-vm/native" }
+    let phase = if args.len() >= 4u64 { args[3].clone() } else { "once" }
+    let token = if args.len() >= 5u64 { args[4].clone() } else { "" }
+    let preset = if args.len() >= 6u64 { args[5].clone() } else { "v1" }
+    if phase == "once" { require(args.len() <= 3u64, "Invalid args for once phase")? }
+    else if phase == "seed" || phase == "verify" {
+        require((args.len() == 5u64 || args.len() == 6u64) && valid_hex_token(token), "Invalid args or token for $phase phase")?
+    } else { fail invalid("Unknown runtime check phase: $phase") }
+    let api = "26443"
+    let lb = "28081"
+    if preset == "v1" { require(args.len() < 6u64, "Unexpected preset arg")? }
+    else if preset == "runtime" { api = "36443"; lb = "38081" }
+    else if preset == "reference" { api = "46443"; lb = "48081" }
+    else { fail invalid("Unknown preset: $preset") }
+
+    let socket = "$instance/docker.sock"
+    let config = "$instance/kubeconfig"
+    capture(["/bin/test", "-S", socket.clone()])?
+    require(std.sys.Fs.exists(config)? && std.sys.Fs.exists("$instance/hosts")? && std.sys.Fs.exists("$instance/state.ext4")?,
+            "Missing native instance files in $instance")?
+    let env = native_runtime_env()
+    let server = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"], env, 30000000000u64)?.trim().clone()
+    require(server == "https://127.0.0.1:$api", "Unexpected API server endpoint: $server")?
+
+    let stable = 0u64
+    let attempt = 0u64
+    while attempt < 45u64 {
+        attempt += 1u64
+        let res = run_clean_env(["kubectl", "--kubeconfig", config.clone(), "get", "--raw=/healthz"], env, 15000000000u64)?
+        if !res.timed_out && res.status == (.Code { code: 0 }) {
+            stable += 1u64
+            if stable >= 3u64 { break }
+        } else { stable = 0u64 }
+        std.sys.Clock.sleep(std.time.millis(2000))
+    }
+    require(stable >= 3u64, "Kubernetes API never became stable")?
+
+    let engine = check_clean_env(["docker", "--host", "unix://$socket", "info", "--format", "{{.Name}}"], env, 30000000000u64)?.trim().clone()
+    require(engine == "hemlin", "Unexpected native Docker engine hostname: $engine")?
+    let arch = check_clean_env(["docker", "--host", "unix://$socket", "run", "--rm", "--network", "none", "busybox:1.37.0-musl", "uname", "-m"], env, 60000000000u64)?.trim().clone()
+    require(arch == "aarch64", "Expected aarch64 busybox, got $arch")?
+    let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "wait", "--for=condition=Ready", "node/hemlin", "--timeout=60s"], env, 90000000000u64)?
+    if preset != "v1" {
+        let crv = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "get", "node", "hemlin", "-o", "jsonpath={.status.nodeInfo.containerRuntimeVersion}"], env, 30000000000u64)?.trim().clone()
+        require(crv.starts_with("docker://"), "Expected docker container runtime, got $crv")?
+    }
+    if preset == "reference" {
+        verify_reference_portal(instance, phase)?
+    }
+
+    let suffix = if token.is_empty() { capture(["openssl", "rand", "-hex", "4"])?.trim().clone() } else { token.clone() }
+    let ns = "hemlin-native-$suffix"
+    let volume = "$ns-data"
+    let cleanup_ns = phase == "once"
+    defer {
+        if cleanup_ns {
+            let _ = try { let _ = run_clean_env(["kubectl", "--kubeconfig", config.clone(), "delete", "namespace", ns.clone(), "--timeout=120s"], env, 150000000000u64)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    if phase == "verify" {
+        let got = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "-n", ns.clone(), "get", "configmap", "restart-proof", "-o", "jsonpath={.data.token}"], env, 30000000000u64)?.trim().clone()
+        require(got == token, "ConfigMap token mismatch")?
+        let _ = check_clean_env(["docker", "--host", "unix://$socket", "volume", "inspect", volume.clone()], env, 30000000000u64)?
+        let vgot = check_clean_env(["docker", "--host", "unix://$socket", "run", "--rm", "--network", "none",
+            "--mount", "type=volume,src=$volume,dst=/data,readonly", "busybox:1.37.0-musl", "cat", "/data/token"], env, 60000000000u64)?.trim().clone()
+        require(vgot == token, "Docker volume token mismatch")?
+        say("Docker volume and Kubernetes state survived restart")?
+    } else {
+        let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "create", "namespace", ns.clone()], env, 30000000000u64)?
+        if phase == "seed" {
+            let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "-n", ns.clone(), "create", "configmap", "restart-proof", "--from-literal=token=$token"], env, 30000000000u64)?
+            let _ = check_clean_env(["docker", "--host", "unix://$socket", "volume", "create", volume.clone()], env, 30000000000u64)?
+            let _ = check_clean_env(["docker", "--host", "unix://$socket", "run", "--rm", "--network", "none",
+                "--mount", "type=volume,src=$volume,dst=/data", "busybox:1.37.0-musl",
+                "sh", "-ec", "test ! -e /data/token && echo \"$1\" > /data/token && sync", "sh", token.clone()], env, 60000000000u64)?
+        }
+        let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "-n", ns.clone(), "create", "-f", "deploy/nginx.yaml"], env, 30000000000u64)?
+    }
+    let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "-n", ns.clone(), "rollout", "status", "deployment/nginx", "--timeout=180s"], env, 200000000000u64)?
+    let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "-n", ns.clone(), "wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}", "service/nginx", "--timeout=90s"], env, 110000000000u64)?
+    let node_port = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "-n", ns.clone(), "get", "service", "nginx", "-o", "jsonpath={.spec.ports[0].nodePort}"], env, 30000000000u64)?.trim().clone()
+    require(node_port.is_empty(), "Expected no nodePort on ServiceLB service, got $node_port")?
+    let page = check_clean_env(["curl", "-q", "--noproxy", "*", "--retry", "29", "--retry-delay", "2", "--retry-all-errors",
+        "-fsS", "--max-time", "5", "http://127.0.0.1:$lb/"], env, 120000000000u64)?
+    require(page.contains("Welcome to nginx!"), "Missing nginx welcome page on 127.0.0.1:$lb")?
+    if phase == "verify" {
+        let _ = check_clean_env(["kubectl", "--kubeconfig", config.clone(), "delete", "namespace", ns.clone(), "--timeout=120s"], env, 150000000000u64)?
+        let _ = check_clean_env(["docker", "--host", "unix://$socket", "volume", "rm", volume.clone()], env, 30000000000u64)?
+    }
+    say("Native Docker, k3s and ServiceLB passed")?
+}
+
 priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
     require(args.len() >= 2, "native build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap")?
     let mode = args[1]
+    if mode == "_check-runtime" { native_runtime_check(args)?; return }
     if mode == "qualify-bootstrap" { qualify_bootstrap(args)?; return }
     if mode == "enroll-bootstrap" { enroll_bootstrap(args)?; return }
     if mode == "run-bootstrap" { run_bootstrap(args)?; return }

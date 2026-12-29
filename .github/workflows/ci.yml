@@ -78,8 +78,11 @@ jobs:
           brew install anomalyco/tap/blood cmake openssl@3 xz zstd
           blood toolchain install 0.0.26
 
+      - name: Stage Thorn SDK for clean-archive tool
+        run: blood run bootstrap.blood
+
       - name: Build and verify the Apple silicon distribution
-        run: bash scripts/clean-archive-check.sh dist
+        run: blood run tools -- clean-archive dist
 
       - uses: actions/upload-artifact@v4
         with:

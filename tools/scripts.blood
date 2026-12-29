@@ -1,0 +1,578 @@
+namespace hemvm.tools
+
+// Host-side tooling verbs converted from the remaining repo-owned shell
+// scripts: scripts/clean-archive-check.sh, tests/lifecycle.sh,
+// tests/storage-trial.sh, tests/valkey.sh and tests/workspace-mock.sh.
+
+priv fn run_passthrough(dir: str, argv: Vec<str>, env: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = hemlin.boot.command_at(dir, argv)
+    if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    cmd.timeout_ns = 0u64
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Inherit
+    opts.stdout = .Inherit
+    opts.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, opts)?
+    defer std.sys.IoChild.abort(move child)
+    let status = wait_child(mut child)?
+    match status { .Code { code } => code, _ => 1u8 }
+}
+
+priv fn run_pipe_stdin(dir: str, argv: Vec<str>, env: Vec<str>, input: str) -> std.sys.Output needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let work = hemlin.boot.scratch()?
+    defer hemlin.boot.clean(work)
+    let err_path = "$work/stderr"
+    let cmd = hemlin.boot.command_at(dir, argv)
+    if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    cmd.timeout_ns = 1800000000000u64
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Pipe
+    opts.stderr = .File { path: err_path.clone(), append: false }
+    let child = std.sys.spawn_io(cmd, opts)?
+    defer std.sys.IoChild.abort(move child)
+    let data = std.bytes.of_str(input)
+    child.write_all(data.view_of())?
+    child.close_stdin()
+    let out = ""
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut chunk, 300000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if n == 0 { break }
+        out = std.text.concat(out, std.bytes.Bytes.into_str_lossy(move chunk))
+    }
+    let status = wait_child(mut child)?
+    let err = if std.sys.Fs.exists(err_path)? { hemlin.boot.load(err_path)? } else { "" }
+    std.sys.Output { status: status, stdout: out, stderr: err, timed_out: false }
+}
+
+priv fn make_writable_and_clean(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    // Thorn makes extracted registry directories read-only. Restore owner
+    // access across the whole temp tree (including seeded caches) before removal.
+    if try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => false } {
+        let _ = try {
+            let cmd = hemlin.boot.command_at("", ["find", dir.clone(), "-type", "d", "-exec", "chmod", "u+w", "{}", "+"])
+            let _ = std.sys.Process.run_status(cmd)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    hemlin.boot.clean(dir)
+}
+
+priv fn parse_cli_version(text: str) -> str {
+    let marker = "CLI_VERSION: str = \""
+    for line in text.lines() {
+        if line.contains(marker) {
+            let parts = line.split(marker)
+            if parts.len() >= 2u64 {
+                let tail = parts[1].split("\"")
+                if tail.len() >= 1u64 && !tail[0].is_empty() {
+                    return tail[0].clone()
+                }
+            }
+        }
+    }
+    ""
+}
+
+priv fn verify_darwin_binary(exe: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    hemlin.boot.capture(["codesign", "--verify", "--strict", exe.clone()])?
+    let arch = hemlin.boot.capture(["lipo", "-archs", exe.clone()])?.trim().clone()
+    hemlin.boot.require(arch == "arm64", "Expected arm64 binary for $exe, got $arch")?
+    let libs = hemlin.boot.capture(["otool", "-L", exe.clone()])?
+    let lines = libs.lines()
+    for i in 1..lines.len() {
+        let fields = lines[i].split_whitespace()
+        if fields.is_empty() { continue }
+        let dep = fields[0]
+        hemlin.boot.require(dep.starts_with("/usr/lib/") || dep.starts_with("/System/Library/"),
+            "Unexpected dependency in $exe: $dep")?
+    }
+    let load = hemlin.boot.capture(["otool", "-l", exe.clone()])?
+    let found_minos = false
+    for line in load.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() >= 2u64 && fields[0] == "minos" {
+            hemlin.boot.require(fields[1] == "15.0", "Expected minos 15.0 for $exe, got ${fields[1]}")?
+            found_minos = true
+        }
+    }
+    hemlin.boot.require(found_minos, "Missing minos load command in $exe")?
+}
+
+// Replaces scripts/clean-archive-check.sh: builds the CLI from a fresh
+// `git archive` of HEAD with no generated thorn/sdk, thorn/.cache or bin/.
+// With an output directory, also builds and smoke-tests the arm64 tarball.
+pub fn clean_archive_check(root: str, out_arg: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} fails { std.sys.IoError, std.Malformed } {
+    let out_dir = ""
+    if !out_arg.is_empty() {
+        std.sys.Fs.make_dir_all(out_arg)?
+        out_dir = std.path.resolve(out_arg)?
+    }
+    let tmp = hemlin.boot.capture(["mktemp", "-d"])?.trim().clone()
+    let cache = hemlin.boot.capture(["mktemp", "-d"])?.trim().clone()
+    defer make_writable_and_clean(tmp)
+    defer hemlin.boot.clean(cache)
+
+    let commit = hemlin.boot.capture(["git", "-C", root.clone(), "rev-parse", "HEAD"])?.trim().clone()
+    let archive_tar = "$tmp.tar"
+    defer { let _ = try { if std.sys.Fs.exists(archive_tar)? { std.sys.Fs.remove(archive_tar)? }; true } catch { std.sys.IoError { .. } => false } }
+    hemlin.boot.checked(hemlin.boot.command_at("", ["git", "-C", root.clone(), "archive", "--output=$archive_tar", commit.clone()]))?
+    hemlin.boot.checked(hemlin.boot.command_at("", ["tar", "-x", "-f", archive_tar.clone(), "-C", tmp.clone()]))?
+
+    let seed = std.sys.Env.var("THORN_CACHE_SEED").unwrap_or("")
+    if !seed.is_empty() {
+        std.sys.Fs.make_dir_all("$tmp/thorn/.cache")?
+        hemlin.boot.checked(hemlin.boot.command_at("", ["cp", "-R", "$seed/.", "$tmp/thorn/.cache/"]))?
+    }
+
+    let version = parse_cli_version(hemlin.boot.load("$tmp/cli/main.blood")?)
+    hemlin.boot.require(!version.is_empty(), "Missing CLI_VERSION in cli/main.blood")?
+
+    let build_env = env_with(["BLOOD_CACHE_DIR=$cache", "MACOSX_DEPLOYMENT_TARGET=15.0"])
+    if run_passthrough(tmp, ["blood", "run", "bootstrap.blood"], build_env)? != 0u8 { return 1u8 }
+    if run_passthrough(tmp, ["blood", "run", "tools", "--", "build", "cli"], build_env)? != 0u8 { return 1u8 }
+    if run_passthrough(tmp, ["bin/hemvm", "native", "build"], build_env)? != 0u8 { return 1u8 }
+
+    let got = hemlin.boot.checked(hemlin.boot.command_at(tmp, ["bin/hemvm", "--version"]))?.trim().clone()
+    hemlin.boot.require(got == "hemvm $version", "Expected hemvm $version, got $got")?
+    let help = hemlin.boot.checked(hemlin.boot.command_at(tmp, ["bin/hemvm", "--help"]))?
+    hemlin.boot.require(help.contains("interactive"), "hemvm --help missing interactive")?
+    hemlin.boot.say("clean-archive OK: $got")?
+
+    if out_dir.is_empty() { return 0u8 }
+    let uname = hemlin.boot.capture(["uname", "-sm"])?.trim().clone()
+    hemlin.boot.require(uname == "Darwin arm64", "Binary packaging requires Darwin arm64, got $uname")?
+
+    let name = "hemvm-$version-macos-arm64"
+    let stage = "$tmp/$name"
+    std.sys.Fs.make_dir_all("$stage/bin")?
+    std.sys.Fs.make_dir_all("$stage/completions")?
+    std.sys.Fs.make_dir_all("$tmp/verify/home")?
+    std.sys.Fs.copy_file("$tmp/bin/hemvm", "$stage/bin/hemvm")?
+    std.sys.Fs.copy_file("$tmp/bin/hemvm-vm", "$stage/bin/hemvm-vm")?
+    hemlin.boot.checked(hemlin.boot.command_at("", ["chmod", "755", "$stage/bin/hemvm", "$stage/bin/hemvm-vm"]))?
+    std.sys.Fs.copy_file("$tmp/cli/completions/hemvm.fish", "$stage/completions/hemvm.fish")?
+    std.sys.Fs.copy_file("$tmp/cli/completions/hemvm.zsh", "$stage/completions/hemvm.zsh")?
+    std.sys.Fs.copy_file("$tmp/cli/man/hemvm.1", "$stage/hemvm.1")?
+    std.sys.Fs.copy_file("$tmp/LICENSE", "$stage/LICENSE")?
+    std.sys.Fs.copy_file("$tmp/thorn/THIRD_PARTY.md", "$stage/THIRD_PARTY.md")?
+    hemlin.boot.save("$stage/REVISION", "$commit\n")?
+
+    let tar_env = env_with(["COPYFILE_DISABLE=1"])
+    let tarball = "$name.tar.gz"
+    let tar_cmd = hemlin.boot.command_at(tmp, ["tar", "-czf", tarball.clone(), name.clone()])
+    tar_cmd.env = .Some(tar_env)
+    hemlin.boot.checked(tar_cmd)?
+    hemlin.boot.checked(hemlin.boot.command_at(tmp, ["tar", "-xzf", tarball.clone(), "-C", "verify"]))?
+
+    let vdir = "$tmp/verify/$name"
+    verify_darwin_binary("$vdir/bin/hemvm")?
+    verify_darwin_binary("$vdir/bin/hemvm-vm")?
+    let ent_cmd = hemlin.boot.command_at("", ["codesign", "-d", "--entitlements", "-", "--xml", "$vdir/bin/hemvm-vm"])
+    let ent_xml = hemlin.boot.checked(ent_cmd)?
+    let pl_out = run_pipe_stdin("", ["plutil", "-extract", "com\\.apple\\.security\\.virtualization", "raw", "-", "-o", "-"], Vec.new(), ent_xml)?
+    hemlin.boot.require(exit_ok(pl_out) && pl_out.stdout.trim() == "true", "Missing virtualization entitlement on hemvm-vm")?
+
+    let verify_env: Vec<str> = ["HOME=$tmp/verify/home", "PATH=/usr/bin:/bin"]
+    let vcmd = hemlin.boot.command_at(vdir, ["bin/hemvm", "--version"])
+    vcmd.env = .Some(verify_env.clone())
+    let vgot = hemlin.boot.checked(vcmd)?.trim().clone()
+    hemlin.boot.require(vgot == got, "Packaged binary version mismatch: $vgot")?
+
+    let icmd = hemlin.boot.command_at(vdir, ["bin/hemvm", "interactive", "--help"])
+    icmd.env = .Some(verify_env.clone())
+    let ihelp = hemlin.boot.checked(icmd)?
+    hemlin.boot.require(ihelp.contains("cluster status"), "interactive --help missing cluster status")?
+
+    let pcmd = hemlin.boot.command_at(vdir, ["bin/hemvm", "pkg", "--offline", "list"])
+    pcmd.env = .Some(verify_env)
+    let _ = hemlin.boot.checked(pcmd)?
+
+    let digest = hemlin.boot.file_hash("$tmp/$tarball")?
+    hemlin.boot.save("$out_dir/$tarball.sha256", "$digest  $tarball\n")?
+    std.sys.Fs.copy_file("$tmp/$tarball", "$out_dir/$tarball")?
+    hemlin.boot.say("Verified $out_dir/$tarball ($commit)")?
+    0u8
+}
+
+// Replaces tests/lifecycle.sh: opt-in restart / disposable guest cycle test.
+pub fn lifecycle_test(root: str, mode: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
+} fails { std.sys.IoError, std.Malformed } {
+    if mode != "--disposable" && mode != "--restart" {
+        std.sys.Stdio.eprintln("usage: lifecycle --disposable|--restart")
+        return 2u8
+    }
+    let home = home_dir()
+    let lima_home = instance_home(home, "hemlin")
+    let active = hemlin.boot.capture(["docker", "context", "show"])?.trim().clone()
+    let scratch = ""
+    defer {
+        if !scratch.is_empty() {
+            let env = guest_env_for(scratch)
+            if try { std.sys.Fs.exists("$scratch/hemlin")? } catch { std.sys.IoError { .. } => false } {
+                let stop_cmd = hemlin.boot.command_at("", ["limactl", "stop", "hemlin"])
+                stop_cmd.env = .Some(env.clone())
+                let _ = try { let _ = std.sys.Process.run_status(stop_cmd)?; true } catch { std.sys.IoError { .. } => false }
+                let del_cmd = hemlin.boot.command_at("", ["limactl", "delete", "hemlin"])
+                del_cmd.env = .Some(env)
+                let _ = try { let _ = std.sys.Process.run_status(del_cmd)?; true } catch { std.sys.IoError { .. } => false }
+            }
+            if !(try { std.sys.Fs.exists("$scratch/hemlin")? } catch { std.sys.IoError { .. } => false }) {
+                hemlin.boot.clean(scratch)
+            } else {
+                std.sys.Stdio.eprintln("Left test VM in $scratch")
+            }
+        }
+    }
+
+    if mode == "--restart" {
+        if guest_op(root, "ready")? != 0u8 { return 1u8 }
+    } else {
+        if run_daemon(root, "linux/arm64", false, true, "8199")? != 0u8 { return 1u8 }
+        scratch = hemlin.boot.capture(["mktemp", "-d", "/private/tmp/hemlin-cycle.XXXXXXXX"])?.trim().clone()
+        lima_home = scratch.clone()
+        let start_cmd = hemlin.boot.command_at(root, ["limactl", "start", "-y", "--timeout=10m", "--name=hemlin",
+            "--set", ".portForwards[1].hostPort = 18299 | .portForwards[2].hostPort = 18280", "vm/lima.yaml"])
+        start_cmd.env = .Some(guest_env_for(lima_home))
+        start_cmd.timeout_ns = 900000000000u64
+        hemlin.boot.checked(start_cmd)?
+        let install_script = hemlin.boot.load("$root/vm/install.sh")?
+        let consumer: Vec<str> = ["limactl", "shell", "--workdir=/", "hemlin", "sudo", "-n", "sh", "-ec", install_script]
+        let pushed = pump(["tar", "--no-xattrs", "-cf", "-", "bin/hemlin-nasd", "web/index.html", "vm/hemlin-nasd.service"],
+            root, env_with(["COPYFILE_DISABLE=1"]), consumer, "", guest_env_for(lima_home), "")?
+        if !pushed { return 1u8 }
+    }
+
+    let env = guest_env_for(lima_home)
+    let guard = guest_script(root, lima_home, "hemlin", "[[ -z $(docker ps -q) ]]\n! pgrep -x make >/dev/null || exit 1\n")?
+    hemlin.boot.require(exit_ok(guard), "Refusing restart while containers or make are active")?
+
+    let unit = "hemlin-nasd.service"
+    if mode == "--restart" {
+        let legacy = guest_script(root, lima_home, "hemlin", "test -f /etc/systemd/system/hemlin.service\n")?
+        if exit_ok(legacy) { unit = "hemlin.service" }
+    }
+    let active_cmd = hemlin.boot.command_at(root, ["limactl", "shell", "--workdir=/", "hemlin", "systemctl", "is-active", unit.clone()])
+    active_cmd.env = .Some(env.clone())
+    let _ = hemlin.boot.checked(active_cmd)?
+
+    let boot_cmd = hemlin.boot.command_at(root, ["limactl", "shell", "--workdir=/", "hemlin", "cat", "/proc/sys/kernel/random/boot_id"])
+    boot_cmd.env = .Some(env.clone())
+    let boot = hemlin.boot.checked(boot_cmd)?.trim().clone()
+
+    let probe_cmd = hemlin.boot.command_at(root, ["limactl", "shell", "--workdir=/", "hemlin", "mktemp", "-d", "/var/tmp/hemlin-probe.XXXXXXXX"])
+    probe_cmd.env = .Some(env.clone())
+    let probe = hemlin.boot.checked(probe_cmd)?.trim().clone()
+    hemlin.boot.require(probe.starts_with("/var/tmp/hemlin-probe.") && probe.len() == 30u64, "Unexpected probe path: $probe")?
+
+    let write_cmd = hemlin.boot.command_at(root, ["limactl", "shell", "--workdir=/", "hemlin", "sh", "-ec", "printf '%s' \"$1\" > \"$2/token\"", "sh", boot.clone(), probe.clone()])
+    write_cmd.env = .Some(env.clone())
+    let _ = hemlin.boot.checked(write_cmd)?
+
+    let stop_cmd = hemlin.boot.command_at(root, ["limactl", "stop", "hemlin"])
+    stop_cmd.env = .Some(env.clone())
+    let _ = hemlin.boot.checked(stop_cmd)?
+
+    let restart_cmd = hemlin.boot.command_at(root, ["limactl", "start", "-y", "--timeout=10m", "hemlin"])
+    restart_cmd.env = .Some(env.clone())
+    restart_cmd.timeout_ns = 900000000000u64
+    let _ = hemlin.boot.checked(restart_cmd)?
+
+    let boot2_cmd = hemlin.boot.command_at(root, ["limactl", "shell", "--workdir=/", "hemlin", "cat", "/proc/sys/kernel/random/boot_id"])
+    boot2_cmd.env = .Some(env.clone())
+    let boot2 = hemlin.boot.checked(boot2_cmd)?.trim().clone()
+    hemlin.boot.require(boot2 != boot, "Guest boot_id did not change across restart")?
+
+    let active2_cmd = hemlin.boot.command_at(root, ["limactl", "shell", "--workdir=/", "hemlin", "systemctl", "is-active", unit])
+    active2_cmd.env = .Some(env.clone())
+    let _ = hemlin.boot.checked(active2_cmd)?
+
+    let check_script = "set -eu\n[[ $(cat '$probe/token') == '$boot' ]]\n[[ $(docker run --rm -v '$probe:/probe:ro,Z' busybox:1.37.0-musl cat /probe/token) == '$boot' ]]\nrm '$probe/token'\nrmdir '$probe'\n"
+    let persist = guest_script(root, lima_home, "hemlin", check_script)?
+    hemlin.boot.require(exit_ok(persist), "Guest persistence check failed: ${persist.stderr}")?
+
+    if mode == "--disposable" {
+        let health = hemlin.boot.capture(["curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "5",
+            "--retry", "5", "--retry-connrefused", "http://127.0.0.1:18299/api/health"])?
+        hemlin.boot.require(health.contains("\"name\":\"hemlin\""), "Unexpected health response: $health")?
+    } else {
+        if docker_op(root, "smoke")? != 0u8 { return 1u8 }
+    }
+    let after = hemlin.boot.capture(["docker", "context", "show"])?.trim().clone()
+    hemlin.boot.require(after == active, "Docker context changed from $active to $after")?
+    hemlin.boot.say("Reboot, service autostart, guest bind mount, persistence and Docker context passed")?
+    0u8
+}
+
+// Replaces tests/storage-trial.sh: disposable RAID1 + btrfs trial inside the guest.
+pub fn storage_trial(root: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} fails { std.sys.IoError } {
+    let lima_home = guest_home()
+    hemlin.boot.checked(hemlin.boot.command_at(root, ["cmp", "vm/lima.yaml", "$lima_home/hemlin/lima.yaml"]))?
+    let guest_code = r#"
+set -o pipefail
+for cmd in mdadm mkfs.btrfs btrfs losetup mount umount truncate; do
+    command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
+done
+work=$(mktemp -d /var/tmp/hemlin-storage.XXXXXXXX)
+loops=()
+array=/dev/md/frt-${work##*.}
+mounted=0
+created=0
+cleanup() {
+    if ((mounted)); then umount "$work/data" || return 1; fi
+    if ((created)); then mdadm --stop "$array" || return 1; fi
+    for loop in "${loops[@]}"; do losetup -d "$loop" || return 1; done
+    rm -f "$work/1.img" "$work/2.img"
+    rmdir "$work/data" "$work"
+}
+mkdir "$work/data"
+trap cleanup EXIT
+for i in 1 2; do
+    truncate -s 256M "$work/$i.img"
+    loops+=("$(losetup --find --show "$work/$i.img")")
+done
+[[ ! -e "$array" ]]
+mdadm --create "$array" --run --level=1 --raid-devices=2 --metadata=1.2 "${loops[@]}"
+created=1
+mdadm --detail --test "$array"
+mkfs.btrfs "$array"
+mount "$array" "$work/data"
+mounted=1
+btrfs subvolume create "$work/data/live"
+echo original > "$work/data/live/probe"
+btrfs subvolume snapshot -r "$work/data/live" "$work/data/before"
+echo changed > "$work/data/live/probe"
+umount "$work/data"
+mounted=0
+mount "$array" "$work/data"
+mounted=1
+[[ $(cat "$work/data/before/probe") == original ]]
+[[ $(cat "$work/data/live/probe") == changed ]]
+btrfs scrub start -B "$work/data"
+mdadm --detail --test "$array"
+echo "RAID1 and btrfs snapshot/remount/scrub passed"
+"#
+    let out = run_pipe_stdin(root, ["limactl", "shell", "--workdir=/", "hemlin", "sudo", "-n", "unshare", "--mount", "--propagation", "private", "bash", "-seu"],
+        guest_env_for(lima_home), guest_code)?
+    if !out.stdout.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(out.stdout))? }
+    if !out.stderr.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+    match out.status { .Code { code } => code, _ => 1u8 }
+}
+
+// Replaces tests/valkey.sh: AMD64 Valkey server + ARM64 BusyBox client over k3s DNS.
+pub fn valkey_test(root: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock
+} fails { std.sys.IoError } {
+    let config = std.text.concat(guest_home(), "/hemlin/kubeconfig")
+    let clean_env = env_minus(["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_DEFAULT_PLATFORM"])
+    clean_env.push("KUBECONFIG=$config")
+    if run_passthrough(root, ["bin/hemvm", "cluster", "connect"], clean_env)? != 0u8 { return 1u8 }
+
+    let token = hemlin.boot.capture(["openssl", "rand", "-hex", "4"])?.trim().clone()
+    let ns = "hemlin-valkey-$token"
+    let rc = 0u8
+    defer {
+        let del = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "delete", "namespace", ns.clone(), "--timeout=100s"])
+        del.env = .Some(clean_env.clone())
+        let _ = try { let _ = std.sys.Process.run_status(del)?; true } catch { std.sys.IoError { .. } => false }
+        for tag in ["server", "client"] {
+            let insp = hemlin.boot.command_at(root, ["docker", "--context", "hemlin", "image", "inspect", "$ns:$tag"])
+            insp.env = .Some(clean_env.clone())
+            let ok_insp = try { exit_ok(std.sys.Process.run_status(insp)?) } catch { std.sys.IoError { .. } => false }
+            if ok_insp {
+                let rm = hemlin.boot.command_at(root, ["docker", "--context", "hemlin", "image", "rm", "$ns:$tag"])
+                rm.env = .Some(clean_env.clone())
+                let _ = try { let _ = std.sys.Process.run_status(rm)?; true } catch { std.sys.IoError { .. } => false }
+            }
+        }
+    }
+
+    let cns = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "create", "namespace", ns.clone()])
+    cns.env = .Some(clean_env.clone())
+    let _ = hemlin.boot.checked(cns)?
+
+    if image_pin(root, "amd64", "valkey/valkey@sha256:26ee2f6b081262599637dc529105c70e068d35419dcb825de969874db6b153ac", "$ns:server")? != 0u8 { return 1u8 }
+    if image_pin(root, "arm64", "busybox@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d", "$ns:client")? != 0u8 { return 1u8 }
+
+    let rc1 = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "run", "cache",
+        "--env=QEMU_GUEST_BASE=0x800000000000", "--image=$ns:server", "--image-pull-policy=Never",
+        "--restart=Never", "--port=6379", "--expose", "--", "--save", "", "--appendonly", "no"])
+    rc1.env = .Some(clean_env.clone())
+    let _ = hemlin.boot.checked(rc1)?
+
+    let rc2 = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "run", "client",
+        "--image=$ns:client", "--image-pull-policy=Never", "--restart=Never", "--command", "--", "sleep", "180"])
+    rc2.env = .Some(clean_env.clone())
+    let _ = hemlin.boot.checked(rc2)?
+
+    let wt = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "wait",
+        "--for=condition=Ready", "pod/cache", "pod/client", "--timeout=90s"])
+    wt.env = .Some(clean_env.clone())
+    let _ = hemlin.boot.checked(wt)?
+
+    let a1 = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "exec", "cache", "--", "uname", "-m"])
+    a1.env = .Some(clean_env.clone())
+    hemlin.boot.require(hemlin.boot.checked(a1)?.trim() == "x86_64", "Expected x86_64 cache pod")?
+
+    let a2 = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "exec", "client", "--", "uname", "-m"])
+    a2.env = .Some(clean_env.clone())
+    hemlin.boot.require(hemlin.boot.checked(a2)?.trim() == "aarch64", "Expected aarch64 client pod")?
+
+    let ready = false
+    for _ in 0..15 {
+        let ping = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "exec", "cache", "--", "valkey-cli", "ping"])
+        ping.env = .Some(clean_env.clone())
+        let out = std.sys.Process.run_status(ping)?
+        if exit_ok(out) && out.stdout.trim() == "PONG" { ready = true; break }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    hemlin.boot.require(ready, "Valkey did not respond with PONG")?
+
+    let probe = hemlin.boot.command_at(root, ["kubectl", "--context", "hemlin", "-n", ns.clone(), "exec", "client", "--",
+        "sh", "-ec", "printf 'SET hemlin %s\\r\\nGET hemlin\\r\\nQUIT\\r\\n' \"$1\" | nc -w 5 cache 6379", "sh", ns.clone()])
+    probe.env = .Some(clean_env.clone())
+    let response = hemlin.boot.checked(probe)?
+    let matched = false
+    for line in response.lines() {
+        if line.trim() == ns { matched = true }
+    }
+    hemlin.boot.require(matched, "Valkey round-trip did not return $ns")?
+    hemlin.boot.say("ARM64 client read back its key from AMD64 Valkey via Kubernetes DNS")?
+    rc
+}
+
+// Replaces tests/workspace-mock.sh: busybox-style argv[0] mock shims for
+// workspace_tests.blood when HEMVM_MOCK_ROOT is set.
+priv fn mock_record(root: str, action: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/actions"
+    let prev = if std.sys.Fs.exists(path)? { hemlin.boot.load(path)? } else { "" }
+    hemlin.boot.save(path, "$prev$action ")?
+}
+
+pub fn mock_bin(tool: str, args: Vec<str>) -> Option<u8> needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} fails { std.sys.IoError, std.Malformed } {
+    let root = std.sys.Env.var("HEMVM_MOCK_ROOT").unwrap_or("")
+    if root.is_empty() { return .None }
+    let scenario = std.sys.Env.var("HEMVM_MOCK_SCENARIO").unwrap_or("")
+    let expected = std.sys.Env.var("HEMVM_MOCK_PROJECT").unwrap_or("")
+    let lima_home = std.sys.Env.var("LIMA_HOME").unwrap_or("")
+    let lima_inst = std.sys.Env.var("LIMA_INSTANCE").unwrap_or("")
+
+    if tool == "uname" {
+        hemlin.boot.say("Darwin arm64")?
+        return .Some(0u8)
+    }
+    if tool == "docker" { return .Some(99u8) }
+    if tool == "mktemp" {
+        if args.len() == 2u64 && args[0] == "-d" && args[1] == "/tmp/hemlin.XXXXXXXX" {
+            let out = hemlin.boot.capture(["/usr/bin/mktemp", args[0].clone(), args[1].clone()])?
+            std.sys.Stdio.write_out(std.bytes.of_str(out))?
+            return .Some(0u8)
+        }
+        if args.len() != 2u64 || args[0] != "-d" || args[1] != "/private/tmp/fw.XXXXXXXX" { return .Some(99u8) }
+        let sess = "$root/session"
+        std.sys.Fs.make_dir_all(sess)?
+        hemlin.boot.checked(hemlin.boot.command_at("", ["chmod", "700", sess.clone()]))?
+        hemlin.boot.save("$sess/marker", "")?
+        hemlin.boot.say(sess)?
+        return .Some(0u8)
+    }
+    if tool == "limactl" {
+        if lima_home != "$root/session" || lima_inst != "dev" || args.is_empty() { return .Some(99u8) }
+        let verb = args[0]
+        if verb != "list" { mock_record(root, verb)? }
+        if verb == "create" {
+            if args.len() != 5u64 || args[1] != "--tty=false" || args[2] != "--name=dev"
+                || args[3] != "--mount-only=$expected:w" || args[4] != "-" { return .Some(99u8) }
+            std.sys.Fs.make_dir_all("$lima_home/dev")?
+            let yaml = ""
+            loop {
+                let chunk = std.bytes.Bytes.new()
+                if std.sys.Stdio.read_in(mut chunk)? == 0 { break }
+                yaml = std.text.concat(yaml, std.bytes.Bytes.into_str_lossy(move chunk))
+            }
+            hemlin.boot.save("$lima_home/dev/lima.yaml", yaml)?
+            if scenario == "partial" { return .Some(22u8) }
+            hemlin.boot.save("$root/state", "Stopped\n")?
+            return .Some(0u8)
+        }
+        if verb == "list" {
+            let src = if scenario == "wrong_source" { "/wrong" } else { expected }
+            let state = hemlin.boot.load("$root/state")?.trim().clone()
+            hemlin.boot.say("$state virtiofs $src:$expected:true")?
+            return .Some(0u8)
+        }
+        if verb == "start" {
+            if args.len() != 3u64 || args[1] != "--tty=false" || args[2] != "dev" { return .Some(99u8) }
+            if scenario == "start_error" { return .Some(23u8) }
+            if scenario == "drift" {
+                let prev = hemlin.boot.load("$lima_home/dev/lima.yaml")?
+                hemlin.boot.save("$lima_home/dev/lima.yaml", "${prev}changed\n")?
+            }
+            if scenario != "wrong_state" { hemlin.boot.save("$root/state", "Running\n")? }
+            return .Some(0u8)
+        }
+        if verb == "shell" {
+            let mode = if scenario == "readonly" { "ro" } else { "rw" }
+            let escaped = expected.replace(" ", "\\x20")
+            hemlin.boot.say("$escaped $mode,relatime virtiofs")?
+            if scenario == "extra" { hemlin.boot.say("/other rw,relatime virtiofs")? }
+            return .Some(0u8)
+        }
+        if verb == "stop" {
+            if args.len() != 2u64 || args[1] != "dev" { return .Some(99u8) }
+            return .Some(if scenario == "stop_error" { 1u8 } else { 0u8 })
+        }
+        if verb == "delete" {
+            if args.len() != 3u64 || args[1] != "--force" || args[2] != "dev" { return .Some(99u8) }
+            if scenario == "delete_error" { return .Some(24u8) }
+            if scenario != "leftover" { std.sys.Fs.rename("$root/session/dev", "$root/deleted")? }
+            return .Some(0u8)
+        }
+        return .Some(99u8)
+    }
+    if tool == "curl" {
+        mock_record(root, "ping")?
+        if scenario == "ping_error" { return .Some(7u8) }
+        if scenario == "late_drift" {
+            let prev = hemlin.boot.load("$lima_home/dev/lima.yaml")?
+            hemlin.boot.save("$lima_home/dev/lima.yaml", "${prev}changed\n")?
+        }
+        hemlin.boot.say("OK")?
+        return .Some(0u8)
+    }
+    if tool == "host_command" {
+        mock_record(root, "command")?
+        let cwd = std.path.resolve(".")?
+        let dhost = std.sys.Env.var("DOCKER_HOST").unwrap_or("")
+        let dctx = std.sys.Env.var("DOCKER_CONTEXT")
+        let bx = std.sys.Env.var("BUILDX_CONFIG").unwrap_or("")
+        if cwd != expected || dhost != "unix://$root/session/dev/sock/docker.sock"
+            || dctx is .Some(_) || bx != "$root/session/_buildx" { return .Some(99u8) }
+        if scenario == "command_error" { return .Some(42u8) }
+        if scenario == "terminated" {
+            let pid = std.sys.Process.pid()
+            let _ = std.sys.Process.run_status(hemlin.boot.command_at("", ["kill", "-TERM", "$pid"]))?
+            return .Some(143u8)
+        }
+        if scenario == "replace_home" {
+            std.sys.Fs.rename("$root/session", "$root/original")?
+            std.sys.Fs.symlink("$root/original", "$root/session")?
+        }
+        if scenario == "replace_guest" {
+            std.sys.Fs.rename("$root/session/dev", "$root/original")?
+            std.sys.Fs.create_dir("$root/session/dev")?
+        }
+        return .Some(0u8)
+    }
+    .None
+}

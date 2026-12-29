@@ -56,6 +56,14 @@ Usage:
       Gate 4 — the Fedora-free cutover (docs/native-vm.md).
   migrate
       The N5 on-disk migration: the ferritin identities to Hemlin names.
+  clean-archive [out-dir]
+      Build and verify the CLI from a fresh git archive of HEAD.
+  lifecycle --disposable|--restart
+      Opt-in guest reboot, autostart and persistence test.
+  storage-trial
+      Opt-in disposable RAID1 + btrfs trial inside the guest.
+  valkey
+      Opt-in AMD64 Valkey + ARM64 BusyBox Kubernetes DNS test.
 
 Environment:
   HEMVM_* / HEMLIN_*   the public settings — a disagreement is reported,
@@ -207,6 +215,16 @@ fn source_vm(root: str, args: Vec<str>) -> u8 needs {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if std.os.argv0_bytes() is .Some(raw) {
+            let exe = std.bytes.Bytes.into_str_lossy(move raw)
+            let parts = exe.split("/")
+            let base = parts[parts.len() - 1u64]
+            let mocked = try { mock_bin(base, args.clone())? } catch {
+                std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("$kind at $path"); return 1u8 },
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("Invalid UTF-8 in mock input"); return 1u8 },
+            }
+            if mocked is .Some(code) { return code }
+        }
         if args.is_empty() {
             std.sys.Stdio.eprintln(USAGE)
             return 2u8
@@ -277,6 +295,17 @@ pub fn main() -> u8 {
                 cutover(root, rest[0].clone())?
             }
             else if verb == "migrate" && rest.is_empty() { migrate(root)? }
+            else if verb == "clean-archive" {
+                if rest.len() > 1u64 { std.sys.Stdio.eprintln("usage: clean-archive [output-directory]"); return 2u8 }
+                let out_dir = if rest.is_empty() { "" } else { rest[0].clone() }
+                clean_archive_check(root, out_dir)?
+            }
+            else if verb == "lifecycle" {
+                if rest.len() != 1u64 { std.sys.Stdio.eprintln("usage: lifecycle --disposable|--restart"); return 2u8 }
+                lifecycle_test(root, rest[0].clone())?
+            }
+            else if verb == "storage-trial" && rest.is_empty() { storage_trial(root)? }
+            else if verb == "valkey" && rest.is_empty() { valkey_test(root)? }
             else { std.sys.Stdio.eprintln(USAGE); 2u8 }
         } catch {
             std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("$kind at $path"); 1u8 },

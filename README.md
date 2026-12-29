@@ -120,7 +120,7 @@ blood run tools -- build cli
 bin/hemvm native build
 ```
 
-**Maintainers** can run `bash scripts/clean-archive-check.sh dist` from a committed checkout to build and verify the binary archive. Upload the archive and checksum together, check the release digest against the formula and test the actual Homebrew install before announcing the release.
+**Maintainers** can run `blood run tools -- clean-archive dist` from a committed checkout to build and verify the binary archive. Upload the archive and checksum together, check the release digest against the formula and test the actual Homebrew install before announcing the release.
 
 ## FAQ
 

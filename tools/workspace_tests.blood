@@ -3,7 +3,7 @@ namespace hemvm.tools
 // The workspace contract suite — converted from tests/workspace.sh (the
 // scripts close-out): macOS path semantics (spaces, commas, symlinks) with
 // the docker/limactl guards off, then the mock lifecycle scenarios through
-// tests/workspace-mock.sh — a fixture driver, sh by design. The live leg
+// bin/hemvm-tools' argv[0] mock shims (no shell scripts). The live leg
 // (the bash suite's --live) is the second test: a real host build through
 // the live bind mount, run as evidence, not wired into ci.
 
@@ -106,10 +106,17 @@ test "the workspace opt-in, path guards and mock lifecycle hold" {
             let actions = scenario.actions.clone()
             let root = "$scratch/$name"
             hemlin.boot.capture(["mkdir", root.clone()])?
-            // Absolute — the driver's own cwd is the checkout's business.
-            let driver = std.path.resolve("../tests/workspace-mock.sh")?
-            let out = run(["bash", driver, name.clone(), root.clone(),
-                project.clone(), "$scratch/link"], "..", Vec.new())?
+            let tools_bin = std.path.resolve("../bin/hemvm-tools")?
+            for tool in ["uname", "docker", "mktemp", "limactl", "curl", "host_command"] {
+                std.sys.Fs.symlink(tools_bin.clone(), "$root/$tool")?
+            }
+            let mock_env = env_minus(["PATH", "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"])
+            mock_env.push("PATH=$root:/usr/bin:/bin")
+            mock_env.push("DOCKER_CONTEXT=wrong")
+            mock_env.push("HEMVM_MOCK_ROOT=$root")
+            mock_env.push("HEMVM_MOCK_SCENARIO=$name")
+            mock_env.push("HEMVM_MOCK_PROJECT=$project")
+            let out = run([tools_bin, "workspace", "--writable", "$scratch/link", "--", "host_command"], "..", mock_env)?
             expect(out.status == .Code { code: expected },
                 "unexpected $name status\n${out.stdout}${out.stderr}")?
             // The driver's combined output is the log — the bash suite's
