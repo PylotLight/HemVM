@@ -100,7 +100,16 @@ pub fn build_sdk(root: str) -> u8 needs {
 } fails { std.sys.IoError, std.Malformed } {
     let sdk = "$root/thorn/sdk"
     let stamp = "$sdk/.stamp"
-    let blood = std.sys.Env.var("BLOOD").unwrap_or(which("blood"))
+    // The pinned toolchain's real binary wins over the brew launcher:
+    // the launcher's --version stays its own (0.0.19 here) while the
+    // SDK's build-app compares it against BLOOD_VERSION (0.0.25). An
+    // explicit BLOOD still wins; the record is the no-toolchain fallback.
+    let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
+    let blood = if !blood_env.is_empty() { blood_env } else {
+        let home = home_dir()
+        let pinned = "$home/.blood/toolchains/v0.0.25/blood"
+        if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
+    }
     let host_stamp = try { hemlin.boot.capture(["uname", "-sm"])? } catch { std.sys.IoError { .. } => "" }
     let host_stamp = host_stamp.trim().clone()
     if host_stamp.is_empty() {
@@ -2389,27 +2398,29 @@ fn cut_portal_up() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fa
 
 // The guest IP rides the supervisor's console and its forwarding tunnels.
 fn cut_native_ip(cut: Fleet) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    // The live forward's probe@ target is the truth: the VM's IP can move
+    // after the supervisor's last HEMLIN_HOST_READY (the cutover stage
+    // died on a stale .65 while the fleet served .74). The supervisor log
+    // stays the fallback for a stopped fleet.
     let ip = ""
-    if std.sys.Fs.exists(cut.suplog)? {
+    let ps = try { hemlin.boot.capture(["ps", "-axo", "command"])? } catch { std.sys.IoError { .. } => "" }
+    let last = ""
+    for line in ps.lines() {
+        for word in line.split_whitespace() {
+            if word.starts_with("probe@") { last = word.strip_prefix("probe@") ?? "" }
+        }
+    }
+    ip = last
+    if ip.is_empty() && std.sys.Fs.exists(cut.suplog)? {
         let log = hemlin.boot.load(cut.suplog)?
-        let last = ""
+        let logged = ""
         for line in log.lines() {
             if line.contains("HEMLIN_HOST_READY ") {
                 let fields = line.split_whitespace()
-                if fields.len() > 1u64 { last = fields[1].clone() }
+                if fields.len() > 1u64 { logged = fields[1].clone() }
             }
         }
-        ip = last
-    }
-    if ip.is_empty() {
-        let ps = try { hemlin.boot.capture(["ps", "-axo", "command"])? } catch { std.sys.IoError { .. } => "" }
-        let last = ""
-        for line in ps.lines() {
-            for word in line.split_whitespace() {
-                if word.starts_with("probe@") { last = word.strip_prefix("probe@") ?? "" }
-            }
-        }
-        ip = last
+        ip = logged
     }
     ip
 }
