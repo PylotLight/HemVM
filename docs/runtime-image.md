@@ -78,21 +78,23 @@ Worth opening upstream on `anomalyco/thorn-packages`:
 1. **`tzdata` and `ca-certificates` packages** (small, arch-independent data packages useful across every Linux target).
 2. **`linux-arm64` support** in `openssl`, `curl`, and `clang-bootstrap` (with `bin/wasm-ld` linked alongside `ld.lld` for Blood WebAssembly builds).
 
-## Verified Apple VZ benchmark (Hemlin 0.4.1)
+## Verified Apple VZ head-to-head benchmark (Hemlin 0.4.2)
 
-Measured on Apple silicon VZ with a compiled ARM64 Blood HTTP server
-(`hemlin-nasd`, 213 KiB) packaged `FROM hemlin-runtime:distroless` and run with
-`--read-only --tmpfs /tmp -m 256m --cap-drop ALL --security-opt no-new-privileges`:
+Measured live inside a Hemlin `0.4.2` ARM64 Apple VZ VM (`bun tests/runtime-bench.ts --context studio`),
+packaging the exact same compiled ARM64 Blood HTTP server (`hemlin-nasd`, 213 KiB)
+under Lovablood's `starter/Dockerfile` `ubuntu:24.04` runtime stage (`apt-get install ca-certificates curl tzdata tzdata-legacy`)
+versus `hemlin-runtime:minimal` and `hemlin-runtime:distroless`, run hardened
+(`--read-only --tmpfs /tmp -m 256m --cap-drop ALL --security-opt no-new-privileges`):
 
-| Metric | Observed |
-|---|---|
-| `hemlin-runtime:minimal` layer | `16.54 MiB` (34 libs, `curl 8.23.0`, OpenSSL `3.5.10`, CA bundle, `tzdata`, BusyBox) |
-| `hemlin-runtime:distroless` layer | `15.15 MiB` (28 libs, zero shell) |
-| Offline `docker build` (`blood-app:hemlin`) | `2.0 s` |
-| Container cold start | `292 ms` |
-| Live HTTP container footprint | `696 KiB` RAM (`1` PID, `0.04%` CPU) |
-| Auto loopback forward (`-p 127.0.0.1:18460:8199`) | Ready on Mac `127.0.0.1:18460` in `2 s`, closed `1 s` after `docker stop` |
-| Timezone check (`TZ=America/New_York`) | `EST` (distinct from `UTC`) |
+| Runtime | Build (`--no-cache`) | Image (uncompressed) | Compressed (`docker save \| gzip`) | Cold start → HTTP 200 (med / min, 5 runs) | Live RAM | `curl` / OpenSSL |
+|---|---:|---:|---:|---:|---:|---|
+| `ubuntu:24.04` (Lovablood starter) | `22.88 s` | `151.71 MiB` | `31.11 MiB` | `533 / 526 ms` | `456 KiB` | `8.5.0` / `3.0.13` |
+| `hemlin-runtime:minimal` | **`1.56 s`** (**14.6× faster**) | **`34.08 MiB`** (**4.5× smaller**) | **`6.65 MiB`** (**4.7× smaller**) | `555 / 525 ms` | `456 KiB` | `8.23.0` / `3.5.10` |
+| `hemlin-runtime:distroless` | **`1.59 s`** (**14.4× faster**) | **`31.36 MiB`** (**4.8× smaller**) | **`5.98 MiB`** (**5.2× smaller**) | `580 / 546 ms` | `456 KiB` | `8.23.0` / `3.5.10` |
+
+Both Hemlin runtimes passed `TZ=UTC/EST` timezone checks, non-root `65534:65534`,
+read-only rootfs, and zero-shell execution (`distroless`), with zero `apt-get` or
+network access required at image build time.
 
 ## Generic Docker-only VM template
 

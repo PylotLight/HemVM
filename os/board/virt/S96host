@@ -38,6 +38,7 @@ fi
 ip link set lo up
 ip link set eth0 up
 udhcpc -i eth0 -n -t 8 -T 2 -p /run/udhcpc.pid
+chmod 644 /etc/resolv.conf 2>/dev/null || :
 ip=$(ip -4 addr show dev eth0 | awk '/inet / {split($2,a,"/"); print a[1]; exit}')
 test -n "$ip"
 dropbear -E -s -w -k -r /run/state/hostkey -p "$ip:22"
