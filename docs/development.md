@@ -32,10 +32,11 @@ Run `bun tests/pkg-store.ts bin/hemvm` to check the offline package lifecycle.
 On hosts that cannot launch Thorn's build sandbox, append `--unpack` to run
 the cache, sync, rollback and garbage collection checks using local archives.
 
-## Features needing a newer guest or source build
+## Additional features and source builds
 
-`hemvm clone` ships in 0.6.0. The features below need either a source build
-(`hemvm vm`) or a newer Hemlin guest than 0.4.1. Check `hemvm --help` for
+`hemvm clone`, `--docker-only`, `cluster reset|delete`, and
+`HEMVM_PROJECT` sharing work on HemVM 0.6.1 with Hemlin OS 0.4.2.
+`hemvm vm` requires a source build with Bun. Check `hemvm --help` for
 what your build supports.
 
 ### Copy a stopped VM
@@ -49,7 +50,7 @@ use **Profiles → Use as template** in `hemvm i` instead.
 
 ### Run Docker without k3s
 
-These commands need a newer guest and signed workload package than 0.4.1.
+Requires Hemlin OS 0.4.2 or later (pinned by HemVM 0.6.1+).
 Use `hemvm -p dev start --docker-only` to skip Kubernetes for one boot.
 Use `hemvm -p dev restart -k` to bring Kubernetes back. The standard startup
 continues to run both services.
@@ -64,8 +65,8 @@ first. The new cluster does not reclaim these volumes automatically.
 
 ### Share one project with a VM
 
-Use a Hemlin guest built with project sharing support. The 0.4.1 guest
-predates this feature. HemVM refuses the request on older guests.
+Requires Hemlin OS 0.4.2 or later (pinned by HemVM 0.6.1+). HemVM refuses
+the request on older guests.
 
 ```sh
 HEMVM_PROJECT="$PWD" hemvm -p dev start -k

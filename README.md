@@ -180,11 +180,11 @@ mature products. If you need seamless Mac folder sharing today, use them
 
 <br>
 
-Not yet in the released build. `docker run -v` paths refer to the VM's
-filesystem. You can copy files in with `docker cp` or over `hemvm ssh`, or
-build images from a local context with `docker build`. Opt-in sharing of a
-project directory is in development
-([details](docs/development.md#share-one-project-with-a-vm)).
+Not yet by default for `docker run -v` — those paths refer to the VM's
+filesystem. You can copy files in with `docker cp` or over `hemvm ssh`,
+build images from a local context with `docker build`, or opt in to
+sharing one project directory at `/run/project` via `HEMVM_PROJECT` on
+Hemlin OS 0.4.2+ ([details](docs/development.md#share-one-project-with-a-vm)).
 
 </details>
 
@@ -193,7 +193,7 @@ project directory is in development
 
 <br>
 
-The guest is native ARM64 running **Hemlin OS 0.4.1**, which enables
+The guest is native ARM64 running **Hemlin OS 0.4.2**, which enables
 Rosetta translation for `linux/amd64` containers. The Kubernetes node
 still reports `arm64`, so an `amd64` node selector won't match it.
 

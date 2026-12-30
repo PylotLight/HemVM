@@ -4,16 +4,16 @@ namespace hemvm.cli
 // Every managed instance lives under ~/.hemvm/<instance> and boots
 // the signed Hemlin OS v2 bootstrap on Apple Virtualization.framework.
 
-const HEMLIN_RELEASE_VERSION: str = "0.4.1"
-const HEMLIN_RELEASE_BASE: str = "https://github.com/PylotLight/hemlin/releases/download/v0.4.1"
-const HEMLIN_BOOTSTRAP_TAR: str = "hemlin-os-0.4.1-aarch64-bootstrap.tar.gz"
-const HEMLIN_BOOTSTRAP_TAR_SHA256: str = "f810fe78d0c0d1144b3dac93fddddb73d90e1ed55257570767203fcae72eb775"
-const HEMLIN_SEEDS_TAR: str = "hemlin-os-0.4.1-thorn-seeds.tar.zst"
-const HEMLIN_SEEDS_TAR_SHA256: str = "2d0cd4a6f3827da341c6ed537cf57b087ca09591e5dc9990092646b7a7b7368f"
+const HEMLIN_RELEASE_VERSION: str = "0.4.2"
+const HEMLIN_RELEASE_BASE: str = "https://github.com/PylotLight/hemlin/releases/download/v0.4.2"
+const HEMLIN_BOOTSTRAP_TAR: str = "hemlin-os-0.4.2-aarch64-bootstrap.tar.gz"
+const HEMLIN_BOOTSTRAP_TAR_SHA256: str = "8d57f7e7822151c70a833644af8f8ae0e309191ac9e2a23b43a21fdb2c4aa1d6"
+const HEMLIN_SEEDS_TAR: str = "hemlin-os-0.4.2-thorn-seeds.tar.zst"
+const HEMLIN_SEEDS_TAR_SHA256: str = "7f7090ccb1641cc41806ec06114bbcf8c6daca374192bf1ccef3a6ecf44541d6"
 const HEMLIN_RELEASE_DER_SHA256: str = "c1d4c00db98b4a47924806a8cb2719d0140e36fd134c96c2e7500b88e71512bf"
-const HEMLIN_MANIFEST_SHA256: str = "3b949f78deed050acd7fe5651092b02888293554c7c4e06c06c19448c3c631aa"
-const HEMLIN_RUNTIME_GEN_SHA256: str = "21ee1f64adfba1f310026883bbd852f0380cf99834e3e6187964ae0a0e9fbc04"
-const HEMLIN_REFERENCE_GEN_SHA256: str = "f922ff6e83be40e5587e89bdea7e073b88752c150fc18d9ad0f50e039723438f"
+const HEMLIN_MANIFEST_SHA256: str = "3bc0cfa3b60ba8fa252ee810dc07f8fdaa9a007503912666ee40b0de2c27db5f"
+const HEMLIN_RUNTIME_GEN_SHA256: str = "e27b8c2a1f76aea5ea5138d20573127a3f8c51cf1601f628f6e31679edc5ef7b"
+const HEMLIN_REFERENCE_GEN_SHA256: str = "480f9c4543fe7f7af78742b86f20ff70c8acc541fe3f893232a1762ea3bc6a13"
 
 priv fn managed_root(home: str) -> str {
     std.path.join(home, ".hemvm")
