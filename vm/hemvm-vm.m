@@ -215,7 +215,8 @@ int main(int argc, char **argv) {
         BOOL v2 = (argc == 8 || argc == 9) && !strcmp(argv[4], "bootstrap");
         if (v2) {
             if (!digest(argv[5]) || !digest(argv[6]) ||
-                (strcmp(argv[7], "runtime") && strcmp(argv[7], "reference")))
+                (strcmp(argv[7], "runtime") && strcmp(argv[7], "reference") &&
+                 strcmp(argv[7], "docker-only") && strcmp(argv[7], "containerd")))
                 fail(@"invalid bootstrap device, generation or preset");
         } else if (argc != 5 || (strcmp(argv[4], "run") && strcmp(argv[4], "test")))
             fail(@"usage: hemvm-vm Image rootfs.ext2 state.ext4 run|test|bootstrap DEVICE GENERATION PRESET [seed.ext4]");

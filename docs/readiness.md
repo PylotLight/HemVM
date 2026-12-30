@@ -1,5 +1,10 @@
 # HemVM and Hemlin readiness
 
+See the [31 December follow-up](next-stages.md) for the current AMD64
+installer, Thorn coverage and measured seed sizes. The hardware write
+restrictions below describe older builds. The newer Hemlin installer can
+write to a confirmed blank physical disk.
+
 Review date 2026-12-30. This covers the local work on top of HemVM
 `3eb8e51` and Hemlin `c1fe8a0`. The [Hemlin delivery checklist](https://github.com/PylotLight/hemlin/blob/main/docs/delivery-checklist.md)
 is the task tracker. Its local copy has 11 open media and installation

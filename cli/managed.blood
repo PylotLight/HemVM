@@ -79,7 +79,8 @@ priv fn flags_given(flags: StartFlags) -> bool {
 // (443/081/199), so same-slot comparison catches every collision.
 priv fn preset_port_block(preset: str) -> (str, str, str) {
     if preset == "reference" { return ("46443", "48081", "48199") }
-    if preset == "runtime" { return ("36443", "38081", "") }
+    if preset == "runtime" || preset == "containerd" { return ("36443", "38081", "") }
+    if preset == "docker-only" { return ("", "", "") }
     ("26443", "28081", "28199")
 }
 
@@ -309,14 +310,31 @@ priv fn managed_download(url: str, dst: str, expected_sha: str) needs { std.sys.
         unlink_quiet(dst)
     }
     say("Downloading $url ...")?
-    let tmp = "$dst.part"
-    unlink_quiet(tmp)
+    let tmp = capture(["mktemp", "$dst.part.XXXXXXXX"])?.trim().clone()
+    defer unlink_quiet(tmp)
     let cmd = command_at("", ["curl", "-q", "-fL", "--retry", "3", "--retry-delay", "2", "-o", tmp.clone(), url.clone()])
     std.sys.timeout(mut cmd, 900000000000u64)
     checked(cmd)?
     let got = file_hash(tmp)?
     require(got == expected_sha, "SHA-256 mismatch for $url (expected $expected_sha, got $got)")?
     std.sys.Fs.rename(tmp, dst)?
+}
+
+// A partial extraction from an older client must not block offline recovery.
+// The callers authenticate signatures and contents again before enrollment.
+priv fn seed_complete(seed: str, generation: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$seed/deployment.lock")? || !std.sys.Fs.exists("$seed/deployment.sig")? { return false }
+    if file_hash("$seed/deployment.lock")? != generation { return false }
+    let text = load("$seed/deployment.lock")?
+    let lock = try { std.json.decode<SeedLock>(text)? }
+        catch { std.json.Bad { .. } => return false }
+    for pkg in lock.Packages {
+        for file in pkg.Files {
+            let path = "$seed/${file.SHA256}"
+            if !pin(file.SHA256) || !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len != file.Size { return false }
+        }
+    }
+    true
 }
 
 priv fn ensure_release_cache(home: str, preset: str) -> (str, str, str, str, str)
@@ -333,11 +351,17 @@ priv fn ensure_release_cache(home: str, preset: str) -> (str, str, str, str, str
 
     let cache = std.path.join(managed_root(home), ".cache/v$HEMLIN_RELEASE_VERSION")
     std.sys.Fs.make_dir_all(cache)?
+    let lease = std.sys.Fs.open("$cache/.download.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .Exclusive)?
     let key = "$cache/release.der"
     let images = "$cache/hemlin-os-$HEMLIN_RELEASE_VERSION-aarch64-bootstrap"
     let seeds_root = "$cache/hemlin-os-$HEMLIN_RELEASE_VERSION-thorn-seeds"
     let seed = "$seeds_root/$preset-seed"
-    let gen_pin = if preset == "reference" { HEMLIN_REFERENCE_GEN_SHA256 } else { HEMLIN_RUNTIME_GEN_SHA256 }
+    let gen_pin = if preset == "reference" { HEMLIN_REFERENCE_GEN_SHA256.clone() }
+        else if preset == "runtime" { HEMLIN_RUNTIME_GEN_SHA256.clone() }
+        else { std.sys.Env.var("HEMVM_BOOTSTRAP_GENERATION").unwrap_or("") }
+    require(pin(gen_pin), "Preset $preset requires a pinned generation digest")?
 
     if !std.sys.Fs.exists(key)? || (try { file_hash(key)? } catch { std.sys.IoError { .. } => "" }) != HEMLIN_RELEASE_DER_SHA256 {
         managed_download("$HEMLIN_RELEASE_BASE/release.der", key, HEMLIN_RELEASE_DER_SHA256)?
@@ -348,11 +372,33 @@ priv fn ensure_release_cache(home: str, preset: str) -> (str, str, str, str, str
         say("Extracting Hemlin OS $HEMLIN_RELEASE_VERSION bootstrap...")?
         checked(command_at("", ["tar", "-xzf", tar_path, "-C", cache.clone()]))?
     }
-    if !std.sys.Fs.exists("$seed/deployment.lock")? || !std.sys.Fs.exists("$seed/deployment.sig")? {
-        let tar_path = "$cache/$HEMLIN_SEEDS_TAR"
-        managed_download("$HEMLIN_RELEASE_BASE/$HEMLIN_SEEDS_TAR", tar_path, HEMLIN_SEEDS_TAR_SHA256)?
+    if !seed_complete(seed, gen_pin)? {
+        // Mirrors can serve a single deployment. Keep the combined release
+        // pin until the split assets are published with an official release.
+        let split = std.sys.Env.var("HEMVM_SEED_MIRROR").unwrap_or("")
+        let name = if split.is_empty() { HEMLIN_SEEDS_TAR.clone() } else { "hemlin-os-$HEMLIN_RELEASE_VERSION-$preset-seed.tar.zst" }
+        let hash = if split.is_empty() { HEMLIN_SEEDS_TAR_SHA256.clone() } else {
+            let variable = if preset == "reference" { "HEMVM_REFERENCE_SEED_SHA256" }
+                else if preset == "runtime" { "HEMVM_RUNTIME_SEED_SHA256" }
+                else if preset == "docker-only" { "HEMVM_DOCKER_ONLY_SEED_SHA256" }
+                else { "HEMVM_CONTAINERD_SEED_SHA256" }
+            std.sys.Env.var(variable).unwrap_or("")
+        }
+        require(pin(hash) && (split.is_empty() || split.starts_with("https://") || split.starts_with("file:///")), "Expected pinned HTTPS or file seed mirror")?
+        let source = if split.is_empty() { HEMLIN_RELEASE_BASE.clone() } else { split }
+        let tar_path = "$cache/$name"
+        managed_download("$source/$name", tar_path, hash)?
+        let stage = capture(["mktemp", "-d", "$cache/.seeds.XXXXXXXX"])?.trim().clone()
+        defer clean(stage)
+        let relative = "hemlin-os-$HEMLIN_RELEASE_VERSION-thorn-seeds/$preset-seed"
         say("Extracting Hemlin OS $HEMLIN_RELEASE_VERSION $preset seed...")?
-        checked(command_at("", ["tar", "--zstd", "-xf", tar_path, "-C", cache.clone()]))?
+        checked(command_at("", ["tar", "--zstd", "-xf", tar_path, "-C", stage.clone(), relative.clone()]))?
+        verify_bootstrap(images, "$stage/$relative", BootstrapPins {
+            key: key.clone(), manifest: HEMLIN_MANIFEST_SHA256.clone(), generation: gen_pin.clone(),
+        })?
+        std.sys.Fs.make_dir_all(seeds_root)?
+        if std.sys.Fs.exists(seed)? { std.sys.Fs.rename(seed, "$stage/incomplete")? }
+        std.sys.Fs.rename("$stage/$relative", seed)?
     }
     (images, seed, key, HEMLIN_MANIFEST_SHA256.clone(), gen_pin.clone())
 }

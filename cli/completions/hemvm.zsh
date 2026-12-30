@@ -28,7 +28,8 @@ case $state in
   action)
     case ${words[2]} in
       cluster) compadd up status connect disconnect reset delete forward ;;
-      native) compadd build test test-qemu qualify run verify-bootstrap qualify-bootstrap enroll-bootstrap run-bootstrap ;;
-      pkg) compadd list install uninstall rollback search info versions refresh lock update build sync pack restore gc ;;
+      audit) compadd migration ;;
+      native) compadd build test test-qemu qualify run cache-bootstrap verify-bootstrap qualify-bootstrap enroll-bootstrap run-bootstrap ;;
+      pkg) compadd list install uninstall rollback search info versions platforms refresh plan lock update build sync pack restore gc ;;
     esac ;;
 esac

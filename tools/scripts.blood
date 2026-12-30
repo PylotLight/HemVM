@@ -151,6 +151,10 @@ pub fn clean_archive_check(root: str, out_arg: str) -> u8 needs {
     let name = "hemvm-$version-macos-arm64"
     let stage = "$tmp/$name"
     std.sys.Fs.make_dir_all("$stage/bin")?
+    std.sys.Fs.make_dir_all("$stage/vm")?
+    for script in ["runtime-image.ts", "isolate.ts", "migration.ts"] {
+        std.sys.Fs.copy_file("$tmp/vm/$script", "$stage/vm/$script")?
+    }
     std.sys.Fs.make_dir_all("$stage/completions")?
     std.sys.Fs.make_dir_all("$tmp/verify/home")?
     std.sys.Fs.copy_file("$tmp/bin/hemvm", "$stage/bin/hemvm")?

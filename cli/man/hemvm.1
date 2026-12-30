@@ -296,5 +296,29 @@ the default store is Thorn's own, so a Thorn CLI store and
 .B hemvm pkg
 share one store. Exit codes mirror Thorn: 2 usage, 3 build failure,
 130 cancelled, 1 anything else.
+.SH OFFLINE WORKFLOWS
+.B native cache-bootstrap runtime|reference
+verifies the signed deployment without enrolling a VM. HEMVM_SEED_MIRROR
+selects a file or HTTPS mirror. Supply HEMVM_RUNTIME_SEED_SHA256 or
+HEMVM_REFERENCE_SEED_SHA256 from a trusted source.
+.PP
+.B pkg platforms [NAME...|PROJECT]
+reports declared targets, unfiltered recipes, resolved locked dependencies,
+local cache records and Hemlin guest service eligibility as JSON.
+.PP
+.B pkg plan PROJECT
+reports dependency steps for a locked project. Add
+.B \-\-platform
+to resolve another target and
+.B \-\-offline
+to disable downloads.
+.PP
+.B audit migration INVENTORY.tsv CAPABILITIES.json
+compares sanitized Linux inventory with image capabilities. It never authorizes writes.
+.PP
+.B runtime-image \-\-cache DIR
+uses an owner-only cache for reproducible layers.
+.B isolate \-\-toolchain-sha256 HEX
+checks a private snapshot of the toolchain disk before boot.
 .SH SEE ALSO
 .BR hemlin-boot (1)

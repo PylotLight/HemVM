@@ -16,5 +16,8 @@ complete -c hemvm -n '__fish_seen_subcommand_from start restart' -l disk -x -d '
 complete -c hemvm -n '__fish_seen_subcommand_from start restart' -l preset -x -a 'runtime reference' -d 'Instance preset'
 complete -c hemvm -l no-activate -d 'Do not switch active Docker or kubectl context'
 complete -c hemvm -n '__fish_seen_subcommand_from cluster' -f -a 'up status connect disconnect reset delete forward'
-complete -c hemvm -n '__fish_seen_subcommand_from native' -f -a 'build test test-qemu qualify run verify-bootstrap qualify-bootstrap enroll-bootstrap run-bootstrap'
-complete -c hemvm -n '__fish_seen_subcommand_from pkg' -a 'list install uninstall rollback search info versions refresh lock update build sync pack restore gc'
+complete -c hemvm -n '__fish_seen_subcommand_from native' -f -a 'build test test-qemu qualify run cache-bootstrap verify-bootstrap qualify-bootstrap enroll-bootstrap run-bootstrap'
+complete -c hemvm -n '__fish_seen_subcommand_from pkg' -a 'list install uninstall rollback search info versions platforms refresh plan lock update build sync pack restore gc'
+complete -c hemvm -n '__fish_seen_subcommand_from audit' -a 'migration'
+complete -c hemvm -n '__fish_seen_subcommand_from isolate' -l toolchain-sha256 -x
+complete -c hemvm -n '__fish_seen_subcommand_from runtime-image' -l cache -r

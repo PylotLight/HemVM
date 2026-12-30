@@ -11,6 +11,7 @@ The native VZ launcher surface (bin/hemvm-vm on Apple Virtualization):
   test-qemu             the same two boots under qemu TCG
   qualify               disposable runtime instance: seed + verify boots
   run                   run a persistent image instance
+  cache-bootstrap runtime|reference   Download and verify a preset without booting
   verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256
                         verify the v2 bootstrap pins without an instance
   qualify-bootstrap runtime|reference IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256
@@ -174,7 +175,9 @@ priv fn native_launcher() -> str needs { std.sys.Fs, std.sys.Env } fails { std.s
     std.path.resolve(path)?
 }
 
-priv fn bootstrap_mode(mode: str) -> bool { mode == "runtime" || mode == "reference" }
+priv fn bootstrap_mode(mode: str) -> bool {
+    mode == "runtime" || mode == "reference" || mode == "docker-only" || mode == "containerd"
+}
 
 priv fn project_mode() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = std.sys.Env.var("HEMVM_PROJECT").unwrap_or("")
@@ -312,8 +315,10 @@ priv fn instance_forwards_with_config(work: str, ip: str, runtime: bool, probe: 
                 ssh.push(forward.clone())
             }
         }
-        ssh.push("-L")
-        ssh.push("./docker.sock:/var/run/docker.sock")
+        if mode != "containerd" {
+            ssh.push("-L")
+            ssh.push("./docker.sock:/var/run/docker.sock")
+        }
         if mode == "reference" {
             if !config.portal.is_empty() {
                 let portal = config.portal.clone()
@@ -712,9 +717,24 @@ priv fn poll_balloon(work: str, ip: str, ssh_port: str, mut state: Balloon)
     state.refresh = now + 20000000000u64
 }
 
+priv fn stream_changed(mut stream: std.sys.IoChild) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let changed = false
+    let timeout = 1000000u64
+    let reads = 0u64
+    while reads < 32u64 {
+        let data = std.bytes.Bytes.new()
+        let n = try { stream.read_stdout_within(mut data, timeout)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        changed = true
+        timeout = 100000u64
+        reads += 1u64
+    }
+    changed
+}
+
 priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
            watch: std.sys.SignalWatcher, work: str, ip: str, runtime: bool,
-           reserved: Vec<str>, config: InstanceConfig)
+           reserved: Vec<str>, config: InstanceConfig, only_docker: bool, has_docker: bool)
     needs { std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env }
     fails { std.sys.IoError } {
     let active: Vec<LbPort> = Vec.new()
@@ -729,22 +749,63 @@ priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
         balloon.ceiling = parse_u64_opt(cfg.memory).unwrap_or(0) * 1024
         balloon.target = balloon.ceiling
     }
+    // Watch only the per-instance sockets. Events are invalidations, never
+    // authoritative port data. Reconcile periodically even if a stream stalls.
+    let docker_enabled = runtime && has_docker
+    let events = spawn(work, ["sh", "-c", r#"
+        if [ "$1" != on ]; then exit 0; fi
+        p=
+        trap 'kill "$p" 2>/dev/null; exit 0' INT TERM HUP
+        while :; do
+            curl -q --noproxy '*' -fsN --unix-socket ./docker.sock \
+                'http://localhost/v1.47/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D' &
+            p=$!
+            wait "$p" 2>/dev/null
+            sleep 4
+            printf 'd\n'
+        done
+    "#, "watch-docker", if docker_enabled { "on" } else { "off" }], true)?
+    defer std.sys.IoChild.abort(move events)
+    let kube_enabled = runtime && !only_docker && !config.api.is_empty() && std.sys.Fs.exists("$work/kubeconfig")?
+    let changes = spawn(work, ["sh", "-c", r#"
+        if [ "$1" != on ]; then exit 0; fi
+        p=
+        trap 'kill "$p" 2>/dev/null; exit 0' INT TERM HUP
+        while :; do
+            kubectl --kubeconfig ./kubeconfig get services -A --watch-only -o name 2>/dev/null &
+            p=$!
+            wait "$p" 2>/dev/null
+            sleep 4
+            printf 'k\n'
+        done
+    "#, "watch-services", if kube_enabled { "on" } else { "off" }], true)?
+    defer std.sys.IoChild.abort(move changes)
     let next_poll = 0u64
+    let next_memory = 0u64
     while true {
         if std.sys.Signals.try_recv(watch)? is .Some { break }
         require(tunnel.try_wait()? is .None, "Lost SSH forwarding")?
-        if runtime && std.sys.Clock.now() >= next_poll {
-            next_poll = std.sys.Clock.now() + 5000000000u64
-            if balloon.floor > 0 { poll_balloon(work, ip, config.ssh, mut balloon) }
-            match poll_docker_ports(work) {
-                .Some(ports) => { docker_ports = ports; docker_failed = false },
-                .None => {
-                    if !docker_failed { std.sys.Stdio.eprintln("Warning: Docker port discovery failed, retaining last publication list") }
-                    docker_failed = true
-                },
+        let now = std.sys.Clock.now()
+        if runtime && balloon.floor > 0 && now >= next_memory {
+            next_memory = now + 5000000000u64
+            poll_balloon(work, ip, config.ssh, mut balloon)
+        }
+        let periodic = now >= next_poll
+        let docker_change = docker_enabled && stream_changed(mut events)
+        let kube_change = kube_enabled && stream_changed(mut changes)
+        if runtime && (periodic || docker_change || kube_change) {
+            if periodic { next_poll = now + 15000000000u64 }
+            if docker_enabled && (periodic || docker_change) {
+                match poll_docker_ports(work) {
+                    .Some(ports) => { docker_ports = ports; docker_failed = false },
+                    .None => {
+                        if !docker_failed { std.sys.Stdio.eprintln("Warning: Docker port discovery failed, retaining last publication list") }
+                        docker_failed = true
+                    },
+                }
             }
             let cfg = "$work/kubeconfig"
-            if !config.api.is_empty() && std.sys.Fs.exists(cfg)? {
+            if (periodic || kube_change) && kube_enabled {
                 let kcmd = command_at(work, ["kubectl", "--kubeconfig", cfg, "get", "services", "-A", "-o", "json"])
                 std.sys.timeout(mut kcmd, 5000000000u64)
                 let kout = try { std.sys.Process.run_status(kcmd)? } catch {
@@ -760,7 +821,7 @@ priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
             update_forwards(work, ip, config.ssh, desired, reserved, mut active, mut warnings)?
         }
         let block = std.bytes.Bytes.new()
-        let n = try { vm.read_stdout_within(mut block, 300000000u64)? } catch {
+        let n = try { vm.read_stdout_within(mut block, 150000000u64)? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue,
             _ => ?,
         }
@@ -779,12 +840,14 @@ priv fn publish_clients(work: str, yaml: str, ping: str) needs { std.sys.Fs, std
 priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase: str, token: str, mode: str,
          watch: std.sys.SignalWatcher, only_docker: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let probe = phase == "test"
+    let has_docker = mode != "containerd"
+    let no_k3s = only_docker || mode == "docker-only"
     let target = "probe@$ip"
     let config = if bootstrap_mode(mode) { managed_read_config(work, mode)? } else { managed_read_config(work, "")? }
     let reserved = reserved_lb_ports(config, mode)
-    if only_docker { config.api = "" }
+    if no_k3s { config.api = "" }
     let yaml = ""
-    if probe || (runtime && !only_docker) {
+    if probe || (runtime && !no_k3s) {
         let ssh = ssh_args(work)
         if config.ssh != "22" && !config.ssh.is_empty() {
             ssh.push("-p")
@@ -798,7 +861,8 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     }
     let sock = if probe { "./portal.sock" } else { "./docker.sock" }
     let path = "$work/$sock"
-    if probe || runtime {
+    let need_sock = probe || (runtime && has_docker)
+    if need_sock {
         if std.sys.Fs.exists(path)? {
             capture(["/bin/test", "-S", path.clone()])?
             std.sys.Fs.remove(path)?
@@ -810,7 +874,7 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     }
     let tunnel = spawn(work, instance_forwards_with_config(work, ip, runtime, probe, mode, config), false)?
     defer std.sys.IoChild.abort(move tunnel)
-    if runtime || probe {
+    if need_sock {
         let start = std.sys.Clock.now()
         while !std.sys.Fs.exists(path)? {
             require(tunnel.try_wait()? is .None && std.sys.Clock.now() - start < 15000000000u64,
@@ -827,18 +891,23 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
         let page = request(work, "$base/", local)?.ascii_lower_str()
         require(page.contains("/portal/assets/live."), "Missing Blood portal page")?
     }
-    let ping = if runtime { request(work, "http://localhost/_ping", sock)? } else { "" }
+    let ping = if runtime && has_docker { request(work, "http://localhost/_ping", sock)? } else { "" }
     require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
     if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
     if !runtime || mode == "reference" { say("Portal $base")? }
-    if only_docker {
+    if no_k3s {
         require(ping.trim() == "OK", "Docker socket forwarding failed")?
         say("DOCKER_HOST=unix://$work/docker.sock")?
+    } else if runtime && !has_docker {
+        let kpath = "$work/kubeconfig"
+        std.sys.Fs.write_atomic(kpath, std.bytes.of_str(yaml))?
+        let _ = capture(["chmod", "600", kpath])?
+        say("KUBECONFIG=$work/kubeconfig")?
     } else if runtime {
         publish_clients(work, yaml, ping)?
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
     }
-    if phase == "run" { monitor(mut vm, mut tunnel, watch, work, ip, runtime, reserved, config)?; return }
+    if phase == "run" { monitor(mut vm, mut tunnel, watch, work, ip, runtime, reserved, config, no_k3s, has_docker)?; return }
     let self_bin = if std.os.argv0_bytes() is .Some(raw) {
         let name = std.bytes.Bytes.into_str_lossy(move raw)
         std.sys.which(name.clone(), .BinaryOnly) ?? name
@@ -869,10 +938,11 @@ priv fn check_rosetta(arch: str, log: str) fails { std.sys.IoError } {
 
 priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime: bool,
                   phase: str, token: str, watch: std.sys.SignalWatcher, cluster: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
-    let only_docker = docker_only(cluster)
+    let only_docker = docker_only(cluster) || mode == "docker-only"
+    let has_docker = mode != "containerd"
     let log = watch_console(watch, mut guest, BOOT_OK, !runtime || mode == "reference", runtime && !only_docker, "BOOTTIMING")?
     if !cluster.is_empty() {
-        require(log.lines().contains("HEMLIN_CLUSTER_MODE $cluster") && log.lines().contains("HEMLIN_DOCKER_READY")
+        require(log.lines().contains("HEMLIN_CLUSTER_MODE $cluster") && (!has_docker || log.lines().contains("HEMLIN_DOCKER_READY"))
             && log.lines().contains("HEMLIN_K3S_READY") != only_docker, "Guest did not confirm requested cluster mode")?
     }
     let ip = guest_ip(log)?
@@ -1277,6 +1347,15 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     if mode == "qualify-bootstrap" { qualify_bootstrap(args)?; return }
     if mode == "enroll-bootstrap" { enroll_bootstrap(args)?; return }
     if mode == "run-bootstrap" { run_bootstrap(args, "")?; return }
+    if mode == "cache-bootstrap" {
+        require(args.len() == 3 && bootstrap_mode(args[2]), "native cache-bootstrap runtime|reference")?
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        require(home.starts_with("/"), "Expected absolute HOME")?
+        let (images, seed, key, manifest, generation) = ensure_release_cache(home, args[2])?
+        verify_bootstrap(images, seed, BootstrapPins { key: key, manifest: manifest, generation: generation.clone() })?
+        say("Verified $generation for ${args[2]}")?
+        return
+    }
     if mode == "verify-bootstrap" {
         require(args.len() == 7, "native verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256")?
         verify_bootstrap(args[2], args[3], BootstrapPins {

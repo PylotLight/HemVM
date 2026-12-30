@@ -75,6 +75,11 @@ pub fn e2tool(tool: str) -> str needs { std.sys.Env, std.sys.Fs } {
 pub fn file_hash(path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let stat = std.sys.Fs.stat(path)?
     require(stat.kind == .File && stat.len > 0, "Expected nonempty file $path")?
+    // Avoid starting the Perl interpreter for every seed blob on macOS.
+    if std.os.macos() && !path.starts_with("-") && std.sys.Fs.exists("/usr/bin/openssl")? {
+        let line = capture(["/usr/bin/openssl", "dgst", "-sha256", "-r", path.clone()])?
+        return line.split_whitespace()[0].clone()
+    }
     capture(["shasum", "-a", "256", "--", path.clone()])?.split_whitespace()[0].clone()
 }
 

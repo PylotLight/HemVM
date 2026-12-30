@@ -28,7 +28,7 @@ Usage:
   hemvm vm disk list NAME
   hemvm vm disk add NAME --type sata|nvme|virtio --size GIB
   hemvm vm boot NAME [--iso [PATH]] [--ghcr [REF]] [--media usb|cd]
-                [--headless | --window] [--ssh PORT] [--portal-port PORT | --no-portal]
+                [--headless | --window] [--ssh PORT | --no-ssh] [--portal-port PORT | --no-portal]
                 [--online]
   hemvm vm key NAME
   hemvm vm forward NAME --guest-port PORT [--host-port PORT] [--ssh PORT]
@@ -960,7 +960,7 @@ async function main(argv: string[]) {
     const parsed = parseFlags(
       rest,
       ["--media", "--ssh", "--portal-port"],
-      ["--window", "--headless", "--online", "--no-portal", "--serial-stdio"],
+      ["--window", "--headless", "--online", "--no-portal", "--no-ssh", "--serial-stdio"],
       ["--iso", "--ghcr"],
     );
     assert(parsed.positionals.length === 1, usage);
@@ -1000,7 +1000,8 @@ async function main(argv: string[]) {
     }
     const window = parsed.flags.has("--window");
     const serialLog = window || !parsed.flags.has("--serial-stdio");
-    const sshPort = parsed.values["--ssh"]
+    assert(!(parsed.flags.has("--no-ssh") && parsed.values["--ssh"]), "Pass either --ssh or --no-ssh");
+    const sshPort = parsed.flags.has("--no-ssh") ? undefined : parsed.values["--ssh"]
       ? integer(parsed.values["--ssh"], 1024, 65535)
       : await pickLoopbackPort(22220);
     const portalPort = parsed.flags.has("--no-portal")

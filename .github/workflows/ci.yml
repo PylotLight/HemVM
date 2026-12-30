@@ -50,6 +50,20 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: blood run tools -- artifact check-release
 
+      - name: Check recipe indexes and offline resolution
+        run: |
+          (cd thorn-packages && bun index.mjs --check)
+          bun test thorn-packages/resolve.test.js tests/migration.test.ts
+
+      - name: Build the package CLI
+        run: blood run tools -- build cli
+
+      - name: Check offline archive replay and rollback
+        run: bun tests/pkg-store.ts bin/hemvm --unpack
+
+      - name: Check sandboxed source builds and offline replay
+        run: bun tests/pkg-store.ts bin/hemvm
+
       - name: Run the HemVM matrix
         # Every stage degrades to SKIPPED when a dependency or artifact is
         # missing (no live guest, no Hemlin OS image), so the offline half

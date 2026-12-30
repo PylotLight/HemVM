@@ -32,6 +32,7 @@ export interface IsolateOptions {
   manifestPath?: string;
   inputPath: string;
   toolchainPath?: string;
+  toolchainSha256?: string;
   job: IsolateJob;
   scriptPath?: string;
   outputPath?: string;
@@ -56,6 +57,7 @@ Options:
   --rootfs PATH          Explicit rootfs.ext2
   --manifest PATH        Verify Image and rootfs.ext2 SHA-256 against MANIFEST
   --input PATH           Regular file or directory staged read-only at /run/work/in
+  --toolchain-sha256 HEX Verify and mount ext4 at /run/toolchain (ro,nodev,nosuid)
   --toolchain PATH       Optional read-only raw disk image attached as /dev/vdc
   --job MODE             Predefined job: package (default: gzip tar) or checksum
   --script PATH          Explicit shell script run as UID 65534 (writes /run/work/out/artifact)
@@ -126,6 +128,7 @@ export function parseIsolateArgs(argv: string[]): IsolateOptions | "help" {
     else if (arg === "--rootfs") opts.rootfsPath = next();
     else if (arg === "--manifest") opts.manifestPath = next();
     else if (arg === "--input" || arg === "-i") opts.inputPath = next();
+    else if (arg === "--toolchain-sha256") opts.toolchainSha256 = next();
     else if (arg === "--toolchain") opts.toolchainPath = next();
     else if (arg === "--job") {
       const value = next();
@@ -338,7 +341,9 @@ function buildGuestCommand(opts: IsolateOptions, hasToolchain: boolean): string 
   const fsizeLimit = opts.maxOutputKb * 2048;
   const cpuLimit = Math.max(5, opts.timeoutSec);
   const vdcCheck = hasToolchain
-    ? `test "$(cat /sys/block/vdc/ro)" = 1`
+    ? `test "$(cat /sys/block/vdc/ro)" = 1${opts.toolchainSha256 ? `
+mkdir /run/toolchain
+mount -t ext4 -o ro,noload,nodev,nosuid /dev/vdc /run/toolchain` : ""}`
     : `test ! -e /sys/block/vdc`;
   let body: string;
   if (opts.job === "package") {
@@ -431,6 +436,9 @@ export async function runIsolatedJob(opts: IsolateOptions): Promise<IsolateResul
     manifestVerified = true;
   }
 
+  if (opts.toolchainSha256 !== undefined && (!opts.toolchainPath || !/^[a-f0-9]{64}$/.test(opts.toolchainSha256))) {
+    throw new Error("--toolchain-sha256 requires --toolchain and a lowercase SHA-256");
+  }
   let toolchainPath: string | undefined;
   if (opts.toolchainPath) {
     toolchainPath = resolve(opts.toolchainPath);
@@ -445,6 +453,12 @@ export async function runIsolatedJob(opts: IsolateOptions): Promise<IsolateResul
 
   const stageDir = mkdtempSync(join(tmpdir(), "hemvm-isolate-"));
   try {
+    if (toolchainPath && opts.toolchainSha256) {
+      const snapshot = join(stageDir, "toolchain.raw");
+      copyFileSync(toolchainPath, snapshot);
+      if (await sha256File(snapshot) !== opts.toolchainSha256) throw new Error("Toolchain SHA-256 mismatch");
+      toolchainPath = snapshot;
+    }
     const staged = stageInputTar(
       opts.inputPath,
       stageDir,

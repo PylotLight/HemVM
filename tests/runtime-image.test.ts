@@ -97,6 +97,13 @@ test("buildRuntimeImage builds valid minimal and distroless OCI tarballs from a 
       checkOnly: false,
     });
     expect(distroless.layerBytes).toBeLessThan(minimal.layerBytes);
+    const initial = await sha256File(distrolessTar);
+    const options = {bootstrapDir: cached, tag: distroless.tag, profile: distroless.profile,
+      outputPath: distrolessTar, load: false, checkOnly: false, noTzdata: true, cacheDir: join(dir, "cache")};
+    expect((await buildRuntimeImage(options)).cacheHit).toBe(false);
+    expect(await sha256File(distrolessTar)).toEqual(initial);
+    expect((await buildRuntimeImage(options)).cacheHit).toBe(true);
+    expect(await sha256File(distrolessTar)).toEqual(initial);
 
     // Inspect unpacked OCI metadata and security invariants (no setuid busybox, non-root User).
     const unpacked = join(dir, "unpacked");

@@ -133,6 +133,14 @@ priv fn run_isolate_script(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, 
 // native launcher surface (native|perf|agent-info) and the load verb
 // (load: x86_64 ISO both boot paths + the native surface).
 priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+    if args[0] == "audit" {
+        let exe = self_executable()?
+        let dir = try { std.path.parent(exe)? } catch { std.NotFound { .. } => fail invalid("Cannot locate HemVM") }
+        let argv: Vec<str> = ["bun", "$dir/../vm/migration.ts"]
+        for i in 2..args.len() { argv.push(args[i].clone()) }
+        run_load(argv, "")?
+        return
+    }
     if args[0] == "perf" { perf_cmd(args)?; return }
     if args[0] == "agent-info" { agent_info(args)?; return }
     if args[0] == "native" { native_cmd(args)?; return }

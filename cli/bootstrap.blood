@@ -158,15 +158,15 @@ priv fn stage_bootstrap(images: str, seed: str, pins: BootstrapPins, work: str) 
 }
 
 priv fn service_policy(lock: SeedLock, preset: str) fails { std.sys.IoError } {
-    require(preset == "reference" || preset == "runtime", "Unknown bootstrap preset")?
-    let expected = if preset == "reference" { 4u64 } else { 3u64 }
+    require(bootstrap_mode(preset), "Unknown bootstrap preset")?
+    let expected = if preset == "reference" { 4u64 } else if preset == "runtime" { 3u64 } else { 2u64 }
     require(lock.Packages.len() == expected, "Unexpected package count for preset")?
     for pkg in lock.Packages {
         let files: Vec<str> = []
-        if pkg.Name == "docker" {
+        if pkg.Name == "docker" && preset != "containerd" {
             require(pkg.Version == "29.10.1", "Unsupported engine")?
             files = ["docker", "dockerd", "containerd", "containerd-shim-runc-v2", "ctr", "runc", "docker-init", "docker-proxy"]
-        } else if pkg.Name == "k3s" {
+        } else if pkg.Name == "k3s" && preset != "docker-only" {
             require(pkg.Version == "1.37.4+k3s1", "Unsupported k3s")?
             files = ["bin/k3s"]
         } else if pkg.Name == "runtime" {
