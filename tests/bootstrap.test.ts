@@ -20,7 +20,7 @@ test("native verifies the signed base and seed together without enrolling a disk
     const der = publicKey.export({ type: "spki", format: "der" });
     const header = "schema=2\nproduct=hemlin-os\narch=aarch64\nplatform=virt\nformat=ext2\n" +
       "target=bootstrap\nprofile=bootstrap\npayload=kernel+rootfs+ssh+thorn-import\nbase_abi=1\n" +
-      "version=1\nsource=" + "a".repeat(40) + "\nblood=0.0.26\nkernel=7.3.11\n";
+      "version=1\nsource=" + "a".repeat(40) + "\nblood=0.0.27\nkernel=7.3.11\n";
     put("key", der);
     put("Image", "kernel");
     put("root/usr/share/hemlin/release.der", der);

@@ -101,7 +101,7 @@ test("schema=2 bootstrap images sign, publish and acquire while rejecting malfor
     const hash = new Bun.CryptoHasher("sha256").update("bootstrap-fixture").digest("hex");
     const manifest = "schema=2\nproduct=hemlin-os\narch=aarch64\nplatform=virt\nformat=ext2\n" +
       "target=bootstrap\nprofile=bootstrap\npayload=kernel+rootfs+ssh+thorn-import\nbase_abi=1\n" +
-      `version=0.3.0\nsource=${"a".repeat(40)}\nblood=0.0.26\nkernel=7.3.11\n` +
+      `version=0.3.0\nsource=${"a".repeat(40)}\nblood=0.0.27\nkernel=7.3.11\n` +
       `sha256 Image ${hash}\nsha256 rootfs.ext2 ${hash}\n`;
     for (const file of ["Image", "rootfs.ext2"]) writeFileSync(join(dir, file), "bootstrap-fixture");
     for (const bad of [

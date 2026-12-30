@@ -39,9 +39,9 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: 1
         run: |
           brew install anomalyco/tap/blood qemu e2fsprogs openssl@3 oven-sh/bun/bun
-          # All manifests pin toolchain 0.0.26; the brew launcher stays
+          # All manifests pin toolchain 0.0.27; the brew launcher stays
           # older and dispatches every verb to the installed compiler.
-          blood toolchain install 0.0.26
+          blood toolchain install 0.0.27
 
       - name: Stage the pinned Thorn SDK before loading workspace members
         run: blood run bootstrap.blood
@@ -76,7 +76,7 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: 1
         run: |
           brew install anomalyco/tap/blood cmake openssl@3 xz zstd
-          blood toolchain install 0.0.26
+          blood toolchain install 0.0.27
 
       - name: Stage Thorn SDK for clean-archive tool
         run: blood run bootstrap.blood
