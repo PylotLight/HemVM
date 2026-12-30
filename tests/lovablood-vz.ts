@@ -1,7 +1,7 @@
 // bun tests/lovablood-vz.ts [reviewed-lovablood-checkout]
 // Live, opt-in test. Uses a temporary HOME, fresh signed guest and explicit socket.
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const cli = resolve(process.env.HEMVM_TEST_CLI || join(import.meta.dir, "../bin/hemvm"));
@@ -15,7 +15,17 @@ for (const port of [4600, 4601, 14600]) {
 }
 const home = mkdtempSync("/private/tmp/hemvm-studio-");
 const work = join(home, ".hemvm/studio");
-const env = { PATH: process.env.PATH, HOME: home, DOCKER_CONFIG: join(home, ".docker") };
+const dockerConfig = join(home, ".docker");
+const pluginDirs = [
+  "/opt/homebrew/lib/docker/cli-plugins",
+  "/usr/local/lib/docker/cli-plugins",
+  "/usr/libexec/docker/cli-plugins",
+].filter((dir) => existsSync(dir));
+if (pluginDirs.length > 0) {
+  mkdirSync(dockerConfig, { recursive: true });
+  writeFileSync(join(dockerConfig, "config.json"), JSON.stringify({ cliPluginsExtraDirs: pluginDirs }) + "\n");
+}
+const env = { PATH: process.env.PATH, HOME: home, DOCKER_CONFIG: dockerConfig, DOCKER_BUILDKIT: "1" };
 const vm = [cli, "-p", "studio"];
 const docker = ["docker", "--host", "unix://" + join(work, "docker.sock")];
 function run(cmd: string[], input?: string, timeout = 180_000) {
@@ -67,7 +77,14 @@ try {
 
   if (source) {
     const image = "hemvm-studio:test";
-    run([...docker, "build", "-t", image, source], undefined, 3_600_000);
+    const hasBuildx = Bun.spawnSync(["docker", "buildx", "version"], { env, stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+    run(
+      hasBuildx
+        ? [...docker, "buildx", "build", "--load", "-t", image, source]
+        : [...docker, "build", "-t", image, source],
+      undefined,
+      3_600_000,
+    );
     assert.equal(run([...docker, "image", "inspect", "--format", "{{.Architecture}}", image]), "arm64");
     // Lovablood's exceptions apply only to this disposable workload. No host
     // mounts, API keys, Docker socket, or privileged container.

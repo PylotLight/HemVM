@@ -27,7 +27,7 @@ On an Apple silicon Mac running macOS 15 or later, install HemVM and start the V
 
 ```bash
 brew install pylotlight/tap/hemvm
-brew install docker kubectl e2fsprogs openssl@3
+brew install docker docker-buildx kubectl e2fsprogs openssl@3
 hemvm start -k
 ```
 
@@ -135,7 +135,7 @@ your Mac
 
 ```bash
 brew install pylotlight/tap/hemvm
-brew install docker kubectl e2fsprogs openssl@3
+brew install docker docker-buildx kubectl e2fsprogs openssl@3
 hemvm --version
 ```
 
