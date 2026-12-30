@@ -590,7 +590,25 @@ async function pickLoopbackPort(preferred: number): Promise<number> {
   return (await tryBindPort(preferred)) ?? (await tryBindPort(0)) ?? preferred;
 }
 
-function watchPortal(portalPort: number, isDone: () => boolean) {
+/** Guest eth0 IPv4 from the serial log ("Portal: http://<ip>:8199/" or the udhcpc lease). */
+export function parseGuestPortalIp(serialText: string): string | null {
+  const portal = [...serialText.matchAll(/Portal: http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):8199\//g)];
+  if (portal.length) return portal[portal.length - 1][1];
+  const lease = [...serialText.matchAll(/lease of (\d{1,3}(?:\.\d{1,3}){3})/g)];
+  return lease.length ? lease[lease.length - 1][1] : null;
+}
+
+/**
+ * QEMU user-net (SLIRP) guests live in 10.0.2.0/24 (default lease 10.0.2.15):
+ * that address exists only inside the NAT and is reachable from the host
+ * solely via the 127.0.0.1 hostfwd. Any other guest address is a real LAN
+ * address (bridged/tap, or bare-metal/USB boot) reachable from any device.
+ */
+export function isQemuUserNetIp(ip: string): boolean {
+  return ip.startsWith("10.0.2.");
+}
+
+function watchPortal(dir: string, portalPort: number, isDone: () => boolean) {
   let announced = false;
   let attempts = 0;
   const poll = async () => {
@@ -603,7 +621,19 @@ function watchPortal(portalPort: number, isDone: () => boolean) {
         const body = await res.text();
         if (body.includes('"name":"hemlin"')) {
           announced = true;
-          console.log(`Portal ready: http://127.0.0.1:${portalPort}/`);
+          let guest = "";
+          try {
+            const log = join(dir, "serial.log");
+            const ip = existsSync(log) ? parseGuestPortalIp(readFileSync(log, "utf8")) : null;
+            if (ip && isQemuUserNetIp(ip)) {
+              guest = `\n  Guest eth0: http://${ip}:8199/  (QEMU NAT address, bound 0.0.0.0:8199 in guest; use the 127.0.0.1 URL from this Mac)`;
+            } else if (ip) {
+              guest = `\n  Guest eth0 (LAN): http://${ip}:8199/  (real network address; reachable directly from other devices)`;
+            }
+          } catch {
+            // Serial log unreadable; the host-forward URL above still works.
+          }
+          console.log(`Portal ready: http://127.0.0.1:${portalPort}/${guest}`);
           return;
         }
       }
@@ -638,7 +668,7 @@ async function runQemu(
     console.log(`Booting ${name} (headless)...`);
   }
   if (portalPort !== undefined) {
-    console.log(`Portal: http://127.0.0.1:${portalPort}/  (guest :8199)`);
+    console.log(`Portal: http://127.0.0.1:${portalPort}/  (this Mac -> guest 0.0.0.0:8199)`);
   }
   if (sshPort !== undefined) {
     console.log(`SSH:    ssh -i ${join(dir, "client")} -p ${sshPort} root@127.0.0.1`);
@@ -661,7 +691,7 @@ async function runQemu(
     if (sshPort !== undefined) writeFileSync(join(dir, "ssh-port"), `${sshPort}\n`, { mode: 0o600 });
     if (portalPort !== undefined) writeFileSync(join(dir, "portal-port"), `${portalPort}\n`, { mode: 0o600 });
     if (window) bringQemuToFront(child.pid, () => exited);
-    if (portalPort !== undefined) watchPortal(portalPort, () => exited);
+    if (portalPort !== undefined) watchPortal(dir, portalPort, () => exited);
   }
   const onSig = (sig: NodeJS.Signals) => {
     if (child.pid && pidAlive(child.pid)) child.kill(sig);

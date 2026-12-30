@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { machine, parseOciRef, sparse, verifySha256Sums, vmRoot } from "../vm/iso-vm";
+import { isQemuUserNetIp, machine, parseGuestPortalIp, parseOciRef, sparse, verifySha256Sums, vmRoot } from "../vm/iso-vm";
 import { homedir } from "node:os";
 
 test("generic VM boot handles arbitrary ISO, usb/cd, disk-only, smbios and guards", () => {
@@ -108,4 +108,17 @@ test("parseOciRef, vmRoot and verifySha256Sums handle GHCR refs cleanly", async 
     writeFileSync(join(dir, "test.iso"), "tampered\n");
     await expect(verifySha256Sums(dir)).rejects.toThrow(/Digest mismatch/);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("guest portal IP is parsed from the serial Portal line, falling back to the DHCP lease", () => {
+  expect(parseGuestPortalIp("Portal: http://10.0.2.15:8199/\n")).toBe("10.0.2.15");
+  expect(parseGuestPortalIp("udhcpc: lease of 192.168.1.50 obtained\n")).toBe("192.168.1.50");
+  // Last Portal line wins if the lease changed.
+  expect(parseGuestPortalIp("Portal: http://10.0.2.15:8199/\nPortal: http://10.0.2.16:8199/\n")).toBe("10.0.2.16");
+  expect(parseGuestPortalIp("still booting...\n")).toBeNull();
+  // QEMU user-net NAT addresses are host-only; real LAN addresses (bridged
+  // or bare-metal/USB boot) are reachable from other devices.
+  expect(isQemuUserNetIp("10.0.2.15")).toBe(true);
+  expect(isQemuUserNetIp("10.0.3.15")).toBe(false);
+  expect(isQemuUserNetIp("192.168.1.50")).toBe(false);
 });
