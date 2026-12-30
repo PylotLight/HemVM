@@ -55,7 +55,7 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     `);
     mk("ssh", `
       case "$*" in
-        *-NT*) exit 0 ;;
+        *-NT*) echo "$*"; exit 0 ;;
       esac
       echo "guest ready"; read -r command; echo "logout: $command"
     `);
@@ -125,6 +125,20 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     };
     const run = (args: string[]) =>
       Bun.spawnSync([cli, ...args], { cwd: home, env: env as Record<string, string> });
+    for (const [args, spec] of [
+      [["forward", "4600"], "4600:127.0.0.1:4600"],
+      [["forward", "80", "14600"], "14600:127.0.0.1:80"],
+      [["cluster", "forward", "4601", "14601"], "14601:192.168.5.15:4601"],
+    ] as const) {
+      const result = run([...args]);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(result.stdout.toString()).toContain(`-NT -L 127.0.0.1:${spec} probe@192.168.5.15`);
+      expect(result.stdout.toString()).toContain("StrictHostKeyChecking=yes");
+    }
+    for (const args of [[], ["0"], ["80"], ["04600"], ["65536"], ["4600", "1023"],
+                        ["4600", "04600"], ["4600", "65536"], ["4600", "4601", "4602"], ["1:2"]]) {
+      expect(run(["forward", ...args]).exitCode).toBe(2);
+    }
     // Exercise an installed binary outside the checkout, without a
     // compiler, NAS sources or a portal listening on the guest.
     const installed = join(bin, "hemvm");
@@ -193,7 +207,8 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
       ["Press any key", "\r"], ["no-activate", "12\r"],
       ["Delete VM instance", "\r"], ["delete dev", "no\r"],
       ["Cancelled.", "12\r"], ["Delete VM instance", "\r"],
-      ["delete dev", "delete dev\r"], ["Deleted HemVM instance dev", "q"],
+      // Wait until menu_pause has enabled raw mode before sending a single key.
+      ["delete dev", "delete dev\r"], ["Press any key for the menu", "q"],
     ]);
     expect(keys).toContain("no-activate");
     expect(keys).toContain("Cancelled.");

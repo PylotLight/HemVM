@@ -64,7 +64,8 @@ with both legacy tools absent. Retire or label the other jobs.
 **Daily compatibility.** Before retiring a working setup, test its actual
 Compose projects, published Docker ports, host DNS/VPN access, file
 watching, permissions, volume restore and sleep/wake. The managed socket,
-TCP ServiceLB forwards and one opt-in project mount cover narrower cases.
+TCP ServiceLB forwards, [Docker IPv4 TCP forwarding](lovablood.md) in the
+source build and one opt-in project mount cover narrower cases.
 Keep unsupported networking and mount behaviour explicit.
 
 **OS and language.** Hemlin is a custom Buildroot Linux system. Signed

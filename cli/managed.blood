@@ -687,7 +687,7 @@ priv fn force_launcher(work: str, pid: str) needs { std.sys.Process, std.sys.Fs,
     let _ = capture(["kill", "-KILL", found])?
 }
 
-priv fn stopped_cleanup(work: str, pid: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn stopped_cleanup(work: str, pid: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     let lock = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lock)
     std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
@@ -699,6 +699,7 @@ priv fn stopped_cleanup(work: str, pid: str) needs { std.sys.Fs, std.sys.Stdio }
     if current == pid { unlink_quiet("$work/supervisor.pid") }
     unlink_quiet("$work/guest-ip")
     unlink_quiet("$work/docker.sock")
+    cleanup_forward_socket(work)
     unlink_quiet("$work/kubeconfig")
 }
 
@@ -1171,14 +1172,14 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
     if op == "ssh" || op == "shell" {
         return if managed_ssh(work, "")? { 0u8 } else { 1u8 }
     }
-    if op.starts_with("cluster-forward ") {
+    if op.starts_with("forward ") || op.starts_with("cluster-forward ") {
         let ports = op.split_whitespace()
         if !std.sys.Fs.exists("$work/guest-ip")? {
             std.sys.Stdio.eprintln("Start the Hemlin guest first")
             return 1u8
         }
-        let ip = load("$work/guest-ip")?.trim().clone()
-        return if managed_ssh(work, "127.0.0.1:${ports[2]}:$ip:${ports[1]}")? { 0u8 } else { 1u8 }
+        let target = if ports[0] == "forward" { "127.0.0.1" } else { load("$work/guest-ip")?.trim().clone() }
+        return if managed_ssh(work, "127.0.0.1:${ports[2]}:$target:${ports[1]}")? { 0u8 } else { 1u8 }
     }
     if op == "cluster-reset" || op == "cluster-delete" {
         std.sys.Stdio.eprintln("This erases cluster state. Stop the VM and confirm by repeating its name: hemvm -p $instance cluster ${op.strip_prefix("cluster-") ?? ""} $instance")

@@ -5,7 +5,7 @@
 local -a verbs
 verbs=(
   'check' 'start' 'status' 'shell' 'ssh' 'ssh-config' 'smoke'
-  'cluster' 'interactive' 'i' 'doctor'
+  'forward' 'cluster' 'interactive' 'i' 'doctor'
   'stop' 'restart' 'delete' 'list' 'profiles'
   'boot' 'efi' 'native' 'slots' 'perf' 'agent-info' 'version' 'audit' 'logs' 'load' 'pkg'
   '--help' '--version'

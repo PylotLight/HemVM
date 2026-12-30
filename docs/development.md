@@ -63,6 +63,23 @@ moves local-path storage to a separate directory under `/var/lib` and reports
 the path as `HEMLIN_RETAINED_STORAGE` in the supervisor log. Back up workloads
 first. The new cluster does not reclaim these volumes automatically.
 
+### Reach a Docker service from the Mac
+
+The source build checks the profile's Docker socket every five seconds
+for IPv4 TCP publications on guest `127.0.0.1` and `0.0.0.0`. It requests
+the same ports on Mac `127.0.0.1` over the VM's authenticated SSH connection.
+This works independently of the selected Docker context. Restart a running
+profile with the rebuilt CLI to pick up the new supervisor.
+
+For example, after `bin/hemvm -p studio start --docker-only --no-activate`,
+publish `-p 127.0.0.1:4600:8080` with `docker --context studio run`.
+Use `http://127.0.0.1:4600/` on the Mac. To use a different local port,
+keep `bin/hemvm -p studio forward 4600 14600` running in a terminal.
+The existing `cluster forward` command targets the guest interface.
+
+See the [Lovablood report](lovablood.md) for limits, the live harness
+and the current verification status.
+
 ### Share one project with a VM
 
 Requires Hemlin OS 0.4.2 or later (pinned by HemVM 0.6.1+). HemVM refuses

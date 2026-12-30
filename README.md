@@ -253,6 +253,8 @@ feedback are very welcome.
 - [Resource model](docs/resource-model.md) · [Signed bundles and native boot](docs/native-images.md)
 - [Developing HemVM](docs/development.md): source builds, unreleased
   features, test harnesses and releases
+- [Lovablood on HemVM](docs/lovablood.md) covers Docker TCP forwarding
+  in the source build, test results and remaining live checks.
 - [Hemlin OS](https://github.com/PylotLight/hemlin): the guest OS, x86_64
   images and the NAS portal
 

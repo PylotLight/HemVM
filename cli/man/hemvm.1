@@ -168,6 +168,14 @@ For a guest with project sharing support, set HEMVM_PROJECT to an absolute
 directory on the Mac for one boot. The guest mounts it at /run/project.
 The default is read-only. HEMVM_PROJECT_MODE=rw lets guest workloads modify
 and delete files there. Stop and start without these variables to detach.
+.SH TCP FORWARDING
+The native supervisor mirrors Docker TCP ports published on guest
+127.0.0.1 or 0.0.0.0 to the same port on Mac 127.0.0.1.
+For a different local port, run
+.B hemvm \-p NAME forward GUEST_PORT [HOST_PORT]
+in the foreground. This targets guest loopback even in Docker-only mode.
+The host port defaults to the guest port and must be 1024 through 65535.
+Use cluster forward for the guest interface address.
 .SH CLUSTER MAINTENANCE
 On a stopped profile with cluster controls, repeat its name to confirm
 .B hemvm \-p NAME cluster reset NAME
@@ -176,7 +184,7 @@ or
 Both erase Kubernetes state, retain local-path storage separately and keep
 Docker images and volumes. Reset starts a new cluster. Delete starts Docker alone.
 .SH VERBS
-interactive (i), check, start, status, shell, ssh, ssh-config, smoke,
+interactive (i), check, start, status, shell, ssh, ssh-config, smoke, forward,
 cluster up, cluster status, cluster connect, cluster disconnect,
 cluster reset, cluster delete, cluster forward, doctor, stop, clone,
 restart, delete, list, profiles, boot, efi, native, slots,
