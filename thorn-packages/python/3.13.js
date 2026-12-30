@@ -9,7 +9,8 @@ const sqlite = thorn.import("sqlite")
 const ffi = thorn.import("ffi")
 const readline = thorn.import("readline")
 const ncurses = thorn.import("ncurses")
-const compression = thorn.import("compression")
+const bzip2 = thorn.import("bzip2")
+const liblzma = thorn.import("liblzma")
 
 const version = thorn.version
 
@@ -19,8 +20,8 @@ export default thorn.build({
   source: {
     url: `https://www.python.org/ftp/python/${version}/Python-${version}.tar.xz`,
   },
-  requires: [thorn.import("libc"), zlib, openssl, sqlite, ffi, readline, ncurses, compression],
-  tools: [gcc, zlib, make, coreutils, pkgconf, openssl, sqlite, ffi, readline, ncurses, compression],
+  requires: [thorn.import("libc"), zlib, openssl, sqlite, ffi, readline, ncurses, bzip2, liblzma],
+  tools: [gcc, zlib, make, coreutils, pkgconf, openssl, sqlite, ffi, readline, ncurses, bzip2, liblzma],
   script: `
     ./configure --prefix="$out" --without-ensurepip
     make

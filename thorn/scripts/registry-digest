@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Match build.sh's embedded inputs, including paths, additions and deletions.
+set -euo pipefail
+cd "${THORN_REGISTRY:-$(dirname "$0")/../../thorn-packages}"
+export LC_ALL=C
+hash=(sha256sum)
+if [[ $(uname -s) == Darwin ]]; then hash=(shasum -a 256); fi
+for f in VENDORED */*.js */package.json .index/*.json; do
+    [[ -f $f && $f != */resolve.js ]] || continue
+    printf '%s\0' "$f"
+done | xargs -0 "${hash[@]}" | "${hash[@]}" | cut -d' ' -f1

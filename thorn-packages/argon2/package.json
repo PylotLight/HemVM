@@ -1,0 +1,7 @@
+{
+  "description": "Reference C implementation of the Argon2 password-hashing function (static library)",
+  "homepage": "https://github.com/P-H-C/phc-winner-argon2",
+  "build": "source",
+  "platforms": ["linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "ios-arm64", "ios-sim-arm64", "windows-amd64", "android-arm64"],
+  "license": "Apache-2.0 OR CC0-1.0"
+}

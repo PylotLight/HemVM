@@ -9,7 +9,7 @@ export default thorn.build({
   name: "zsh",
   version,
   source: { url: `https://downloads.sourceforge.net/project/zsh/zsh/${version}/zsh-${version}.tar.xz` },
-  requires: mac ? [] : [thorn.import("libc")],
+  requires: mac ? [] : [thorn.import("libc"), thorn.import("ncurses")],
   tools: mac ? [make, coreutils] : [thorn.import("gcc"), make, coreutils, thorn.import("readline")],
   script: mac ? `
     ./configure --prefix=/usr/local --sysconfdir=/etc --disable-gdbm --disable-nls --without-tcsetpgrp --with-term-lib="ncurses"

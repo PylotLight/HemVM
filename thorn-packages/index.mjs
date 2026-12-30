@@ -54,7 +54,7 @@ async function lint(name, files) {
 }
 
 const builds = ["source", "binary", "bootstrap", "source on Linux, binary on Apple Silicon"]
-const knownPlatforms = ["linux-amd64", "linux-arm64", "darwin-arm64", "windows-amd64"]
+const knownPlatforms = ["linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "ios-arm64", "ios-sim-arm64", "windows-amd64", "android-arm64"]
 function metadata(name, pkg) {
   if (!builds.includes(pkg.build)) throw new Error(`missing or invalid build method for ${name}`)
   for (const key of ["description", "homepage", "license"]) {

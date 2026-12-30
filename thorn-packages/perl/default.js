@@ -17,7 +17,7 @@ export default thorn.build({
   tools: mac ? [coreutils, make] : [thorn.import("gcc"), coreutils, make, libcrypt, zlib],
   sysroot: !mac,
   script: mac ? `
-    sh Configure -des -Dprefix=/usr/local -Duserelocatableinc -Dcc=cc -Uuseshrplib -Dpager=/bin/cat -Dman1dir=/usr/local/share/man/man1 -Dman3dir=/usr/local/share/man/man3 -Dman1ext=1 -Dman3ext=3pm
+    sh Configure -des -Dprefix=/usr/local -Duserelocatableinc -Dcc=cc -Uuseshrplib -Dpager=/bin/cat -Duname=/usr/bin/uname -Daphostname='/usr/bin/uname -n' -Dln=/bin/ln -Dlns='/bin/ln -s' -Drm=/bin/rm -Drm_try='/bin/rm -f try try a.out .out try.[cho] try..o core core.try* try.core*' -Dman1dir=/usr/local/share/man/man1 -Dman3dir=/usr/local/share/man/man3 -Dman1ext=1 -Dman3ext=3pm
     make
     make DESTDIR="$out" install
     mv "$out/usr/local"/* "$out/"

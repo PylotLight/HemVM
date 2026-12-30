@@ -72,6 +72,13 @@ export default thorn.build({
     reject("sync", project);
     assert(JSON.parse(warm("lock", project)).created);
     assert(!JSON.parse(warm("lock", project)).changed);
+    const plan = JSON.parse(warm("plan", project));
+    assert.equal(plan.steps.at(-1).action.name, "probe");
+    assert.ok(plan.steps.at(-1).action.platform);
+    const projectPlatforms = JSON.parse(warm("platforms", project));
+    assert.equal(projectPlatforms.steps.at(-1).name, "probe");
+    assert.ok(projectPlatforms.steps.at(-1).platform);
+    assert.match(projectPlatforms.guest_service_policy, /ABI 1/);
     const { digest } = JSON.parse(warm("pack", project, cache));
     const index = JSON.parse(readFileSync(join(cache, digest + ".json"), "utf8"));
     const blob = join(cache, index.records.at(-1).blob + ".tar.zst");
@@ -100,7 +107,33 @@ export default thorn.build({
   assert.match(pkg("list"), /No packages/);
   pkg("rollback");
   active("1.0.0");
-  console.log("PASS mirror + locked A/B offline cache + corruption + sync + GC + rollback + last removal");
+
+  // Verify embedded vendored registry reports platforms and beats an older user mirror.
+  const embedded = JSON.parse(run(root, [cli, "pkg", "platforms", "--offline", "--home", join(root, "embedded-home"), "--bin", join(root, "embedded-bin")]));
+  assert(embedded.summary.total >= 160, "expected full vendored registry");
+  assert(embedded.summary.linux_arm64 >= 5, "expected refreshed linux-arm64 declarations");
+  assert(embedded.summary.unfiltered > 0, "expected unfiltered recipes reported separately");
+  const oldRepo = join(root, "old-mirror");
+  for (const dir of ["legacy", ".index"]) mkdirSync(join(oldRepo, dir), { recursive: true });
+  writeFileSync(join(oldRepo, ".index/legacy.json"), '{"versions":["1.0.0"]}');
+  writeFileSync(join(oldRepo, "legacy/package.json"), '{"description":"stale mirror"}');
+  writeFileSync(join(oldRepo, "legacy/default.js"), 'export default thorn.build({name:"legacy",version:"1.0.0",script:"true"})\n');
+  run(oldRepo, ["git", "init", "-q"]);
+  run(oldRepo, ["git", "add", "."]);
+  const oldCommit = Bun.spawnSync(["git", "-c", "user.name=Old", "-c", "user.email=old@example.invalid", "commit", "-qm", "old"], {
+    cwd: oldRepo,
+    env: { ...env, GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z" },
+  });
+  assert.equal(oldCommit.exitCode, 0);
+  const staleHome = join(root, "stale-home");
+  const staleEnv = { ...env, THORN_REGISTRY_URL: oldRepo };
+  const refreshOld = Bun.spawnSync([cli, "pkg", "--offline", "--home", staleHome, "--bin", join(root, "stale-bin"), "refresh"], { cwd: root, env: staleEnv });
+  assert.equal(refreshOld.exitCode, 0, refreshOld.stderr.toString());
+  const selected = Bun.spawnSync([cli, "pkg", "--offline", "--home", staleHome, "--bin", join(root, "stale-bin"), "info", "awslc"], { cwd: root, env: staleEnv });
+  assert.equal(selected.exitCode, 0, "newer embedded vendored registry should win over older user mirror: " + selected.stderr.toString());
+  assert.match(selected.stdout.toString(), /linux-arm64/);
+
+  console.log("PASS mirror + locked A/B offline cache + corruption + sync + GC + rollback + last removal + embedded precedence");
 }
 
 assert(process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === "--unpack"),

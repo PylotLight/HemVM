@@ -1,0 +1,7 @@
+{
+  "description": "GCC aarch64-linux-gnu C/C++ cross-compiler seed with arm64 sysroot (pinned Debian bootstrap)",
+  "homepage": "https://gcc.gnu.org/",
+  "build": "bootstrap",
+  "platforms": ["linux-amd64"],
+  "license": "GPL-3.0-or-later WITH GCC-exception-3.1"
+}

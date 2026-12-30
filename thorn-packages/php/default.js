@@ -14,7 +14,7 @@ export default thorn.build({
   source: {
     url: `https://www.php.net/distributions/php-${version}.tar.xz`,
   },
-  requires: [thorn.import("libc"), zlib, openssl],
+  requires: [thorn.import("libc"), thorn.import("cxxruntime"), zlib, openssl],
   tools: [gcc, make, coreutils, pkgconf, zlib, openssl],
   script: `
     ./configure --prefix="$out" --disable-all --enable-cli --disable-cgi --disable-fpm --disable-phpdbg --disable-embed --without-pear --with-openssl --with-zlib

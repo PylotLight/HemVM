@@ -1,5 +1,9 @@
 const version = thorn.version
-const mac = thorn.platform === "darwin-arm64"
+const target = {
+  "darwin-arm64": "macos-arm64",
+  "linux-arm64": "linux-arm64",
+  "linux-amd64": "linux-x86_64",
+}[thorn.platform]
 
 // Upstream's release archive, also used as the seed that blood compiles itself with.
 const release = `https://github.com/anomalyco/blood/releases/download/v${version}`
@@ -7,9 +11,10 @@ const release = `https://github.com/anomalyco/blood/releases/download/v${version
 export default thorn.build({
   name: "blood-bin",
   version,
-  requires: mac ? [] : [thorn.import("libc")],
+  // libc is currently linux-amd64-only.
+  requires: thorn.platform === "linux-amd64" ? [thorn.import("libc")] : [],
   source: {
-    url: `${release}/blood-${version}-${mac ? "macos-arm64" : "linux-x86_64"}.tar.gz`,
+    url: `${release}/blood-${version}-${target}.tar.gz`,
     checksums: `${release}/SHA256SUMS.txt`,
     strip: 0,
   },

@@ -1,0 +1,7 @@
+{
+  "description": "Upstream prebuilt Android NDK cross-compilation toolchain and sysroot (seed for android-arm64 builds)",
+  "homepage": "https://developer.android.com/ndk",
+  "build": "binary",
+  "platforms": ["linux-amd64"],
+  "license": "Apache-2.0"
+}

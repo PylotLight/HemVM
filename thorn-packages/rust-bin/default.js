@@ -18,6 +18,13 @@ export default thorn.build({
     for component in cargo rustc ${std}; do
       cp -a "$component/." "$out/"
     done
+    ${mac ? "" : `# Upstream librustc_driver and libLLVM are BOLT-optimized with a trailing R E
+    # PT_LOAD segment; Thorn's ELF RPATH rewriter relocates PT_DYNAMIC into that
+    # non-writable segment when appending store paths, causing ld.so to SIGSEGV.
+    # Bundle libgcc_s.so.1 and libz.so.1 from requires into $out/lib so their
+    # existing $ORIGIN/../lib RUNPATH is already satisfied and only flipped to
+    # DT_RPATH in place.
+    cp -L "$deps/lib/libgcc_s.so.1" "$deps/lib/libz.so.1" "$out/lib/"`}
     mkdir -p "$out/share/licenses/rust-bin"
     cp LICENSE-APACHE LICENSE-MIT COPYRIGHT "$out/share/licenses/rust-bin/"
     if [ -d LICENSES ]; then cp -R LICENSES "$out/share/licenses/rust-bin/"; fi

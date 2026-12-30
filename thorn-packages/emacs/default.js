@@ -5,7 +5,7 @@ const make = thorn.import("make")
 
 export default thorn.build({
   name: "emacs",
-  requires: mac ? [] : [thorn.import("libc"), thorn.import("ncurses")],
+  requires: mac ? [] : [thorn.import("libc"), thorn.import("ncurses"), thorn.import("gmp")],
   tools: mac ? [make] : [thorn.import("gcc"), make, thorn.import("coreutils"), thorn.import("readline")],
   version,
   source: {

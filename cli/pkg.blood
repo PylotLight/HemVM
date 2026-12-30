@@ -13,7 +13,7 @@ namespace hemvm.cli
 // (~/.local/share/thorn), so a store built by the Thorn CLI is this
 // verb's store and vice versa.
 
-const PKG_USAGE: str = "usage: hemvm pkg <verb> [packages] [options]\n\nThorn package store verbs:\n  list                 List installed packages\n  install NAME...      Install packages (name or name@version)\n  uninstall NAME...    Remove packages from the profile\n  rollback             Swap back to the previous profile\n  search TERM          Search the registry\n  info NAME            Show one package (name or name@version)\n  versions NAME        List the releases a package has\n  refresh              Update the registry from THORN_REGISTRY_URL\n  lock PROJECT         Pin project.js inputs into thorn.lock\n  update PROJECT       Refresh project pins\n  build PROJECT        Build locked outputs (JSON)\n  sync PROJECT         Replace local profile from a locked project\n  pack PROJECT CACHE   Export locked closure and index digest (JSON)\n  restore CACHE SHA256 Verify and restore from directory or HTTPS (JSON)\n  gc [--apply]         Preview unused records; --apply deletes them\n\nOptions:\n  --platform TARGET    Cross target for lock, update, build and pack\n  --home DIR           Store directory (default $$HOME/.local/share/thorn)\n  --bin DIR            Profile bin directory (default $$HOME/.local/bin)\n  --registry DIR       Local registry checkout (mirror / air-gap)\n  --offline            Disable downloads (local builds still possible)\n  --quiet, -q          Warnings only on stderr; results on stdout\n  --help, -h           Show this help\n\nEnvironment: HEMVM_THORN_HOME / HEMLIN_THORN_HOME (then THORN_HOME),\nHEMVM_THORN_BIN, HEMVM_THORN_REGISTRY / HEMLIN_THORN_REGISTRY (then\nTHORN_REGISTRY), HEMVM_THORN_OFFLINE, HEMVM_THORN_CORES.\nExit codes mirror thorn: 2 usage, 3 build failure, 130 cancelled, 1 other.\n"
+const PKG_USAGE: str = "usage: hemvm pkg <verb> [packages] [options]\n\nThorn package store verbs:\n  list                 List installed packages\n  install NAME...      Install packages (name or name@version)\n  uninstall NAME...    Remove packages from the profile\n  rollback             Swap back to the previous profile\n  search TERM          Search the registry\n  info NAME            Show one package (name or name@version)\n  versions NAME        List the releases a package has\n  platforms [TARGET]   Report declared targets, unfiltered recipes, cache and guest eligibility (JSON)\n  refresh              Update the registry from THORN_REGISTRY_URL\n  plan PROJECT         Resolve dependencies and build platforms (locked, JSON)\n  lock PROJECT         Pin project.js inputs into thorn.lock\n  update PROJECT       Refresh project pins\n  build PROJECT        Build locked outputs (JSON)\n  sync PROJECT         Replace local profile from a locked project\n  pack PROJECT CACHE   Export locked closure and index digest (JSON)\n  restore CACHE SHA256 Verify and restore from directory or HTTPS (JSON)\n  gc [--apply]         Preview unused records; --apply deletes them\n\nOptions:\n  --platform TARGET    Cross target for platforms, plan, lock, update, build and pack\n  --home DIR           Store directory (default $$HOME/.local/share/thorn)\n  --bin DIR            Profile bin directory (default $$HOME/.local/bin)\n  --registry DIR       Local registry checkout (mirror / air-gap)\n  --offline            Disable downloads (local builds still possible)\n  --quiet, -q          Warnings only on stderr; results on stdout\n  --help, -h           Show this help\n\nEnvironment: HEMVM_THORN_HOME / HEMLIN_THORN_HOME (then THORN_HOME),\nHEMVM_THORN_BIN, HEMVM_THORN_REGISTRY / HEMLIN_THORN_REGISTRY (then\nTHORN_REGISTRY), HEMVM_THORN_OFFLINE, HEMVM_THORN_CORES.\nExit codes mirror thorn: 2 usage, 3 build failure, 130 cancelled, 1 other.\n"
 
 // HEMVM_* wins over the HEMLIN_* alias; both present and different is a
 // usage error. Neither present is "" (the caller falls back).
@@ -157,6 +157,7 @@ priv fn pkg_show_info(address: str, info: thorn.PackageInfo) needs { std.sys.Std
     if info.homepage != "" { std.sys.Stdio.write_out("${info.homepage}\n")? }
     if info.build != "" { std.sys.Stdio.write_out("build     ${info.build}\n")? }
     if info.platforms.len() != 0 { std.sys.Stdio.write_out("platforms ${std.text.join(info.platforms, ", ")}\n")? }
+    else { std.sys.Stdio.write_out("platforms unfiltered (check dependencies with pkg plan)\n")? }
     std.sys.Stdio.write_out("install   hemvm pkg install $address\n")?
 }
 
@@ -165,10 +166,163 @@ priv fn pkg_show_versions(name: str, idx: thorn.Versions) needs { std.sys.Stdio 
     for alias in idx.aliases { std.sys.Stdio.write_out("${alias.name} → ${alias.version}\n")? }
 }
 
+@derive(std.Json)
+struct PkgPlatformEntry {
+    name: str
+    platforms: Vec<str>
+    build: str
+    guest_service: str
+}
+
+@derive(std.Json)
+struct PkgPlatformSummary {
+    total: u64
+    declared: u64
+    unfiltered: u64
+    linux_amd64: u64
+    linux_arm64: u64
+    darwin_arm64: u64
+    store_records: u64
+}
+
+@derive(std.Json)
+struct PkgPlatformReport {
+    host_platform: str
+    filter_platform: str
+    guest_service_policy: str
+    summary: PkgPlatformSummary
+    declared: Vec<PkgPlatformEntry>
+    unfiltered: Vec<str>
+}
+
+@derive(std.Json)
+struct PkgProjectStep {
+    name: str
+    version: str
+    platform: str
+    guest_service: str
+}
+
+@derive(std.Json)
+struct PkgProjectPlatformReport {
+    project: str
+    host_platform: str
+    target_platform: str
+    store_records: u64
+    guest_service_policy: str
+    steps: Vec<PkgProjectStep>
+}
+
+priv fn pkg_guest_eligibility(name: str) -> str {
+    if name == "docker" { return "cli-only (Hemlin ships signed engine separately)" }
+    "user-package (not a Hemlin signed ABI 1 system service)"
+}
+
+priv fn pkg_store_record_count(home: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$home/store"
+    if !std.sys.Fs.exists(dir)? { return 0u64 }
+    let count = 0u64
+    for entry in std.sys.Fs.list(dir)? {
+        if !entry.name.starts_with(".") { count += 1u64 }
+    }
+    count
+}
+
+priv fn pkg_show_platforms(engine: thorn.Engine, packages: Vec<str>, settings: PkgSettings, platform: str)
+    needs { thorn.Machine } fails { thorn.Problem, std.sys.IoError } {
+    let host = thorn.host_platform()?
+    let records = pkg_store_record_count(settings.home)?
+    let policy = "Hemlin signed ABI 1 system services (docker, k3s, runtime, nas) are qualified and signed separately from Thorn registry packages"
+    if packages.len() == 1 && std.sys.Fs.exists("${packages[0]}/project.js")? {
+        let project = packages[0].clone()
+        if !std.sys.Fs.exists("$project/thorn.lock")? {
+            fail thorn.fault(.Unlocked, "missing thorn.lock", "run hemvm pkg lock $project")
+        }
+        let target = thorn.Target { directory: project.clone(), recipe: "project.js", platform: platform.clone() }
+        let plan = engine.plan(target)?
+        let steps: Vec<PkgProjectStep> = Vec.new()
+        for step in plan.steps {
+            steps.push(PkgProjectStep {
+                name: step.action.name.clone(),
+                version: step.version.clone(),
+                platform: step.action.platform.clone(),
+                guest_service: pkg_guest_eligibility(step.action.name),
+            })
+        }
+        let report = PkgProjectPlatformReport {
+            project: project,
+            host_platform: host.clone(),
+            target_platform: if platform == "" { host } else { platform.clone() },
+            store_records: records,
+            guest_service_policy: policy,
+            steps: steps,
+        }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
+    if platform != "" && !thorn.platforms().contains(platform) {
+        fail thorn.fault(.Usage, "unknown platform: $platform", "use ${std.text.join(thorn.platforms(), ", ")}")
+    }
+    let items: Vec<thorn.Listing> = Vec.new()
+    if packages.len() == 0 {
+        items = engine.search("")?
+    } else {
+        for name in packages {
+            let info = engine.info(name)?
+            items.push(thorn.Listing {
+                name: info.name,
+                description: info.description,
+                homepage: info.homepage,
+                build: info.build,
+                platforms: info.platforms,
+            })
+        }
+    }
+    let declared: Vec<PkgPlatformEntry> = Vec.new()
+    let unfiltered: Vec<str> = Vec.new()
+    let linux_amd64 = 0u64
+    let linux_arm64 = 0u64
+    let darwin_arm64 = 0u64
+    for item in items {
+        if item.platforms.len() == 0 {
+            unfiltered.push(item.name.clone())
+        } else {
+            if item.platforms.contains("linux-amd64") { linux_amd64 += 1u64 }
+            if item.platforms.contains("linux-arm64") { linux_arm64 += 1u64 }
+            if item.platforms.contains("darwin-arm64") { darwin_arm64 += 1u64 }
+            if platform == "" || item.platforms.contains(platform) {
+                declared.push(PkgPlatformEntry {
+                    name: item.name.clone(),
+                    platforms: item.platforms.clone(),
+                    build: item.build.clone(),
+                    guest_service: pkg_guest_eligibility(item.name),
+                })
+            }
+        }
+    }
+    let report = PkgPlatformReport {
+        host_platform: host,
+        filter_platform: platform.clone(),
+        guest_service_policy: policy,
+        summary: PkgPlatformSummary {
+            total: items.len(),
+            declared: items.len() - unfiltered.len(),
+            unfiltered: unfiltered.len(),
+            linux_amd64: linux_amd64,
+            linux_arm64: linux_arm64,
+            darwin_arm64: darwin_arm64,
+            store_records: records,
+        },
+        declared: declared,
+        unfiltered: unfiltered,
+    }
+    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+}
+
 priv fn pkg_run(verb: str, packages: Vec<str>, settings: PkgSettings, platform: str, apply: bool)
     needs { thorn.Machine } fails { thorn.Problem, std.sys.IoError } {
-    let cross = verb == "lock" || verb == "update" || verb == "build" || verb == "pack"
-    if platform != "" && !cross { fail thorn.fault(.Usage, "--platform needs lock, update, build or pack", "") }
+    let cross = verb == "plan" || verb == "lock" || verb == "update" || verb == "build" || verb == "pack"
+    if platform != "" && !cross && verb != "platforms" { fail thorn.fault(.Usage, "--platform needs platforms, plan, lock, update, build or pack", "") }
     if apply && verb != "gc" { fail thorn.fault(.Usage, "--apply needs gc", "") }
     let mirror = pkg_env_choice("HEMVM_THORN_REGISTRY_URL", "HEMLIN_THORN_REGISTRY_URL")?
     if mirror == "" { mirror = std.sys.Env.var("THORN_REGISTRY_URL").unwrap_or("https://github.com/anomalyco/thorn-packages.git") }
@@ -190,7 +344,10 @@ priv fn pkg_run(verb: str, packages: Vec<str>, settings: PkgSettings, platform: 
             if !std.sys.Fs.exists("$project/thorn.lock")? {
                 fail thorn.fault(.Unlocked, "missing thorn.lock", "run hemvm pkg lock $project")
             }
-            if verb == "update" {
+            if verb == "plan" {
+                let plan = engine.plan(target)?
+                std.sys.Stdio.write_out("${std.json.encode(plan)}\n")?
+            } else if verb == "update" {
                 let result = engine.update(target, "")?
                 std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
             } else if verb == "sync" {
@@ -241,6 +398,8 @@ priv fn pkg_run(verb: str, packages: Vec<str>, settings: PkgSettings, platform: 
         if packages.len() != 1 { fail thorn.fault(.Usage, "usage: hemvm pkg info name[@version]", "") }
         let info = engine.info(packages[0])?
         pkg_show_info(packages[0], info)?
+    } else if verb == "platforms" {
+        pkg_show_platforms(engine, packages, settings, platform)?
     } else if verb == "versions" {
         if packages.len() != 1 { fail thorn.fault(.Usage, "usage: hemvm pkg versions name", "") }
         let found = engine.versions(packages[0])?

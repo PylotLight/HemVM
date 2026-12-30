@@ -13,8 +13,8 @@ fn thorn_inventory(root: str) -> str needs { std.sys.Process } fails { std.sys.I
     let expected = "schema=1\ndecision=approved\n"
     for dir in ["thorn", "thorn-packages"] {
         let key = if dir == "thorn" { "thorn" } else { "registry" }
-        let upstream = if dir == "thorn" { "09cbc7b63f8d21a33768423d40206fd404f372fa" }
-            else { "0c082ef8197c261b6ac26d124c9446b540372205" }
+        let upstream = if dir == "thorn" { "495057a4337ec8c5060f48488cee2eac86d5a32b" }
+            else { "0d818e3b2e87abb4a9ee49b55310185be87aba42" }
         let tree = hemlin.boot.capture(["git", "-C", root.clone(), "rev-parse", "--verify", "$revision:$dir"])?.trim()
         let files = hemlin.boot.capture(["git", "-C", root.clone(), "ls-tree", "-r", "--name-only", tree.clone()])?.lines().len()
         expected.push("${key}_upstream=$upstream\n${key}_tree=$tree\n${key}_files=$files\n")

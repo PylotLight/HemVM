@@ -1,0 +1,7 @@
+{
+  "description": "Reproducible, symbol-prefixed static AWS-LC (libcrypto + libssl) and Argon2 libraries",
+  "homepage": "https://github.com/aws/aws-lc",
+  "build": "source",
+  "platforms": ["linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "ios-arm64", "ios-sim-arm64", "windows-amd64", "android-arm64"],
+  "license": "(Apache-2.0 OR ISC) AND ISC AND OpenSSL AND (Apache-2.0 OR CC0-1.0)"
+}

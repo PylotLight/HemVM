@@ -23,7 +23,12 @@ fn stage() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio
     std.sys.arg(mut uname, "-sm")
     let host = std.sys.Process.run_status(uname)?
     if host.status != (std.sys.Exit.Code { code: 0 }) { return 1u8 }
-    std.sys.Fs.write("$sdk/.stamp", std.bytes.of_str(host.stdout))?
+    let digest = std.sys.command("bash")
+    std.sys.arg(mut digest, "$root/thorn/scripts/registry-digest")
+    let registry = std.sys.Process.run_status(digest)?
+    if registry.status != (std.sys.Exit.Code { code: 0 }) || registry.stdout.trim().len() != 64 { return 1u8 }
+    let stamp = "${host.stdout.trim()} ${registry.stdout.trim()}"
+    std.sys.Fs.write("$sdk/.stamp", std.bytes.of_str(stamp))?
     0u8
 }
 

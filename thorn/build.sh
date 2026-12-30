@@ -7,7 +7,7 @@ imported=${THORN_MACOS_IR:-}
 if [[ -z $imported ]]; then source scripts/blood; fi
 host=$(uname -sm)
 case $host in
-  'Linux x86_64') sha=(sha256sum) ;;
+  'Linux x86_64'|'Linux aarch64') sha=(sha256sum) ;;
   'Darwin arm64') sha=(shasum -a 256); export THORN_DARWIN=1 THORN_OPT="$(brew --prefix)/opt" ;;
   *) echo "unsupported build host: $host" >&2; exit 1 ;;
 esac
@@ -73,10 +73,26 @@ mkdir -p "$stage"/{registry,bin}
 cp src/prelude.js "$stage/"
 install -m755 scripts/stage_install "$stage/bin/stage_install"
 registry_revision=dirty
+registry_digest=$(THORN_REGISTRY="$registry" bash scripts/registry-digest)
+echo "$registry_digest" > "$stage/registry/.digest"
 if [[ -e $registry/.git && -z $(git -C "$registry" status --porcelain) ]]; then
   registry_revision=$(git -C "$registry" rev-parse HEAD)
   echo "$registry_revision" > "$stage/registry/.revision"
   git -C "$registry" show -s --format=%ct HEAD > "$stage/registry/.revision-time"
+elif [[ -f $registry/VENDORED ]]; then
+  vendored_rev=$(grep -oE '[0-9a-f]{40}' "$registry/VENDORED" | head -n 1 || true)
+  vendored_iso=$(grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' "$registry/VENDORED" | head -n 1 || true)
+  if [[ -n $vendored_rev ]]; then
+    registry_revision=$vendored_rev
+    echo "$registry_revision" > "$stage/registry/.revision"
+    if [[ -n $vendored_iso ]]; then
+      if [[ $host == 'Darwin arm64' ]]; then
+        date -ju -f '%Y-%m-%dT%H:%M:%SZ' "$vendored_iso" '+%s' > "$stage/registry/.revision-time"
+      else
+        date -u -d "$vendored_iso" '+%s' > "$stage/registry/.revision-time"
+      fi
+    fi
+  fi
 fi
 mkdir -p "$stage/licenses"
 cp .cache/native/usr/share/doc/ca-certificates/copyright "$stage/licenses/ca-certificates"
@@ -108,11 +124,18 @@ fi
 export THORN_BUILD=$PWD
 THORN_CC=$(command -v clang) || { echo 'clang required' >&2; exit 1; }
 export THORN_CC
-export THORN_LIB=$PWD/.cache/native/usr/lib/x86_64-linux-gnu
-cflags=(-std=gnu11 -Os -ffunction-sections -fdata-sections -I.cache/native/usr/include -I.cache/native/usr/include/x86_64-linux-gnu -I.cache/libarchive-3.8.2/libarchive -I.cache/curl-8.17.0/include -I.cache/libgit2-1.9.2/include)
+case $host in
+  'Linux x86_64') multiarch=x86_64-linux-gnu ;;
+  'Linux aarch64') multiarch=aarch64-linux-gnu ;;
+  *) multiarch= ;;
+esac
+cflags=(-std=gnu11 -Os -ffunction-sections -fdata-sections -I.cache/native/usr/include -I.cache/libarchive-3.8.2/libarchive -I.cache/curl-8.17.0/include -I.cache/libgit2-1.9.2/include)
 if [[ $host == 'Darwin arm64' ]]; then
   export THORN_LIB=$PWD/.cache/native/usr/lib
   cflags+=(-I"$THORN_OPT/openssl@3/include")
+else
+  export THORN_LIB=$PWD/.cache/native/usr/lib/$multiarch
+  cflags+=(-I".cache/native/usr/include/$multiarch")
 fi
 host_obj=.cache/host.o
 if [[ ${1:-} == --library ]]; then host_obj=.cache/library.o; else cflags+=(-DTHORN_CLI);fi
@@ -135,8 +158,10 @@ if [[ ${1:-} == --library ]]; then
   cp scripts/{link,build-app} "$sdk/"
   echo "$blood_expected" > "$sdk/BLOOD_VERSION"
   echo "$blood" > "$sdk/BLOOD"
+  echo "$registry_revision" > "$sdk/REGISTRY_REVISION"
+  echo "$registry_digest" > "$sdk/REGISTRY_DIGEST"
   cp "$THORN_LIB"/lib{git2,curl,archive}.a "$sdk/lib/"
-  if [[ $host == 'Linux x86_64' ]]; then
+  if [[ $host == 'Linux x86_64' || $host == 'Linux aarch64' ]]; then
     cp "$THORN_LIB"/lib{ssl,crypto,z,lzma,zstd,bz2}.a "$sdk/lib/"
     for cc in clang clang-{16..26};do ln -s "../../link" "$sdk/.cache/link/$cc";done
   fi
@@ -156,6 +181,7 @@ fi
   echo "sha256 $("${sha[@]}" bin/thorn | cut -d' ' -f1)"
   echo "thorn $commit"
   echo "registry $registry_revision"
+  echo "registry_digest $registry_digest"
   echo "blood $blood_version"
   echo "native $(cat .cache/native/ready)"
   if [[ $host == 'Darwin arm64' ]]; then brew list --versions openssl@3 xz zstd | sed 's/^/brew /'; fi

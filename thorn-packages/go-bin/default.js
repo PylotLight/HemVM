@@ -1,12 +1,10 @@
 const version = thorn.version
-const mac = thorn.platform === "darwin-arm64"
-
 // Previous Go release used only to break the self-hosting cycle.
 export default thorn.build({
   name: "go-bin",
   version,
   source: {
-    url: `https://dl.google.com/go/go${version}.${mac ? "darwin-arm64" : "linux-amd64"}.tar.gz`,
+    url: `https://dl.google.com/go/go${version}.${thorn.platform}.tar.gz`,
   },
   script: `
     mkdir -p "$out/share/licenses/go-bin"

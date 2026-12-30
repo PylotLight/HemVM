@@ -116,10 +116,12 @@ pub fn build_sdk(root: str) -> u8 needs {
         std.sys.Stdio.eprintln("uname -sm failed")
         return 1u8
     }
+    let registry_hash = hemlin.boot.capture(["bash", "$root/thorn/scripts/registry-digest"])?.trim().clone()
+    let expected_stamp = "$host_stamp $registry_hash"
     let stale = true
     if std.sys.Fs.exists(stamp)? {
         let recorded = try { hemlin.boot.load(stamp.clone())? } catch { std.sys.IoError { .. } => return 1u8 }
-        if recorded.trim() == host_stamp {
+        if recorded.trim() == expected_stamp {
             stale = false
             for dir in ["thorn/src", "thorn/pkg", "thorn/psychoscript", "thorn/native", "thorn/scripts"] {
                 if walk_newer("$root/$dir", stamp)? { stale = true; break }
@@ -181,7 +183,7 @@ pub fn build_sdk(root: str) -> u8 needs {
         return 1u8
     }
     hemlin.boot.save("$sdk/BLOOD_VERSION", toolchain)?
-    hemlin.boot.save(stamp, host_stamp)?
+    hemlin.boot.save(stamp, expected_stamp)?
     0u8
 }
 

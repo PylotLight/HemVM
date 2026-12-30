@@ -1,3 +1,3 @@
-Vendored from https://github.com/anomalyco/thorn-packages.git at 0c082ef8197c261b6ac26d124c9446b540372205 (2026-12-28).
+Vendored from https://github.com/anomalyco/thorn-packages.git at 0d818e3b2e87abb4a9ee49b55310185be87aba42 (2026-12-30T07:12:33Z; runtime files, local contributor instructions retained).
 The .git is dropped; this note records the provenance. build.sh stages
 the registry (minus resolve.js) into the embedded runtime assets.
