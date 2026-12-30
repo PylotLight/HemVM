@@ -192,7 +192,7 @@ test "ci probes plan stages and degrade" {
         // An unknown stage skips with its reason.
         let unknown = stage_plan("nope", probe_ctx())?
         assert unknown.skip.unwrap_or("") == "unknown stage"
-        // A gated stage plans when 0.0.27 is installed; without the
+        // A gated stage plans when 0.0.28 is installed; without the
         // toolchain the gate degrades it to a skip.
         let gated = stage_plan_gated("blood-boot", probe_ctx())?
         if gated.skip.is_none() { assert gated.steps.len() == 4u64 }
