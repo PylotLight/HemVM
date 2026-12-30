@@ -99,6 +99,16 @@ priv fn host_verb_help(verb: str) -> Option<str> {
     }
 }
 
+priv fn run_vm_script(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+    let exe = self_executable()?
+    let dir = try { std.path.parent(exe)? } catch { std.NotFound { .. } => fail invalid("Cannot locate HemVM") }
+    let script = "$dir/../vm/iso-vm.ts"
+    require(std.sys.Fs.exists(script)?, "Run the source build of HemVM for vm commands")?
+    let argv: Vec<str> = ["bun", script]
+    for a in args { argv.push(a.clone()) }
+    run_load(argv, "")?
+}
+
 // The host verbs dispatch to the boot package (boot|efi|slots), the
 // native launcher surface (native|perf|agent-info) and the load verb
 // (load: x86_64 ISO both boot paths + the native surface).
@@ -107,6 +117,12 @@ priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.s
     if args[0] == "agent-info" { agent_info(args)?; return }
     if args[0] == "native" { native_cmd(args)?; return }
     if args[0] == "load" { load_cmd(args)?; return }
+    if args[0] == "vm" {
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        run_vm_script(rest)?
+        return
+    }
     if args[0] == "slots" { slots_cmd(args)? } else { boot_cmd(args)? }
 }
 

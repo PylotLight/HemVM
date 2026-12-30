@@ -143,7 +143,7 @@ test("offline migration keeps the original ext4 disk and the data inode", () => 
       return result.stdout.toString().trim();
     };
     command("mke2fs", "-q", "-t", "ext4", "-d", tree, join(native, "state.ext4"), "16M");
-    const disk = join(dir, ".hemlin-vm/native/state.ext4");
+    const disk = join(dir, ".hemvm/native/state.ext4");
     command("bin/hemvm-tools", "migrate");
     expect(command("debugfs", "-R", "cat /lib/hemlin/disks/demo", disk)).toBe("precious");
     expect(command("debugfs", "-R", "cat /lib/hemlin/exports/hemlin.conf", disk)).toBe("hemlin");

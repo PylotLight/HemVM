@@ -1,10 +1,10 @@
 # Sizing a HemVM profile
 
-Each profile is a separate Linux VM under `~/.hemlin-vm/<name>`. Creating
+Each profile is a separate Linux VM under `~/.hemvm/<name>`. Creating
 another profile gives you an empty workspace with its own disk, keys,
 containers and Kubernetes state. The downloaded release cache is shared.
-The table describes source builds. Homebrew 0.5.6 defaults to 32 GiB
-for new disks. Check `hemvm start --help` for the installed defaults.
+The table describes HemVM 0.6.0 and later. Earlier builds defaulted to
+32 GiB for new disks. Check `hemvm start --help` for the installed defaults.
 
 | Setting | Default | What happens on your Mac |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ occupied by the disk, and `hemvm list` to see its configured capacity.
 
 ```bash
 hemvm -p builds start --disk 100
-du -h ~/.hemlin-vm/builds/state.ext4
+du -h ~/.hemvm/builds/state.ext4
 ```
 
 Stopping a profile releases its CPU and RAM and keeps the disk.

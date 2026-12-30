@@ -231,7 +231,7 @@ priv fn bootstrap_instance_dir(args: Vec<str>, idx: u64) -> str needs { std.sys.
     if args.len() == idx {
         let home = std.sys.Env.var("HOME") ?? ""
         require(!home.is_empty(), "HOME required")?
-        return "$home/.hemlin-vm/bootstrap"
+        return "$home/.hemvm/bootstrap"
     }
     require(args.len() == idx + 2 && args[idx] == "--instance", "Expected --instance DIR")?
     args[idx + 1].clone()

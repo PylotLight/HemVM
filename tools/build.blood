@@ -3242,11 +3242,11 @@ pub fn cutover(root: str, verb: str) -> u8 needs {
     std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock
 } fails { std.sys.IoError, std.Malformed } {
     let home = home_dir()
-    let native = match env_pick("CUTOVER_INSTANCE", "$home/.hemlin-vm/native") {
+    let native = match env_pick("CUTOVER_INSTANCE", "$home/.hemvm/native") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },
     }
-    let backup = match env_pick("CUTOVER_BACKUP", "$home/.hemlin-vm/backup-20261227") {
+    let backup = match env_pick("CUTOVER_BACKUP", "$home/.hemvm/backup-20261227") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },
     }
@@ -3414,7 +3414,7 @@ pub fn migrate(root: str) -> u8 needs {
     let legacy_home = "$root_home/.ferritin-lima-v2/ferritin"
     let fresh_home = "$root_home/.hemlin-lima-hemlin/hemlin"
     let legacy_native = "$root_home/.ferritin-vm"
-    let fresh_native = "$root_home/.hemlin-vm"
+    let fresh_native = "$root_home/.hemvm"
     let native_dir = "$fresh_native/native"
     let debugfs = std.sys.Env.var("HEMVM_DEBUGFS").unwrap_or("")
     if debugfs.is_empty() { debugfs = std.sys.Env.var("HEMLIN_DEBUGFS").unwrap_or("") }
@@ -3468,7 +3468,7 @@ pub fn migrate(root: str) -> u8 needs {
     // 3. The lock file — recreate-fresh (the new name is created on demand).
     if std.sys.Fs.exists("$root_home/.ferritin-vm.lock")? {
         std.sys.Fs.remove("$root_home/.ferritin-vm.lock")?
-        mig_report("recreated: .ferritin-vm.lock -> .hemlin-vm.lock (on demand)")?
+        mig_report("recreated: .ferritin-vm.lock -> .hemvm.lock (on demand)")?
     }
 
     // 4. Docker contexts — recreate-fresh under the Hemlin names.

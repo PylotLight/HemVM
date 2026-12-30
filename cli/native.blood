@@ -23,8 +23,8 @@ Options:
                         test-qemu and run default to bin/nas-full,
                         qualify to bin/runtime
   --instance DIR        instance directory; run defaults to
-                        ~/.hemlin-vm/native, the bootstrap verbs to
-                        ~/.hemlin-vm/bootstrap
+                        ~/.hemvm/native, the bootstrap verbs to
+                        ~/.hemvm/bootstrap
   -h, --help            show this help
 
 Environment: HEMVM_VM_LAUNCHER overrides the launcher binary.
@@ -1069,7 +1069,7 @@ priv fn check_clean_env(argv: Vec<str>, env: Vec<str>, timeout_ns: u64) -> str n
 // running native instance using explicit docker socket and kubeconfig.
 priv fn native_runtime_check(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let instance = if args.len() >= 3u64 { args[2].clone() } else { "$home/.hemlin-vm/native" }
+    let instance = if args.len() >= 3u64 { args[2].clone() } else { "$home/.hemvm/native" }
     let phase = if args.len() >= 4u64 { args[3].clone() } else { "once" }
     let token = if args.len() >= 5u64 { args[4].clone() } else { "" }
     let preset = if args.len() >= 6u64 { args[5].clone() } else { "v1" }
@@ -1194,7 +1194,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     require(running || mode == "test" || mode == "test-qemu", "Unknown native VM mode")?
     let images = if mode == "qualify" { "bin/runtime" } else { "bin/nas-full" }
     let home = std.sys.Env.var("HOME") ?? ""
-    let dir = "$home/.hemlin-vm/native"
+    let dir = "$home/.hemvm/native"
     let i = 2u64
     while i < args.len() {
         if args[i] == "-h" || args[i] == "--help" { say(NATIVE_USAGE)?; return }

@@ -7,7 +7,7 @@ import { join } from "node:path";
 const cli = process.env.HEMVM_TEST_CLI || join(import.meta.dir, "../bin/hemvm");
 const home = realpathSync(mkdtempSync("/tmp/hemvm-project-"));
 const project = join(home, "demo project");
-const work = join(home, ".hemlin-vm/share");
+const work = join(home, ".hemvm/share");
 const env = { ...process.env, HOME: home, DOCKER_CONFIG: join(home, ".docker"), HEMVM_INSTANCE: "share" };
 for (const key of ["HEMLIN_INSTANCE", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY",
   "DOCKER_CERT_PATH", "KUBECONFIG", "HEMVM_PROJECT_MODE", "HEMVM_PROJECT"]) delete env[key];

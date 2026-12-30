@@ -7,7 +7,7 @@ const cli = process.env.HEMVM_TEST_CLI || resolve(import.meta.dir, "../bin/hemvm
 
 function fixture() {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "hemvm-interactive-")));
-  const work = join(home, ".hemlin-vm/test");
+  const work = join(home, ".hemvm/test");
   mkdirSync(work, { recursive: true, mode: 0o700 });
   const env = { HOME: home, PATH: home + ":/usr/bin:/bin", WORK: work,
     TERM: "xterm-256color", HEMVM_VM_LAUNCHER: join(home, "hemvm-vm") };
@@ -61,9 +61,9 @@ test("clone refuses running profiles, existing destinations and unsafe names", (
     f.enroll();
     for (const name of ["../other", "test", "new/profile"]) expect(f.run(["clone", name]).code).toBe(2);
     expect(f.run(["clone", "new"]).text).toContain("stopped");
-    mkdirSync(join(f.home, ".hemlin-vm/new"));
+    mkdirSync(join(f.home, ".hemvm/new"));
     expect(f.run(["clone", "new"]).text).toContain("unused destination");
-    expect(existsSync(join(f.home, ".hemlin-vm/new/state.ext4"))).toBeFalse();
+    expect(existsSync(join(f.home, ".hemvm/new/state.ext4"))).toBeFalse();
   } finally { f.clean(); }
 });
 
@@ -149,23 +149,78 @@ async function menu(f: ReturnType<typeof fixture>, steps: [string, string][]) {
   } finally { clearTimeout(timer); proc.terminal!.close(); }
 }
 
+test("opening menu without -p auto-selects an existing VM and shows QEMU start hint", async () => {
+  const f = fixture();
+  try {
+    const qdir = join(f.home, ".hemvm/my-nas");
+    mkdirSync(qdir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(qdir, "backend"), "qemu-x86_64\n");
+    writeFileSync(join(qdir, "vm.meta"), "2 4 20 hemlin-x86_64\n");
+    // Remove default fixture dir "test" so my-nas is the only VM.
+    rmSync(f.work, { recursive: true, force: true });
+    let transcript = "";
+    const proc = Bun.spawn([cli, "i"], {
+      env: f.env,
+      terminal: {
+        cols: 80,
+        rows: 24,
+        data(terminal, bytes) {
+          transcript += Buffer.from(bytes).toString();
+          if (transcript.includes("Selected: my-nas")) terminal.write("q");
+        },
+      },
+    });
+    const timer = setTimeout(() => proc.kill("SIGKILL"), 4000);
+    try {
+      expect(await proc.exited, transcript).toBe(0);
+      expect(transcript).toContain("HemVM · my-nas");
+      expect(transcript).toContain("Boot headless with browser portal & SSH");
+    } finally {
+      clearTimeout(timer);
+      proc.terminal!.close();
+    }
+  } finally { f.clean(); }
+});
+
 test("create a separate profile, retry a duplicate name, then switch back", async () => {
   const f = fixture();
   try {
     f.enroll();
     const text = await menu(f, [
-      ["Start or configure", "\x1b[D"], ["Create profile", "\r"],
-      ["Profile name", "../oops\ntest\nsecond\n"],
+      ["Selected: test", "n\r"],
+      ["VM name", "../oops\ntest\nsecond\n"],
+      ["Choose VM template", "\r"],
       ["Include the web portal?", "y\n\n6\n8\noff\nn\ny\n"],
       ["Press any key", "\r"], ["HemVM · second", "s\r"],
-      ["Switch profile", "\r"], ["HemVM · test", "q"],
+      ["Switch VM", "\r"], ["HemVM · test", "q"],
     ]);
     expect(text).toContain("Name in use");
     expect(text).toContain("50 GiB disk");
     expect(text).not.toContain("quick -k");
-    expect(readFileSync(join(f.home, ".hemlin-vm/second/resources"), "utf8")).toBe("6 8 50 arm64 no reference\n");
+    expect(readFileSync(join(f.home, ".hemvm/second/resources"), "utf8")).toBe("6 8 50 arm64 no reference\n");
     expect(existsSync(join(f.work, "resources"))).toBeFalse();
     expect(readFileSync(join(f.work, "state.ext4"), "utf8")).toBe("2\n");
+  } finally { f.clean(); }
+});
+
+test("uppercase VM names work and template picker supports arrow keys and 1-3 shortcuts", async () => {
+  const f = fixture();
+  try {
+    f.enroll();
+    const text = await menu(f, [
+      ["Selected: test", "n\r"],
+      ["VM name", "hemlinNas\n"],
+      ["Choose VM template", "\x1b[B\r"],
+      ["System disk limit", "q\n"],
+      ["Press any key", "\r"],
+      ["HemVM · test", "n\r"],
+      ["VM name", "OtherVM\n"],
+      ["Choose VM template", "2"],
+      ["System disk limit", "q\n"],
+      ["Press any key", "q"],
+    ]);
+    expect(text).toContain("Create x86_64 VM · hemlinNas");
+    expect(text).toContain("Create x86_64 VM · OtherVM");
   } finally { f.clean(); }
 });
 
@@ -179,12 +234,12 @@ test("a template prefills settings and permits a new capacity without copying st
     writeFileSync(join(f.work, "resources"), original);
     writeFileSync(join(f.work, "client"), "fixture");
     const text = await menu(f, [
-      ["Start or configure", "\x1b[D\x1b[B"], ["Use as template", "\r"],
-      ["Profile name", "from-test\n"], ["Using settings from test", "\n100\n\n\n\n\ny\n"],
+      ["Selected: test", "t\r"],
+      ["VM name", "from-test\n"], ["Using settings from test", "\n100\n\n\n\n\ny\n"],
       ["Press any key", "q"],
     ]);
     expect(text).toContain("5 vCPU · 9 GiB RAM · 100 GiB disk");
-    const dest = join(f.home, ".hemlin-vm/from-test");
+    const dest = join(f.home, ".hemvm/from-test");
     expect(readFileSync(join(dest, "resources"), "utf8")).toBe("5 9 100 arm64 yes reference\n");
     expect(readFileSync(join(f.work, "resources"), "utf8")).toBe(original);
     for (const file of ["client", "state.ext4", "config", "schema"])
@@ -199,14 +254,15 @@ test("stopped profiles explain disk reuse and cancelling a new profile keeps the
     rmSync(join(f.work, "supervisor.pid"));
     truncateSync(join(f.work, "state.ext4"), 32 * 2 ** 30);
     const text = await menu(f, [
-      ["Start or configure", "\r"], ["Virtual CPUs", "q\n"],
+      ["Selected: test", "\r"], ["Virtual CPUs", "q\n"],
       ["Press any key", "\r"], ["HemVM · test", "n\r"],
-      ["Profile name", "second\nno\n"], ["Disk limit", "q\n"],
+      ["VM name", "second\n"], ["Choose VM template", "\r"],
+      ["Include the web portal?", "no\n"], ["Disk limit", "q\n"],
       ["Press any key", "\r"], ["HemVM · test", "q"],
     ]);
     expect(text).toContain("32 GiB disk");
     expect(text).toContain("hemvm -p");
-    expect(existsSync(join(f.home, ".hemlin-vm/second"))).toBeFalse();
+    expect(existsSync(join(f.home, ".hemvm/second"))).toBeFalse();
     expect(existsSync(join(f.work, "resources"))).toBeFalse();
   } finally { f.clean(); }
 });
@@ -240,12 +296,12 @@ test("arrow keys in one read stay on the chosen tab", async () => {
   const f = fixture();
   try {
     const text = await menu(f, [
-      ["Start or configure", "\x1b[C\x1b[B"],
-      ["wait for the cluster", "\x1b[D\x1b[B\x1b[B\x1b[B"],
-      ["Cut power only if stuck", "\r"], ["force test", "no\r"],
+      ["Selected: test", "\x1b[C\x1b[B"],
+      ["Boot VM and wait for k3s Ready", "\x1b[D\x1b[B\x1b[B\x1b[B"],
+      ["Cut power immediately", "\r"], ["force test", "no\r"],
       ["Cancelled.", "q"],
     ]);
-    expect(text).toContain("Start with Kubernetes");
+    expect(text).toContain("Boot VM and wait for k3s Ready");
     expect(existsSync(join(f.home, "signals"))).toBeFalse();
   } finally { f.clean(); }
 });
@@ -255,7 +311,7 @@ test("starting from Kubernetes offers disk setup before creating a profile", asy
     const f = fixture();
     try {
       const text = await menu(f, [
-        ["Start or configure", command + "\r"],
+        ["Selected: test", command + "\r"],
         ["Include the web portal?", "\n100\n\n\n\n"],
         ["Create and start?", "n\n"],
         ["Press any key", "q"],

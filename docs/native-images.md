@@ -25,7 +25,7 @@ inputs above and choose a new instance directory. The preset must match
 the signed generation. For example, to keep Docker and k3s across boots,
 
 ```sh
-instance="$HOME/.hemlin-vm/my-runtime"
+instance="$HOME/.hemvm/my-runtime"
 bin/hemvm native enroll-bootstrap runtime "$images" "$seed" "$trusted_der" "$manifest_sha256" "$generation_sha256" --instance "$instance"
 bin/hemvm native run-bootstrap --instance "$instance"
 ```
@@ -34,7 +34,7 @@ Enroll once. The first successful boot removes the seed disk. Stop with
 Ctrl-C and repeat only the run command to reuse the state disk. For the
 portal, enroll a separate directory with `reference` and its matching
 seed and generation pin. The `hemvm interactive` menu manages named native
-profiles under `~/.hemlin-vm`.
+profiles under `~/.hemvm`.
 
 ## Test DHCP recovery without Apple Virtualization
 
@@ -139,7 +139,7 @@ For NAS, select its own source and a distinct instance directory.
 blood run tools -- artifact acquire "$nas_source" "$public_key" nas-full "$version" "$nas"
 bin/hemvm native test-qemu --images "$nas"
 bin/hemvm native test --images "$nas"
-bin/hemvm native run --images "$nas" --instance "$HOME/.hemlin-vm/nas"
+bin/hemvm native run --images "$nas" --instance "$HOME/.hemvm/nas"
 ```
 
 Acquisition verifies the Ed25519 signature. Direct `native` commands trust the
@@ -150,7 +150,7 @@ instance for upgrades. Reusing an earlier bundle selects its kernel and
 root filesystem only. It does not reverse writes to the state disk.
 
 Use a separate private instance for the cluster, for example
-`bin/hemvm native run --images "$runtime" --instance "$HOME/.hemlin-vm/cluster"`.
+`bin/hemvm native run --images "$runtime" --instance "$HOME/.hemvm/cluster"`.
 Keep the state disk, profile marker, client key and enrolled host key together.
 An existing state disk without a matching marker is refused before image
 replacement. Leave such an instance intact and use a fresh directory.

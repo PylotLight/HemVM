@@ -14,7 +14,7 @@ const cli = join(root, "bin/hemvm");
 test("start, start -k, cluster connect, stop and delete manage Docker and kubectl contexts", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "hemvm-ctx-")));
   const bin = join(home, "bin");
-  const vmDir = join(home, ".hemlin-vm/hemlin");
+  const vmDir = join(home, ".hemvm/hemlin");
   const kubeDir = join(home, ".kube");
   mkdirSync(bin, { recursive: true });
   mkdirSync(vmDir, { recursive: true, mode: 0o700 });
@@ -99,7 +99,7 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     writeFileSync(join(vmDir, "preset"), "runtime\n");
     // A second enrolled instance keeps the port allocation deterministic:
     // dev claims 56443/58081 so hemlin keeps the runtime defaults.
-    const devDir = join(home, ".hemlin-vm/dev");
+    const devDir = join(home, ".hemvm/dev");
     mkdirSync(devDir, { recursive: true, mode: 0o700 });
     for (const name of ["schema", "state.ext4", "Image", "rootfs.ext2"])
       writeFileSync(join(devDir, name), "2\n");
@@ -189,7 +189,7 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
     expect(menu("x".repeat(257) + "\n").exitCode).toBe(2);
 
     const keys = await terminal(["-p", "dev", "i", "--no-activate"], [
-      ["HemVM · dev", "\x1b[C"], ["Cluster status", "\r"],
+      ["HemVM · dev", "\x1b[C"], ["Show nodes, pods & services", "\r"],
       ["Press any key", "\r"], ["no-activate", "12\r"],
       ["Delete VM instance", "\r"], ["delete dev", "no\r"],
       ["Cancelled.", "12\r"], ["Delete VM instance", "\r"],

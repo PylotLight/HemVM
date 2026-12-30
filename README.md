@@ -2,224 +2,221 @@
 
 # HemVM
 
-**Containers and Kubernetes on your Mac — one command to a ready-to-use Linux VM.**
+**Docker and Kubernetes on your Mac, in one native Linux VM.**
 
 [![Latest release](https://img.shields.io/github/v/release/PylotLight/hemvm?style=flat-square&label=release)](https://github.com/PylotLight/hemvm/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20silicon-111?style=flat-square&logo=apple)](#install)
+[![Platform](https://img.shields.io/badge/platform-macOS%2015%2B%20%C2%B7%20Apple%20silicon-111?style=flat-square&logo=apple)](#install)
 [![License: MIT](https://img.shields.io/github/license/PylotLight/hemvm?style=flat-square)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/PylotLight/hemvm/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/PylotLight/hemvm/actions/workflows/ci.yml)
 [![Native](https://img.shields.io/badge/native-Apple%20Virtualization-47848F?style=flat-square)](#how-it-works)
 
 [![Install with Homebrew](https://img.shields.io/badge/Install-Homebrew-FBB040?style=for-the-badge&logo=homebrew&logoColor=black)](#install)
-[![Download Hemlin OS](https://img.shields.io/badge/Download-Hemlin%20OS-0A84FF?style=for-the-badge)](https://github.com/PylotLight/hemlin/releases/latest)
+[![Hemlin OS](https://img.shields.io/badge/Guest-Hemlin%20OS-0A84FF?style=for-the-badge)](https://github.com/PylotLight/hemlin)
 
-[Quick start](#quick-start) · [Features](#what-it-does) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [Documentation](#documentation)
+[Quick start](#quick-start) · [Why HemVM](#why-hemvm) · [Commands](#everyday-commands) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [Status](#project-status)
 
 <br>
 
-<img src="https://raw.githubusercontent.com/PylotLight/hemlin/main/docs/assets/live-iso-hemvm-window-purge-20261228.png" alt="HemVM running the Hemlin OS live ISO in its native window on a Mac" width="100%">
+<img src="https://raw.githubusercontent.com/PylotLight/hemlin/main/docs/assets/live-iso-hemvm-window-purge-20261228.png" alt="HemVM running Hemlin OS in its native window on a Mac" width="100%">
 
-<sub>HemVM running the [Hemlin OS](https://github.com/PylotLight/hemlin) live ISO in its native window.</sub>
+<sub>HemVM running [Hemlin OS](https://github.com/PylotLight/hemlin) in its native window.</sub>
 
 </div>
 
 <br>
 
-HemVM runs Linux on Apple silicon. Start a VM and use the Docker CLI on your Mac to build and run containers inside it. Kubernetes runs in the same VM and can use images you build there without a registry.
+HemVM is a small, open-source CLI that boots a Linux VM on Apple silicon
+through Apple's Virtualization framework and points your `docker` and
+`kubectl` at it. You don't need Docker Desktop or Lima, and the main path
+doesn't use QEMU.
 
-`hemvm start` boots a signed **Hemlin OS** ARM64 image using Apple Virtualization. Each profile has its own disk, settings, Docker context and Kubernetes cluster. For standalone images or x86_64 live media, use the [native image workflow](docs/native-images.md) or `hemvm load iso`.
+The guest is **[Hemlin OS](https://github.com/PylotLight/hemlin)**, a small,
+signed Linux image built for this job. Docker and k3s run side by side in the
+same VM, so an image you `docker build` is ready for Kubernetes without
+pushing it to a registry.
 
 ## Quick start
 
 ```bash
-brew tap pylotlight/tap
-brew install hemvm e2fsprogs openssl@3
-brew install docker          # the Docker CLI you talk to the guest with
+brew install pylotlight/tap/hemvm
+brew install docker kubectl e2fsprogs openssl@3
 
-hemvm start                  # boot the default guest, connect Docker
-docker --context hemlin run hello-world
-hemvm list                   # see your instances and their state
-hemvm stop
-```
-
-For Kubernetes with automatic context switching, use a build that lists `-k` in `hemvm start --help`. Versions before 0.4.0 predate this feature. See [source tooling](#source-tooling) and the [user guide](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md) for build instructions. Install `kubectl` first.
-
-```bash
-hemvm start -k
-kubectl config current-context  # verify hemlin before deploying
+hemvm start -k               # boot the VM, connect Docker and kubectl
+docker run --rm hello-world
 kubectl get nodes
-kubectl --context hemlin run web --image=nginx
+hemvm stop                   # power off and restore your previous contexts
 ```
 
-`hemvm stop` restores the previous contexts. Use `hemvm start -k --no-activate` to keep your current selections. Docker and k3s share images within the same guest.
+The first start downloads and verifies the signed guest image. Your VM
+keeps its disk across stops. Run `hemvm start` without `-k` for guided
+setup, or `hemvm i` to use the menu.
 
-## Interactive mode
-
-Run `hemvm i`. Homebrew 0.5.6 uses a two-column menu and a 32 GiB default
-disk. The instructions below describe the source build. Use ←/→ to switch
-tabs, ↑/↓ to move and Enter to select. Press `?` for shortcuts or `q` to
-leave the VM running.
-
-- **Virtual machine** lets you review settings, start, check status or stop. Try Stop first. Force stop cuts power and can lose unsaved changes.
-- **Kubernetes** lets you start the VM and wait for the cluster, inspect it or connect kubectl. The first start asks about disk size and other resources. Later starts use the saved settings. Kubernetes runs in the VM even if you leave kubectl pointed elsewhere.
-- **Profiles** lets you create a separate VM, switch the menu to another profile, compare profiles or delete one. Switching the menu leaves your current Docker and kubectl connections alone. Force stop and deletion require typing the action and profile name.
-
-### Give a project its own disk
-
-Choose **Profiles → Create profile** or use a new name with `-p`. To reuse settings, select the source profile and choose **Profiles → Use as template**. You can change the disk size before starting. The new VM gets a fresh disk and keys. Existing files, images and volumes stay with the original profile.
+### Build locally, run in Kubernetes
 
 ```bash
-hemvm -p dev start                               # guided setup
-hemvm -p build start --cpu 4 --memory 8 --disk 100
-hemvm -p dev i --no-activate                     # keep current connections
+docker build -t web:dev .
+kubectl create deployment web --image=web:dev
+kubectl expose deployment web --type=LoadBalancer --port=3080 --target-port=80
+curl http://localhost:3080
 ```
 
-The defaults are **2 shared virtual CPUs, 4 GiB of memory and a 50 GiB sparse disk**. CPU time is shared on demand. Guest memory is fixed at boot and released when you stop the VM. Disk space grows with writes and persists across stops. Choose capacity at creation. You can change CPU and memory on a stopped profile. See the [resource guide](docs/resource-model.md).
+Docker and k3s use the same image store. Kubernetes finds `web:dev` locally
+without a registry. TCP LoadBalancer services appear on your Mac's
+`localhost` at their service port within a few seconds.
 
-Both setups include Docker and Kubernetes. Choose the web portal if you want to manage network storage in a browser. For scripts use `--preset runtime` for the standard setup or `--preset reference` to include the portal.
+## Why HemVM
 
-After `hemvm start -k` or `hemvm cluster connect`, TCP LoadBalancer services
-use their service port on Mac loopback. For example, access an HTTP service
-on port 3080 at `http://localhost:3080`. Allow a few seconds for changes.
-The VM supervisor manages these listeners until the VM stops.
-If another app owns a port, use `hemvm cluster forward 3080 13080` for an explicit alternative.
-
-### Copy a stopped VM (development builds)
-
-Use `hemvm -p dev clone dev-copy` on APFS to copy the disk and its contents.
-Choose an unused name. A booted source requires a guest with cluster controls.
-The copy has its own disk UUID, ports, SSH keys, machine ID, Docker engine ID
-and a fresh Kubernetes cluster. Start it once with `hemvm -p dev-copy start -k`.
-The clone includes application data and stored secrets. For a clean environment
-use **Profiles → Use as template** instead.
-
-### Run Docker without k3s (development builds)
-
-These commands need a newer guest and signed workload package than 0.4.1.
-Use `hemvm -p dev start --docker-only` to skip Kubernetes for one boot.
-Use `hemvm -p dev restart -k` to bring Kubernetes back. The standard startup
-continues to run both services.
-
-To erase a cluster, stop the VM first and repeat the profile name to confirm.
-`hemvm -p dev cluster reset dev` starts a fresh cluster. `hemvm -p dev cluster delete dev`
-starts Docker alone. Both remove Kubernetes containers, objects and credentials
-from the guest. They keep the VM disk, Docker images and Docker volumes. The guest
-moves local-path storage to a separate directory under `/var/lib` and reports
-the path as `HEMLIN_RETAINED_STORAGE` in the supervisor log. Back up workloads
-first. The new cluster does not reclaim these volumes automatically.
-
-### Share one project with a VM (development builds)
-
-Use a Hemlin guest built with project sharing support. The 0.4.1 candidate
-predates this feature. HemVM refuses the request on older guests.
-
-```sh
-HEMVM_PROJECT="$PWD" hemvm -p dev start -k
-docker run --rm --mount type=bind,src=/run/project,dst=/src,readonly busybox ls /src
-```
-
-The selected directory appears at `/run/project` for this boot. The default
-is read-only. Kubernetes pods can use the same path as a `hostPath` volume.
-Stop the VM and start it without the variable to detach the directory.
-Set `HEMVM_PROJECT_MODE=rw` alongside `HEMVM_PROJECT` only if you trust
-the guest and its workloads to change or delete files on the Mac. Share
-a dedicated project directory without credentials. HemVM leaves ownership
-and file modes unchanged. Run `bun tests/project-vz.ts` with a compatible
-image to exercise both access modes on a disposable profile.
-
-## What it does
-
-| Feature | What you get |
+| | |
 |---|---|
-| **One-command VMs** | `hemvm start` boots a managed ARM64 guest (2 CPUs, 4 GiB RAM, 50 GiB sparse disk by default) and connects Docker. `status`, `restart` and `stop` do exactly what they say. |
-| **Docker, ready to use** | The `docker` CLI on your Mac talks straight to the guest — `docker run`, `docker build`, `docker ps`, no extra setup after start. |
-| **Kubernetes (k3s)** | Docker and k3s share images. `hemvm cluster up` waits for the node and connects kubectl. `cluster status` shows nodes, pods and services. |
-| **Multiple instances** | Run separate VMs with `-p NAME`. Each has its own disk, home and Docker context. `hemvm list` shows them all. |
-| **A shell, when you want one** | `hemvm ssh` opens a key-only SSH session in the guest; `ssh-config` prints a ready-to-use config block. |
-| **Try an OS image directly** | `hemvm load iso` boots a verified x86_64 live ISO to a console. On Apple silicon, run `hemvm load native --images /path/to/hemlin/bin/nas-full` with a fresh [Hemlin build](https://github.com/PylotLight/hemlin/blob/main/docs/targets.md). Open the printed portal URL after the SSH tunnel is ready. |
-| **Health checks & logs** | `hemvm doctor` validates host prerequisites and guest health; `hemvm logs` collects launch logs and crash reports in one place. |
-| **Sensible defaults, explicit deletes** | Stopping a guest keeps its disk and data. `delete` is a separate, deliberate step — uninstalling HemVM never touches guest data. |
+| **Native and small** | A dedicated launcher boots the guest kernel directly through Apple Virtualization. There's no background desktop app. |
+| **One image store** | Docker and k3s share images. Build with `docker`, deploy with `kubectl`, no `docker push`. |
+| **Contexts follow the VM** | `start` switches your Docker and kubectl contexts to the VM. `stop` switches them back. Use `--no-activate` to leave them alone. |
+| **Services on localhost** | TCP `LoadBalancer` services are forwarded to `127.0.0.1` automatically. `hemvm cluster forward` covers everything else. |
+| **Isolated profiles** | Use `-p NAME` for a separate VM with its own disk, SSH keys, ports, Docker context and cluster. |
+| **Signed, verified guest** | Guest images are Ed25519-signed and checked against SHA-256 manifests. HemVM won't boot a mismatched image. |
+| **Your data stays put** | `stop` keeps the disk. `delete` is a separate step. `brew uninstall` never touches guest data. |
+| **Optional NAS portal** | `--preset reference` adds Hemlin's web portal for users, disks and shares. |
+
+## Everyday commands
+
+| Command | What it does |
+|---|---|
+| `hemvm start [-k]` | Create or resume the VM and connect Docker (with `-k`, also wait for k3s and connect kubectl) |
+| `hemvm i` | Interactive menu for VMs, Kubernetes and profiles |
+| `hemvm status` · `hemvm list` | Show one instance or all of them |
+| `hemvm ssh` · `hemvm shell` | Key-only SSH into the guest |
+| `hemvm cluster status` | Nodes, pods and services |
+| `hemvm cluster forward 8080 18080` | Forward a guest TCP port to Mac loopback |
+| `hemvm doctor` · `hemvm logs` | Health checks, launch logs and crash reports |
+| `hemvm stop [-f]` · `hemvm restart` | Graceful shutdown (or force power-off) and restart |
+| `hemvm -p SRC clone DST` | Copy a stopped VM on APFS into a new profile with fresh keys |
+| `hemvm delete NAME` | Remove a stopped instance and its disk |
+
+Run `hemvm VERB -h` for help on any command.
+
+### Profiles and sizing
+
+```bash
+hemvm -p build start --cpu 4 --memory 8 --disk 100
+hemvm -p build status
+hemvm list
+```
+
+New VMs default to **2 shared vCPUs, 4 GiB of memory and a 50 GiB sparse
+disk**. The disk only uses the space you write. You can change CPU and
+memory while a VM is stopped. Disk size and preset are fixed when you
+create the VM. See the [resource guide](docs/resource-model.md).
+
+### Interactive mode
+
+`hemvm i` opens a full-screen menu. Use ←/→ to switch tabs, ↑/↓ to move and
+Enter to select. Press `?` for shortcuts. Press `q` to quit and leave the VM
+running.
+
+- **Virtual machine** lets you review settings, start, check status and stop.
+  Force stop asks you to type a confirmation.
+- **Kubernetes** lets you start the cluster, inspect it or connect kubectl.
+- **Profiles** lets you create, switch, compare and delete VMs, or use one
+  as a template for a new VM.
 
 ## How it works
 
-For the standalone ARM64 images, see [signed bundles and native boot](docs/native-images.md).
-The runtime image starts Docker and k3s together. The separate nas-full image serves the portal.
-
 ```
 your Mac
-└── hemvm (this CLI)
-    └── hemvm-vm (Apple Virtualization)
-        └── Hemlin OS ARM64 (signed v2 bootstrap + Thorn seed)
-            ├── Docker engine   ── your docker CLI talks to this
-            ├── k3s cluster     ── connect kubectl via `hemvm start -k`
-            └── Hemlin portal   ── optional, via `HEMVM_PRESET=reference`
+└── hemvm                    CLI: profiles, contexts, forwarding
+    └── hemvm-vm             launcher on Apple Virtualization.framework
+        └── Hemlin OS ARM64  signed bootstrap + persistent state disk
+            ├── Docker engine   ← your docker CLI
+            ├── k3s             ← your kubectl
+            └── Hemlin portal   ← optional (--preset reference)
 ```
 
-- **Managed instances** boot signed Hemlin OS directly on Apple Virtualization (`~/.hemlin-vm/<instance>`), with zero Fedora or Lima dependency.
-- **Standalone images** use the native launcher for ARM64 bundles and QEMU for x86_64 live media. These are separate from managed instances.
-- **Your data persists on disk.** Each instance keeps its state disk across restarts. `stop` disconnects and powers off; nothing is thrown away until you run `delete`.
-- **Local execution.** Setup can download guest images, tools and packages. The running guest needs no cloud control plane.
+- **Signed boot chain.** HemVM downloads a signed Hemlin OS bootstrap,
+  verifies it and writes the services to a per-profile state disk on the
+  first boot. Later boots reuse that disk.
+- **Per-profile everything.** Each profile has its own disk, SSH keys, port
+  block, Docker context and kubeconfig entry. Run `hemvm profiles` to list them.
+- **Runs locally.** Setup downloads images and packages. The running VM
+  needs no cloud service or account.
+- **Written in [Blood](https://blood-lang.org).** The CLI is written in
+  Blood, the launcher in Objective-C. Guest packages come from the Thorn
+  package manager.
 
 ## Install
 
-Install the Apple silicon CLI from the [PylotLight tap](https://github.com/PylotLight/homebrew-tap).
-
 ```bash
 brew install pylotlight/tap/hemvm
+brew install docker kubectl e2fsprogs openssl@3
 hemvm --version
 ```
 
-The binary formula verifies the download and installs the CLI, native launcher, shell completions and man page. Thorn is linked into the CLI. Running `hemvm pkg` needs no SDK setup. Recipes can still download or compile the packages you request.
-
-Install `docker`, `openssl@3` and `e2fsprogs` for managed VMs and `kubectl` for Kubernetes. The first start downloads the guest image and services.
-
-**Building from source** requires Blood 0.0.26, CMake and the native dependencies pinned in Thorn.
-
-```bash
-brew install anomalyco/tap/blood cmake openssl@3 xz zstd
-blood toolchain install 0.0.26
-blood run bootstrap.blood
-blood run tools -- build cli
-bin/hemvm native build
-```
-
-**Maintainers** can run `blood run tools -- clean-archive dist` from a committed checkout to build and verify the binary archive. Upload the archive and checksum together, check the release digest against the formula and test the actual Homebrew install before announcing the release.
+You need **Apple silicon and macOS 15 or later**. The formula installs the
+CLI, the native launcher, shell completions and a man page. To build from
+source, see [docs/development.md](docs/development.md).
 
 ## FAQ
+
+<details>
+<summary><b>How is this different from Docker Desktop, OrbStack or Colima?</b></summary>
+
+<br>
+
+They all run Linux in a VM. HemVM differs in a few ways:
+
+- **Purpose-built guest.** It boots its own small, signed, read-only OS
+  image instead of a general-purpose distro.
+- **Docker and Kubernetes together.** k3s is on by default and shares
+  Docker's image store.
+- **Open source, MIT.** It's a CLI only.
+
+It's also much younger. OrbStack and Docker Desktop are polished,
+mature products. If you need seamless Mac folder sharing today, use them
+(see below).
+
+</details>
+
+<details>
+<summary><b>Can I mount my Mac folders into containers?</b></summary>
+
+<br>
+
+Not yet in the released build. `docker run -v` paths refer to the VM's
+filesystem. You can copy files in with `docker cp` or over `hemvm ssh`, or
+build images from a local context with `docker build`. Opt-in sharing of a
+project directory is in development
+([details](docs/development.md#share-one-project-with-a-vm)).
+
+</details>
+
+<details>
+<summary><b>Can I run linux/amd64 images?</b></summary>
+
+<br>
+
+The guest is native ARM64 running **Hemlin OS 0.4.1**, which enables
+Rosetta translation for `linux/amd64` containers. The Kubernetes node
+still reports `arm64`, so an `amd64` node selector won't match it.
+
+</details>
 
 <details>
 <summary><b>Does it work on an Intel Mac?</b></summary>
 
 <br>
 
-Lifecycle guests are native arm64 VMs, so they need Apple silicon. On any Mac you can still try the guest OS itself: `hemvm load iso` boots the x86_64 Hemlin OS live ISO under QEMU (emulated, so slower) in a native window or headless.
+Managed VMs are native ARM64 and need Apple silicon. On any Mac you can
+still boot the x86_64 Hemlin OS live ISO under QEMU with `hemvm load iso`,
+but it's emulated and slower.
 
 </details>
 
 <details>
-<summary><b>Do I also need Docker Desktop?</b></summary>
+<summary><b>Do I need Docker Desktop?</b></summary>
 
 <br>
 
-No. HemVM provides the engine; you only need the `docker` CLI (`brew install docker`). No Docker Desktop subscription or background app required.
-
-</details>
-
-<details>
-<summary><b>Is Kubernetes included?</b></summary>
-
-<br>
-
-Yes. Kubernetes runs on the same guest as Docker. `hemvm cluster up` waits for the cluster to be ready and connects kubectl. Images pulled or built locally are available to the cluster without pushing them to a registry.
-
-</details>
-
-<details>
-<summary><b>Can I run more than one guest?</b></summary>
-
-<br>
-
-Yes. Select a profile with `-p NAME` or `HEMVM_INSTANCE`. Use `hemvm list` to compare profiles. In `hemvm i`, the Profiles tab lets you create a fresh VM or reuse another profile’s settings.
+No. HemVM provides the engine. You only need the `docker` CLI
+(`brew install docker`).
 
 </details>
 
@@ -228,68 +225,48 @@ Yes. Select a profile with `-p NAME` or `HEMVM_INSTANCE`. Use `hemvm list` to co
 
 <br>
 
-Each instance's disk and state live in that instance's own home folder under your home directory, outside the app. `brew uninstall hemvm` removes only the CLI and its launcher — guest files are never deleted by an uninstall. Deleting a guest is `hemvm delete NAME` after stopping it.
+Each profile keeps its disk and state in its own folder in your home
+directory (`hemvm profiles` lists them). `brew uninstall hemvm` removes only
+the CLI and launcher. To delete a VM, run `hemvm delete NAME` after stopping it.
 
 </details>
 
 <details>
-<summary><b>What if something won't start?</b></summary>
+<summary><b>Something won't start. What now?</b></summary>
 
 <br>
 
-Run `hemvm doctor` first — it checks host prerequisites and guest health and reports what's wrong. `hemvm logs` gathers launch logs and macOS crash reports for the failing instance.
+Run `hemvm doctor` first. It checks host prerequisites and guest health.
+Run `hemvm logs` to collect launch logs and macOS crash reports for the
+instance. Then [open an issue](https://github.com/PylotLight/hemvm/issues)
+with the output.
 
 </details>
 
+## Project status
+
+HemVM is **early (0.x)**. It's used daily for local Docker and k3s
+development, but expect rough edges and breaking changes between minor
+versions. These areas are still being tested or built:
+
+- Mac folder sharing
+- Docker Compose projects with published ports
+- Host DNS and VPN access
+- Sleep and wake
+
+See the [readiness review](docs/readiness.md) for details. Bug reports and
+feedback are very welcome.
+
 ## Documentation
 
-See the [HemVM and Hemlin readiness review](docs/readiness.md) for the Mac
-portal test, smaller k3s profiles and the steps from an AMD64 ISO to a NAS install.
-
-User-facing docs live with the OS in [PylotLight/hemlin](https://github.com/PylotLight/hemlin):
-
-- **[Full User Guide (Hemlin & HemVM)](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md)** — install, daily Docker/k3s workflow, context switching, Thorn packages, and dynamic OS presets
-- [Hemlin OS](https://github.com/PylotLight/hemlin) — standalone guest images and bootstrap presets
-- [How the stack fits together](https://github.com/PylotLight/hemlin/blob/main/docs/full-stack.md) and the [full-stack inventory](https://github.com/PylotLight/hemlin/blob/main/docs/full-stack-inventory.md)
-- [End-to-end containers → Kubernetes proof](https://github.com/PylotLight/hemlin/blob/main/docs/e2e.md) · [Instances](https://github.com/PylotLight/hemlin/blob/main/docs/instances.md)
-- [Status & open gates](https://github.com/PylotLight/hemlin/blob/main/docs/status.md) · [Blockers](https://github.com/PylotLight/hemlin/blob/main/docs/blockers.md)
-
-### Source tooling
-
-On a fresh checkout, run `blood run bootstrap.blood` to stage Thorn before loading the workspace. The vendor build needs its native dependency cache or network access. For an existing checkout, [refresh the SDK for Blood 0.0.26](docs/blood-0.0.26-upgrade.md).
-Run `blood run tools -- --help` from the checkout root. For repeated use, run
-`(cd tools && blood build -o ../bin/hemvm-tools)` and invoke
-`bin/hemvm-tools` with the same arguments. The CI command builds this binary
-for the offline fixtures. Run `blood run tools -- ci --strict blood-tools docker-mock workspace-mock lima-offline cli-lifecycle`
-to test without a running guest. See [signed bundles](docs/native-images.md)
-for the signing and acquisition commands.
-
-Use Bun and TypeScript for new test harnesses. Keep the test suite free of Python dependencies.
-Run `bun tests/pkg-store.ts bin/hemvm` to check the offline package lifecycle.
-On hosts that cannot launch Thorn's build sandbox, append `--unpack` to run
-the cache, sync, rollback and garbage collection checks using local archives.
-
-### Verify Intel images on a native VM
-
-Use a fresh profile and a guest release with Rosetta support. The live test
-needs Docker, kubectl, curl and access to the BusyBox image. From the checkout,
-run the following with an unused profile name.
-
-```bash
-bin/hemvm -p arch-check start -k --no-activate
-HEMVM_INSTANCE=arch-check blood run tools -- ci --strict k3s
-bin/hemvm -p arch-check stop
-```
-
-The test uses the profile's Docker socket and kubeconfig. It builds ARM64 and
-AMD64 images, checks each architecture in Docker and deploys each image to
-Kubernetes without pulling it again. Each service must return the run's unique
-identifier and the expected architecture over Mac loopback. The test removes
-its own namespace and tagged images unless you set `K3S_KEEP=1`. Stopping the
-VM keeps its profile and disk.
-
-<sub>Development: build from source with `blood run tools -- build cli` (needs Blood 0.0.26, see Install), run `bin/hemvm --help`, and see this repo's `cli/`, `vm/` and `tests/` for the implementation. The full developer docs — build matrices, qualification runbooks, naming and migration records — live in the [hemlin repo's docs](https://github.com/PylotLight/hemlin/tree/main/docs).</sub>
+- [Hemlin & HemVM user guide](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md):
+  daily Docker and k3s workflow, contexts, Thorn packages and presets
+- [Resource model](docs/resource-model.md) · [Signed bundles and native boot](docs/native-images.md)
+- [Developing HemVM](docs/development.md): source builds, unreleased
+  features, test harnesses and releases
+- [Hemlin OS](https://github.com/PylotLight/hemlin): the guest OS, x86_64
+  images and the NAS portal
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

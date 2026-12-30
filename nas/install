@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+die() { echo "Refusing install: $*" >&2; exit 1; }
+mode=$(cat /run/nas-mode)
+if [ "${1:-}" = --menu ]; then
+    [ "$mode" = install ] || exit 0
+    set --
+fi
+case "$mode" in live|install) ;; *) die "boot from the installer first" ;; esac
+[ "$(cat /sys/class/dmi/id/product_name)" = HemVM-NAS ] || die "VM only"
+guard() {
+    [ -b /dev/vda ] && [ "$(cat /sys/block/vda/serial)" = HEMVM-SYSTEM ] || die "wrong serial"
+    [ "$(cat /sys/block/vda/ro)" = 0 ] && [ "$(cat /sys/block/vda/queue/logical_block_size)" = 512 ] || die "wrong disk type"
+    [ "$(cat /sys/block/vda/size)" -ge 4194304 ] || die "minimum size 2 GiB"
+    for f in /sys/block/vda/holders/* /sys/block/vda/*/partition; do
+        [ ! -e "$f" ] || die "disk is already in use or partitioned"
+    done
+    if grep -q '^/dev/vda' /proc/mounts /proc/swaps; then die "mounted disk"; fi
+    if blkid -p /dev/vda; then die "existing signature"; else [ "$?" = 2 ] || die "probe failed"; fi
+}
+guard
+cd /mnt
+sha256sum -c SHA256SUMS
+lsblk -o NAME,SIZE,RO,TYPE,SERIAL
+echo 'Target HEMVM-SYSTEM (/dev/vda) only. GPT: 96 MiB EFI, 512 MiB each A/B, remaining space for state.'
+[ "${1:-}" != plan ] || exit 0
+[ "$#" = 0 ] || die "usage: hemlin-install [plan]"
+printf 'Type INSTALL HEMVM-SYSTEM to partition this virtual SSD: '
+read -r answer
+[ "$answer" = 'INSTALL HEMVM-SYSTEM' ] || die "cancelled"
+guard
+sfdisk --wipe never /dev/vda <<EOF
+label: gpt
+size=96MiB, type=U, name=HEMLIN-EFI
+size=512MiB, type=L, name=HEMLIN-A
+size=512MiB, type=L, name=HEMLIN-B
+type=L, name=HEMLIN-STATE
+EOF
+for n in 1 2 3 4; do [ -b "/dev/vda$n" ] || die "missing partition"; done
+for n in 2 3; do
+    dd if=root.sfs of="/dev/vda$n" bs=1M conv=fsync
+    head -c "$(wc -c <root.sfs)" "/dev/vda$n" | cmp - root.sfs
+done
+mkdir -p /run/state /run/efi
+mke2fs -q -t ext4 -L HEMLIN-STATE /dev/vda4
+mount /dev/vda4 /run/state
+echo A >/run/state/default
+cp SHA256SUMS /run/state/hemvm-installed
+umount /run/state
+dd if=esp.img of=/dev/vda1 bs=1M conv=fsync
+mount -t vfat /dev/vda1 /run/efi
+cp system.conf /run/efi/limine.conf
+cmp system.conf /run/efi/limine.conf
+test -s /run/efi/EFI/BOOT/BOOTX64.EFI
+umount /run/efi
+sync
+echo 'HEMLIN_STAGED - power off and boot without USB'

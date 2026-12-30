@@ -86,7 +86,7 @@ fn native_k3s_dir() -> str needs { std.sys.Env } fails { std.sys.IoError } {
     hemlin.boot.require(valid_name(name), "Invalid HemVM profile")?
     let home = home_dir()
     hemlin.boot.require(home.starts_with("/"), "Expected an absolute HOME")?
-    "$home/.hemlin-vm/$name"
+    "$home/.hemvm/$name"
 }
 
 fn stage_plan(name: str, ctx: Context) -> Plan needs {
@@ -172,6 +172,9 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
             "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "lima-offline" {
+        if !std.sys.Fs.exists("$root/vm/lima.yaml")? {
+            return skip_plan("Lima/vm/lima.yaml removed in v0.5.0")
+        }
         let steps: Vec<Step> = Vec.new()
         if std.sys.Fs.exists("$root/tools/lima_offline_tests.blood")? {
             steps.push(step_env(["blood", "test", "hemvm.tools", "--tag", "lima-offline"],
@@ -200,16 +203,22 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
     }
     if name == "cli-lifecycle" {
         if !std.sys.Fs.exists("$root/cli")? { return skip_plan("no lifecycle CLI in this checkout") }
-        let build: Vec<str> = ["blood", "build", "--release"]
-        for flag in build_release_flags() { build.push(flag.clone()) }
-        build.push("-o")
-        build.push("../bin/hemlin-tests")
-        return plan_of([verb(tools, ["build", "cli"]),
-            step(["blood", "lint"], "$root/tests"),
-            step(build, "$root/tests"),
-            step(["bin/hemlin-tests", "cli"], root),
-            step_env(["blood", "test", "hemvm.tools", "--tag", "vm-transport"],
-                "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
+        let steps: Vec<Step> = [
+            verb(tools, ["build", "cli"]),
+            step(["bun", "test", "tests/context.test.ts", "tests/interactive.test.ts", "tests/vm.test.ts"], root),
+        ]
+        if std.sys.Fs.exists("$root/vm/lima.yaml")? {
+            let build: Vec<str> = ["blood", "build", "--release"]
+            for flag in build_release_flags() { build.push(flag.clone()) }
+            build.push("-o")
+            build.push("../bin/hemlin-tests")
+            steps.push(step(["blood", "lint"], "$root/tests"))
+            steps.push(step(build, "$root/tests"))
+            steps.push(step(["bin/hemlin-tests", "cli"], root))
+            steps.push(step_env(["blood", "test", "hemvm.tools", "--tag", "vm-transport"],
+                "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"]))
+        }
+        return plan_of(steps)
     }
     if name == "instances" {
         let home = guest_home()

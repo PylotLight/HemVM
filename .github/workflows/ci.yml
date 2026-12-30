@@ -55,7 +55,7 @@ jobs:
         # missing (no live guest, no Hemlin OS image), so the offline half
         # of the suite gates pushes and the guest stages fill in on a
         # self-hosted macOS runner. Exit code follows real failures only.
-        run: blood run tools -- ci --strict blood-tools blood-cli blood-boot docker-mock workspace-mock lima-offline native-vm cli-lifecycle
+        run: blood run tools -- ci --strict blood-tools blood-cli blood-boot docker-mock workspace-mock native-vm cli-lifecycle
 
   # Release gate (0.4.0 lesson): the matrix above runs in a checkout
   # that already carries generated thorn/sdk, which masked the fact

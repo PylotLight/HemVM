@@ -15,7 +15,7 @@ const [preset, , , , , generation] = args;
 assert(args.length === 6 && ["runtime", "reference"].includes(preset), "Expected preset, images, seed, trusted DER and two pins");
 const cli = process.env.HEMVM_TEST_CLI || join(import.meta.dir, "../bin/hemvm");
 const home = mkdtempSync(join(tmpdir(), "hemvm-dhcp-"));
-const source = join(home, ".hemlin-vm", "source");
+const source = join(home, ".hemvm", "source");
 
 async function boot(work: string, seed: boolean, subnet: string, mode = "") {
   const device = readFileSync(join(work, "device"), "utf8").trim();
@@ -77,7 +77,7 @@ try {
   const first = await boot(source, true, "10.0.2");
   unlinkSync(join(source, "seed.ext4"));
   if (clone) {
-    const copy = join(home, ".hemlin-vm", "copy");
+    const copy = join(home, ".hemvm", "copy");
     const debugfs = Bun.which("debugfs") || "/opt/homebrew/opt/e2fsprogs/sbin/debugfs";
     function inspect(dir: string, command: string, write = false) {
       const result = Bun.spawnSync([debugfs, ...(write ? ["-w"] : []), "-R", command, "state.ext4"], { cwd: dir });

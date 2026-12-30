@@ -162,7 +162,7 @@ priv fn agent_info(args: Vec<str>) needs { std.sys.Stdio, std.sys.Process, std.s
         .Some(name) => name,
         .None => fail invalid("HEMVM_INSTANCE and HEMLIN_INSTANCE disagree"),
     }
-    if !valid_name(instance.clone()) { fail invalid("Invalid HemVM instance name") }
+    if !valid_vm_name(instance.clone()) { fail invalid("Invalid HemVM instance name") }
     let home = std.sys.Env.var("HOME").unwrap_or("")
     if home.is_empty() { fail invalid("HOME is not set") }
     let _ = instance

@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
                 fail(@"expected an absolute project directory");
             NSString *directory = @(canonical);
             NSString *home = NSHomeDirectory().stringByResolvingSymlinksInPath;
-            NSString *store = [home stringByAppendingPathComponent:@".hemlin-vm"];
+            NSString *store = [home stringByAppendingPathComponent:@".hemvm"];
             if ([home isEqualToString:directory] || [home hasPrefix:[directory stringByAppendingString:@"/"]] ||
                 [directory isEqualToString:store] || [directory hasPrefix:[store stringByAppendingString:@"/"]])
                 fail(@"choose a project directory outside the VM store, not your home or its ancestors");

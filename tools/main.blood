@@ -177,7 +177,7 @@ fn source_vm(root: str, args: Vec<str>) -> u8 needs {
 } fails { std.sys.IoError, std.Malformed } {
     let home = home_dir()
     if !home.starts_with("/") || home == "/" { return 2u8 }
-    let lock = "$home/.hemlin-vm.lock"
+    let lock = "$home/.hemvm.lock"
     let verb = ""
     let skip = false
     for arg in args {
