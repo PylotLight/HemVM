@@ -101,6 +101,7 @@ pub fn ready(log: str, marker: str, blood: bool, runtime: bool) -> bool fails { 
     for i in 0..(lines.len() - 1u64) {
         let line = lines[i]
         if line == "HEMLIN_WORKLOADS_FAILED" { fail invalid("Workload startup failed") }
+        if line == "HEMLIN_PROJECT_FAILED" { fail invalid("Guest could not mount the project directory") }
         if line == marker {
             if next < required.len() {
                 let missing = required[next]

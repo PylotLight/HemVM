@@ -77,18 +77,16 @@ fn guest_image_present(root: str) -> bool needs { std.sys.Env, std.sys.Fs, std.s
     exit_ok(out)
 }
 
-// The k3s stray-namespace prune (ci.sh's pre-stage leg): an interrupted
-// earlier run can leave a hemlin-test-* namespace behind; its svclb pods
-// hold the LoadBalancer hostPorts, so a fresh service would stay
-// EXTERNAL-IP <pending>.
-fn k3s_prune() needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let config = std.text.concat(guest_home(), "/hemlin/kubeconfig")
-    let names = hemlin.boot.capture(["kubectl", "--kubeconfig", config.clone(), "get", "namespaces", "-o", "name"])?
-    for name in names.lines() {
-        if name.starts_with("namespace/hemlin-test-") {
-            let _ = hemlin.boot.capture(["kubectl", "--kubeconfig", config.clone(), "delete", name.clone(), "--timeout=60s"])?
-        }
+// The native supervisor publishes both clients in the selected profile.
+fn native_k3s_dir() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let name = match instance_pick() {
+        .Ok(value) => value,
+        .Conflict(a, b) => fail hemlin.boot.invalid("$a and $b disagree"),
     }
+    hemlin.boot.require(valid_name(name), "Invalid HemVM profile")?
+    let home = home_dir()
+    hemlin.boot.require(home.starts_with("/"), "Expected an absolute HOME")?
+    "$home/.hemlin-vm/$name"
 }
 
 fn stage_plan(name: str, ctx: Context) -> Plan needs {
@@ -332,16 +330,13 @@ fn stage_plan(name: str, ctx: Context) -> Plan needs {
             "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "k3s" {
-        if !k3s_ready()? || !std.sys.Fs.exists("$root/tools/k3s_tests.blood")? {
-            return skip_plan("guest hemlin/k3s not ready, or no k3s test here")
+        let work = native_k3s_dir()?
+        if !have("docker") || !have("kubectl") || !have("curl") ||
+            !std.sys.Fs.exists("$work/docker.sock")? || !std.sys.Fs.exists("$work/kubeconfig")? {
+            return skip_plan("need docker, kubectl, curl and a running native VM at $work")
         }
-        let steps: Vec<Step> = Vec.new()
-        if have("kubectl") {
-            k3s_prune()?
-        }
-        steps.push(step_env(["blood", "test", "hemvm.tools", "--tag", "k3s"],
-            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"]))
-        return plan_of(steps)
+        return plan_of([step_env(["blood", "test", "hemvm.tools", "--tag", "k3s"],
+            "$root/tools", ["BLOOD_NO_VERDICT_CACHE=1"])])
     }
     if name == "e2e" {
         if !k3s_ready()? || !std.sys.Fs.exists("$root/tools/e2e_tests.blood")? {

@@ -174,19 +174,22 @@ test("start, start -k, cluster connect, stop and delete manage Docker and kubect
         cwd: home, env: env as Record<string, string>, stdin: Buffer.from(input), timeout: 15000,
       });
 
-    const preview = menu("bad command\n10\nreset other\ncluster delete\nno\n11\ndelete dev\nq\n", "-p", "dev");
+    const preview = menu("bad command\nf\nforce other\n12\nno\n10\ncluster delete\nq\n", "-p", "dev");
     expect(preview.exitCode).toBe(0);
     expect(preview.stdout.toString()).toContain("hemvm [dev]");
     expect(preview.stdout.toString()).toContain("Unknown command");
     expect(preview.stdout.toString().match(/Cancelled/g)).toHaveLength(2);
-    expect(preview.stderr.toString()).toContain("hemvm stop && hemvm delete dev && hemvm start -k");
+    expect(preview.stderr.toString()).toContain("hemvm -p dev cluster reset dev");
+    expect(preview.stderr.toString()).toContain("hemvm -p dev cluster delete dev");
+    expect(preview.stderr.toString()).not.toContain("hemvm delete dev");
+    expect(preview.stderr.toString()).toContain("cluster-reset failed (exit 1)");
     expect(preview.stderr.toString()).toContain("cluster-delete failed (exit 1)");
     expect(menu("q\n", "--disk").exitCode).toBe(2);
     expect(menu("q\n", "-p", "../bad").exitCode).toBe(2);
     expect(menu("x".repeat(257) + "\n").exitCode).toBe(2);
 
     const keys = await terminal(["-p", "dev", "i", "--no-activate"], [
-      ["HemVM · dev", "\x1b[C"], ["6  cluster status", "\r"],
+      ["HemVM · dev", "\x1b[C"], ["Cluster status", "\r"],
       ["Press any key", "\r"], ["no-activate", "12\r"],
       ["Delete VM instance", "\r"], ["delete dev", "no\r"],
       ["Cancelled.", "12\r"], ["Delete VM instance", "\r"],

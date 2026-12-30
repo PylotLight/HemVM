@@ -8,6 +8,11 @@ static struct archive *reader(void) {
     archive_read_support_filter_bzip2(a);
     archive_read_support_filter_xz(a);
     archive_read_support_filter_zstd(a);
+#ifndef _WIN32
+    // Static glibc lacks C.UTF-8, so keep raw tar pathname bytes instead of
+    // letting libarchive fail UTF-8 -> C locale conversion on source archives.
+    archive_read_set_format_option(a, "tar", "hdrcharset", "BINARY");
+#endif
     return a;
 }
 static int safe(const char *p) {
@@ -80,10 +85,21 @@ static int seen_add(struct seen *s, const char *rel, int dir) {
     s->len++;
     return 0;
 }
+#ifndef _WIN32
+static int locale_warn(struct archive *a, struct archive_entry *e) {
+    const char *err = archive_error_string(a);
+    return err && strstr(err, "can't be converted from ") && strstr(err, "to current locale") &&
+           archive_entry_pathname(e);
+}
+#endif
 static int extract(struct archive *a, const char *dest, int mode, const char *prefix, struct seen *seen, char **top) {
     struct archive_entry *e;
     int rc, count = 0;
-    while ((rc = archive_read_next_header(a, &e)) == ARCHIVE_OK) {
+    while ((rc = archive_read_next_header(a, &e)) == ARCHIVE_OK
+#ifndef _WIN32
+           || (rc == ARCHIVE_WARN && locale_warn(a, e))
+#endif
+    ) {
         const char *name = archive_entry_pathname(e);
         if (!safe(name))
             return fail("invalid archive path: %s", name);

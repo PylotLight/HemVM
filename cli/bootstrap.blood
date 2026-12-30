@@ -187,7 +187,7 @@ priv fn service_policy(lock: SeedLock, preset: str) fails { std.sys.IoError } {
     }
 }
 
-priv fn build_bootstrap_state(work: str, preset: str, generation: str, disk: str)
+priv fn build_bootstrap_state(work: str, preset: str, generation: str, disk: str, state: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     new_client(work)?
     let device = file_hash("$work/client.pub")?
@@ -202,7 +202,7 @@ priv fn build_bootstrap_state(work: str, preset: str, generation: str, disk: str
     // Keep only the authenticated lock for portal asset checks after seed removal.
     std.sys.Fs.copy_file("$work/seed/deployment.lock", "$work/qualified.lock")?
     require(disk.ends_with("G") && size_valid(disk.strip_suffix("G") ?? "", 8, 4096), "Invalid disk size")?
-    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", "$work/state.ext4", disk.clone()])?
+    let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/enroll", state.clone(), disk.clone()])?
     let _ = capture([e2tool("mke2fs"), "-q", "-F", "-t", "ext4", "-d", "$work/seed", "$work/seed.ext4", "1G"])?
 }
 
@@ -218,12 +218,12 @@ priv fn qualify_bootstrap(args: Vec<str>)
     let lock = stage_bootstrap(args[3], args[4], pins, work)?
     service_policy(lock, preset)?
     let generation = pins.generation
-    build_bootstrap_state(work, preset, generation, "32G")?
+    build_bootstrap_state(work, preset, generation, "32G", "$work/state.ext4")?
     let token = capture(["openssl", "rand", "-hex", "12"])?.trim()
-    native_boot(work, preset, true, "seed", token)?
+    native_boot(work, preset, true, "seed", token, "")?
     std.sys.Fs.remove("$work/seed.ext4")?
     std.sys.Fs.remove_tree("$work/seed")?
-    native_boot(work, preset, true, "verify", token)?
+    native_boot(work, preset, true, "verify", token, "")?
     say("Verified $preset generation $generation across seedless restart")?
 }
 
@@ -258,8 +258,12 @@ priv fn enroll_bootstrap(args: Vec<str>)
     for name in ["Image", "rootfs.ext2", "state.ext4", "seed.ext4", "client", "preset", "schema"] {
         require(!std.sys.Fs.exists("$work/$name")?, "Bootstrap instance already exists. Choose a fresh --instance directory")?
     }
-    build_bootstrap_state(tmp, preset, pins.generation, "${read_settings(work)?.disk}G")?
-    for name in ["Image", "rootfs.ext2", "state.ext4", "seed.ext4", "client",
+    // Stage on the destination volume. A byte copy can expand a sparse disk.
+    let staging = capture(["mktemp", "-d", "$work/.state.XXXXXXXX"])?.trim()
+    defer clean(staging)
+    build_bootstrap_state(tmp, preset, pins.generation, "${read_settings(work)?.disk}G", "$staging/state.ext4")?
+    std.sys.Fs.rename("$staging/state.ext4", "$work/state.ext4")?
+    for name in ["Image", "rootfs.ext2", "seed.ext4", "client",
                  "qualified.lock", "device", "generation", "preset", "schema"] {
         std.sys.Fs.copy_file("$tmp/$name", "$work/$name")?
     }
@@ -268,10 +272,79 @@ priv fn enroll_bootstrap(args: Vec<str>)
     say("Enrolled $preset generation $generation in $work")?
 }
 
+// debugfs can exit successfully after a failed operation. Verify the resulting
+// enrollment and run a read-only filesystem check before publishing the copy.
+priv fn clone_debug(dir: str, instruction: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    checked(command_at(dir, [e2tool("debugfs"), "-w", "-R", instruction.clone(), "state.ext4"]))?
+}
+
+priv fn clone_profile(home: str, source: str, name: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let src = managed_dir(home, source)
+    let dst = managed_dir(home, name)
+    require(!std.sys.Fs.exists(dst)?, "Choose an unused destination profile")?
+    require(managed_enrolled(src)? && !managed_running(src)?, "Clone requires a stopped, enrolled profile")?
+    let _ = private_instance(src)?
+    let lock = std.sys.Fs.open("$src/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    let disk = std.sys.Fs.open("$src/state.ext4.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move disk)
+    std.sys.Fs.lock(disk, .ExclusiveNonBlocking)?
+    require(load("$src/schema")?.trim() == "2" && !std.sys.Fs.exists("$src/clone-pending")?, "Expected a v2 source with no pending clone")?
+    let preset = managed_preset(src)?
+    let gen = load("$src/generation")?.trim()
+    let old = load("$src/device")?.trim()
+    require(bootstrap_mode(preset) && pin(gen) && pin(old), "Invalid source enrollment")?
+    let seeded = std.sys.Fs.exists("$src/seed.ext4")?
+    if !seeded {
+        require(debug(src, "cat /etc/init.d/S96host", false)?.contains("HEMLIN_CLUSTER_MODE"),
+            "Cloning a booted VM requires a guest that can regenerate cluster credentials")?
+    }
+    let tmp = capture(["mktemp", "-d", "${managed_root(home)}/.clone.XXXXXXXX"])?.trim()
+    defer clean(tmp)
+    let dir = private_instance("$tmp/guest")?
+    for file in ["Image", "rootfs.ext2", "generation", "preset", "schema", "qualified.lock"] {
+        std.sys.Fs.copy_file("$src/$file", "$dir/$file")?
+    }
+    if seeded { std.sys.Fs.copy_file("$src/seed.ext4", "$dir/seed.ext4")? }
+    let _ = capture([native_launcher()?, "--clone-disk", "$src/state.ext4", "$dir/state.ext4"])?
+    let _ = capture([e2tool("e2fsck"), "-fn", "$dir/state.ext4"])?
+    require(clone_debug(dir, "cat /enrollment")? == "virt-v2 $old $gen $preset\n", "Source enrollment mismatch")?
+    if seeded {
+        require(!clone_debug(dir, "stat /lib")?.contains("Inode:"), "Finish the first boot before cloning partially initialized state")?
+    }
+    new_client(dir)?
+    let device = file_hash("$dir/client.pub")?
+    let record = "virt-v2 $device $gen $preset\n"
+    save("$dir/enrollment", record)?
+    for file in ["client.pub", "enrollment", "hostkey", "hostkey.pub", "lib/machine-id", "lib/docker/engine-id", "lib/docker/key.json"] {
+        if clone_debug(dir, "stat /$file")?.contains("Inode:") {
+            clone_debug(dir, "rm /$file")?
+            require(!clone_debug(dir, "stat /$file")?.contains("Inode:"), "Cannot clear cloned identity $file")?
+        }
+    }
+    for file in ["client.pub", "enrollment"] {
+        clone_debug(dir, "write $file /$file")?
+        require(clone_debug(dir, "cat /$file")? == load("$dir/$file")?, "Cannot verify cloned $file")?
+        std.sys.Fs.remove("$dir/$file")?
+    }
+    let _ = capture([e2tool("tune2fs"), "-U", "random", "$dir/state.ext4"])?
+    let _ = capture([e2tool("e2fsck"), "-fn", "$dir/state.ext4"])?
+    save("$dir/device", device)?
+    save("$dir/resources", render_settings(read_settings(src)?))?
+    save("$dir/lock", "")?
+    if !seeded { save("$dir/clone-pending", "reset\n")? }
+    managed_ensure_ports(home, dir, preset)?
+    require(!std.sys.Fs.exists(dst)?, "Destination profile appeared while copying")?
+    std.sys.Fs.rename(dir, dst)?
+    say("Cloned $source to $name. The new VM has separate keys and starts with a fresh cluster.")?
+}
+
 // Run a persistent v2 bootstrap instance. The first boot attaches seed.ext4
 // and removes it once the guest confirms HEMLIN_GENERATION; subsequent boots
 // start seedless against the persistent state disk.
-priv fn run_bootstrap(args: Vec<str>)
+priv fn run_bootstrap(args: Vec<str>, cluster: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     require(args.len() == 2 || (args.len() == 4 && args[2] == "--instance"),
             "native run-bootstrap [--instance DIR]")?
@@ -296,5 +369,7 @@ priv fn run_bootstrap(args: Vec<str>)
         require(std.sys.Fs.exists("$work/$name")?, "Incomplete bootstrap instance: missing $name")?
     }
     let _ = native_launcher()?
-    native_boot(work, preset, true, "run", "")?
+    let cloned = std.sys.Fs.exists("$work/clone-pending")?
+    require(!cloned || cluster.is_empty(), "First start of a clone must initialize a fresh cluster")?
+    native_boot(work, preset, true, "run", "", if cloned { "reset" } else { cluster.clone() })?
 }

@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Virtualization/Virtualization.h>
 #include <sys/file.h>
+#include <sys/clonefile.h>
 #include <sys/stat.h>
 
 @interface Monitor : NSObject <VZVirtualMachineDelegate>
@@ -42,8 +43,42 @@ static BOOL digest(const char *s) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        // Never fall back to expanding a potentially multi-terabyte sparse disk.
+        if (argc == 4 && !strcmp(argv[1], "--clone-disk")) {
+            fileURL(argv[2]);
+            if (clonefile(argv[2], argv[3], CLONE_NOFOLLOW))
+                fail(@"Cannot clone disk. Both paths must be on one clone-capable volume.");
+            return 0;
+        }
         NSUInteger cpus = 2, memoryGiB = 4;
         const char *arch = "auto";
+        const char *cluster = NULL;
+        if (argc >= 10 && !strcmp(argv[argc-2], "--cluster")) {
+            cluster = argv[argc-1];
+            if (strcmp(cluster, "off") && strcmp(cluster, "reset") && strcmp(cluster, "delete"))
+                fail(@"invalid cluster action");
+            argc -= 2;
+        }
+        NSURL *project = nil;
+        BOOL readOnly = YES;
+        if (argc >= 11 && !strcmp(argv[argc-3], "--project")) {
+            const char *path = argv[argc-2], *mode = argv[argc-1];
+            if (strcmp(mode, "ro") && strcmp(mode, "rw")) fail(@"invalid project mode");
+            readOnly = !strcmp(mode, "ro");
+            struct stat info;
+            char canonical[PATH_MAX];
+            if (*path != '/' || !realpath(path, canonical) || !strcmp(canonical, "/") ||
+                lstat(path, &info) || !S_ISDIR(info.st_mode))
+                fail(@"expected an absolute project directory");
+            NSString *directory = @(canonical);
+            NSString *home = NSHomeDirectory().stringByResolvingSymlinksInPath;
+            NSString *store = [home stringByAppendingPathComponent:@".hemlin-vm"];
+            if ([home isEqualToString:directory] || [home hasPrefix:[directory stringByAppendingString:@"/"]] ||
+                [directory isEqualToString:store] || [directory hasPrefix:[store stringByAppendingString:@"/"]])
+                fail(@"choose a project directory outside the VM store, not your home or its ancestors");
+            project = [NSURL fileURLWithPath:directory isDirectory:YES];
+            argc -= 3;
+        }
         if ((argc == 12 || argc == 13) && !strcmp(argv[argc-4], "--resources")) {
             const char *cpu = argv[argc-3], *memory = argv[argc-2];
             arch = argv[argc-1];
@@ -88,6 +123,8 @@ int main(int argc, char **argv) {
                 args = [args stringByAppendingString:@" hemlin_seed=1"];
             }
         } else if (!strcmp(argv[4], "test")) args = [args stringByAppendingString:@" hemlin_selftest"];
+        if (cluster) args = [args stringByAppendingFormat:@" hemlin_cluster=%s", cluster];
+        if (project) args = [args stringByAppendingString:readOnly ? @" hemlin_project=ro" : @" hemlin_project=rw"];
         loader.commandLine = args;
         config.bootLoader = loader;
         config.storageDevices = disks;
@@ -114,6 +151,13 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(arch, "rosetta") && !config.directorySharingDevices.count)
             fail(@"Rosetta unavailable. Install Rosetta or choose auto or arm64.");
+        if (project) {
+            VZSharedDirectory *directory = [[VZSharedDirectory alloc] initWithURL:project readOnly:readOnly];
+            VZVirtioFileSystemDeviceConfiguration *fs =
+                [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:@"hemvm-project"];
+            fs.share = [[VZSingleDirectoryShare alloc] initWithDirectory:directory];
+            config.directorySharingDevices = [(config.directorySharingDevices ?: @[]) arrayByAddingObject:fs];
+        }
         VZVirtioConsoleDeviceSerialPortConfiguration *port =
             [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
         port.attachment = [[VZFileHandleSerialPortAttachment alloc]

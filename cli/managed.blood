@@ -4,16 +4,16 @@ namespace hemvm.cli
 // Every managed instance lives under ~/.hemlin-vm/<instance> and boots
 // the signed Hemlin OS v2 bootstrap on Apple Virtualization.framework.
 
-const HEMLIN_RELEASE_VERSION: str = "0.4.0"
-const HEMLIN_RELEASE_BASE: str = "https://github.com/PylotLight/hemlin/releases/download/v0.4.0"
-const HEMLIN_BOOTSTRAP_TAR: str = "hemlin-os-0.4.0-aarch64-bootstrap.tar.gz"
-const HEMLIN_BOOTSTRAP_TAR_SHA256: str = "2678685a7ce05a9d7940f5065118977a8313ded484325f49994b4d2a2d4c4d7a"
-const HEMLIN_SEEDS_TAR: str = "hemlin-os-0.4.0-thorn-seeds.tar.zst"
-const HEMLIN_SEEDS_TAR_SHA256: str = "b7c6eef92769189cbcb62461cc687e6b2583410980407d3fc5dc8aedb8629341"
+const HEMLIN_RELEASE_VERSION: str = "0.4.1"
+const HEMLIN_RELEASE_BASE: str = "https://github.com/PylotLight/hemlin/releases/download/v0.4.1"
+const HEMLIN_BOOTSTRAP_TAR: str = "hemlin-os-0.4.1-aarch64-bootstrap.tar.gz"
+const HEMLIN_BOOTSTRAP_TAR_SHA256: str = "f810fe78d0c0d1144b3dac93fddddb73d90e1ed55257570767203fcae72eb775"
+const HEMLIN_SEEDS_TAR: str = "hemlin-os-0.4.1-thorn-seeds.tar.zst"
+const HEMLIN_SEEDS_TAR_SHA256: str = "2d0cd4a6f3827da341c6ed537cf57b087ca09591e5dc9990092646b7a7b7368f"
 const HEMLIN_RELEASE_DER_SHA256: str = "c1d4c00db98b4a47924806a8cb2719d0140e36fd134c96c2e7500b88e71512bf"
-const HEMLIN_MANIFEST_SHA256: str = "783bffeb6f456e42f32ed985b3e2f93b5f6a126173151d3f6f703e3c9743ed96"
-const HEMLIN_RUNTIME_GEN_SHA256: str = "3cbfdf84942286ba246941915f0b9b740a45e451fda751f7ea3d813fdcdd6f33"
-const HEMLIN_REFERENCE_GEN_SHA256: str = "7dd7bae4578bcab15caf75e7a47dccd1a9b7ba3260f4b126c4ccf840d814e4a0"
+const HEMLIN_MANIFEST_SHA256: str = "3b949f78deed050acd7fe5651092b02888293554c7c4e06c06c19448c3c631aa"
+const HEMLIN_RUNTIME_GEN_SHA256: str = "21ee1f64adfba1f310026883bbd852f0380cf99834e3e6187964ae0a0e9fbc04"
+const HEMLIN_REFERENCE_GEN_SHA256: str = "f922ff6e83be40e5587e89bdea7e073b88752c150fc18d9ad0f50e039723438f"
 
 priv fn managed_root(home: str) -> str {
     std.path.join(home, ".hemlin-vm")
@@ -273,12 +273,10 @@ priv fn apply_start_flags(home: str, instance: str, flags: StartFlags) -> u8
     std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
     let enrolled = managed_enrolled(dir)?
     let has_disk = enrolled || std.sys.Fs.exists("$dir/state.ext4")?
-    let base = if std.sys.Fs.exists("$dir/resources")? {
-        read_settings(dir)?
-    } else {
-        let env_preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime")
-        require(bootstrap_mode(env_preset), "HEMVM_PRESET must be runtime or reference")?
-        VmSettings { cpus: "2", memory: "4", disk: "32", arch: "auto", kube: "no", preset: env_preset }
+    let base = read_settings(dir)?
+    if !has_disk && !std.sys.Fs.exists("$dir/resources")? {
+        base.preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime")
+        require(bootstrap_mode(base.preset), "HEMVM_PRESET must be runtime or reference")?
     }
     if enrolled && !flags.preset.is_empty() && flags.preset != base.preset {
         std.sys.Stdio.eprintln("hemvm start --preset ${flags.preset} disagrees with the recorded ${base.preset} preset for $instance")
@@ -286,7 +284,7 @@ priv fn apply_start_flags(home: str, instance: str, flags: StartFlags) -> u8
     }
     let merged = merge_settings(base, flags)?
     if has_disk && !flags.disk.is_empty() {
-        say("Keeping the existing state disk size (--disk applies when the disk is created)")?
+        say("Keeping the existing ${base.disk} GiB disk. Choose a new profile with hemvm -p NAME start --disk ${flags.disk}.")?
         merged.disk = base.disk.clone()
     }
     std.sys.Fs.write_durable("$dir/resources", std.bytes.of_str(render_settings(merged)), .Stable)?
@@ -359,7 +357,13 @@ priv fn size_valid(value: str, low: u64, high: u64) -> bool {
 priv fn read_settings(work: str) -> VmSettings needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$work/resources"
     if !std.sys.Fs.exists(path)? {
-        return VmSettings { cpus: "2", memory: "4", disk: "32", arch: "auto", kube: "no", preset: managed_preset(work)? }
+        // Older profiles predate resources. Read their actual logical capacity.
+        let disk = "50"
+        if std.sys.Fs.exists("$work/state.ext4")? {
+            let gib = std.sys.Fs.stat("$work/state.ext4")?.len / 1073741824u64
+            disk = if gib > 0 { "$gib" } else { "32" }
+        }
+        return VmSettings { cpus: "2", memory: "4", disk, arch: "auto", kube: "no", preset: managed_preset(work)? }
     }
     let parts = load(path)?.split_whitespace()
     require(parts.len() == 6 && size_valid(parts[0], 1, 32) && size_valid(parts[1], 2, 128) &&
@@ -377,7 +381,9 @@ priv fn ensure_enrolled(home: str, instance: str, work: str)
                  else { std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime") }
     require(bootstrap_mode(preset), "HEMVM_PRESET must be runtime or reference")?
     let (images, seed, key, manifest_pin, gen_pin) = ensure_release_cache(home, preset)?
-    say("Enrolling Hemlin OS $HEMLIN_RELEASE_VERSION ($preset) into $work ...")?
+    let version = image_field(load("$images/MANIFEST")?.lines(), "version")?
+    require(bootstrap_token(version), "Invalid Hemlin OS version")?
+    say("Enrolling Hemlin OS $version ($preset) into $work ...")?
     let args: Vec<str> = ["native", "enroll-bootstrap", preset, images, seed, key, manifest_pin, gen_pin, "--instance", work.clone()]
     enroll_bootstrap(args)?
 }
@@ -586,62 +592,72 @@ priv fn self_executable() -> str needs { std.sys.Env, std.sys.Fs } fails { std.s
 
 priv fn native_supervise(args: Vec<str>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
-    require(args.len() == 3, "native _supervise DIR")?
+    require(args.len() == 3 || (args.len() == 4 && (docker_only(args[3]) || args[3] == "reset")), "native _supervise DIR [off|reset|delete]")?
     let work = private_instance(args[2])?
     let pid = std.sys.Process.pid()
     save("$work/supervisor.pid", "$pid\n")?
     defer unlink_quiet("$work/supervisor.pid")
     defer unlink_quiet("$work/guest-ip")
     let run_args: Vec<str> = ["native", "run-bootstrap", "--instance", work.clone()]
-    run_bootstrap(run_args)?
+    run_bootstrap(run_args, if args.len() == 4 { args[3].clone() } else { "" })?
 }
 
-priv fn managed_spawn_supervisor(work: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn managed_spawn_supervisor(work: str, cluster: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let _ = native_launcher()?
     let self_bin = self_executable()?
     let log_path = "$work/supervisor.log"
-    let cmd = command_at(work, [self_bin, "native", "_supervise", work.clone()])
+    let argv: Vec<str> = [self_bin, "native", "_supervise", work.clone()]
+    if !cluster.is_empty() { argv.push(cluster.clone()) }
+    let cmd = command_at(work, argv)
     cmd.timeout_ns = 0u64
     let opts = std.sys.SpawnOptions.piped()
     opts.stdin = .Null
     opts.stdout = .File { path: log_path.clone(), append: true }
     opts.stderr = .File { path: log_path, append: true }
     let child = std.sys.spawn_io(cmd, opts)?
+    let ready = try { managed_wait_ready(work, mut child, 180u64, docker_only(cluster))? } catch {
+        err => { std.sys.IoChild.abort(move child); fail err },
+    }
+    if ready is .None {
+        std.sys.IoChild.abort(move child)
+        return false
+    }
     match std.sys.IoChild.detach(move child) {
-        .Ok(_) => {},
+        .Ok(_) => ready.unwrap_or(false),
         .Err(std.sys.IoDetachError { child: held, error }) => { std.sys.IoChild.abort(move held); fail error },
     }
 }
 
-priv fn managed_wait_ready(work: str, timeout_s: u64) -> bool
+priv fn managed_wait_ready(work: str, mut child: std.sys.IoChild, timeout_s: u64, only_docker: bool) -> Option<bool>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let deadline = std.sys.Clock.now() + timeout_s * 1000000000u64
-    let saw_pid = false
+    let pid = "${std.sys.IoChild.pid(child)}"
     while std.sys.Clock.now() < deadline {
-        if managed_docker_ping(work)? && std.sys.Fs.exists("$work/kubeconfig")? { return true }
-        let pid = managed_pid(work)?
-        if !pid.is_empty() { saw_pid = true }
-        if saw_pid && !pid_alive(pid)? {
+        // A fast launcher failure can create and remove supervisor.pid between polls.
+        if child.wait_within(500000000u64)? is .Some {
             std.sys.Stdio.eprintln("Hemlin OS supervisor exited early. Last log lines:")
             if std.sys.Fs.exists("$work/supervisor.log")? {
                 let lines = (try { load("$work/supervisor.log")? } catch { std.sys.IoError { .. } => "" }).lines()
                 let start = if lines.len() > 25u64 { lines.len() - 25u64 } else { 0u64 }
                 for i in start..lines.len() { std.sys.Stdio.eprintln(lines[i]) }
             }
-            return false
+            return .None
         }
-        std.sys.Clock.sleep(std.time.millis(500))
+        if managed_pid(work)? == pid && managed_docker_ping(work)? &&
+            (only_docker || std.sys.Fs.exists("$work/kubeconfig")?) { return .Some(true) }
     }
     std.sys.Stdio.eprintln("Timed out waiting for Hemlin OS VM readiness (see $work/supervisor.log)")
-    false
+    .Some(false)
 }
 
 priv fn supervisor_binary(work: str, pid: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let owner = std.sys.Process.run_status(command_at("", ["ps", "-ww", "-p", pid.clone(), "-o", "command="]))?
     if owner.timed_out || owner.status != (.Code { code: 0 }) { return "" }
-    let binary = owner.stdout.trim().strip_suffix(" native _supervise $work") ?? ""
-    if binary == "hemvm" || (binary.starts_with("/") && binary.ends_with("/hemvm")) { return binary.clone() }
+    for suffix in ["", " off", " reset", " delete"] {
+        let binary = owner.stdout.trim().strip_suffix(" native _supervise $work$suffix") ?? ""
+        if binary == "hemvm" || (binary.starts_with("/") && binary.ends_with("/hemvm")) { return binary.clone() }
+    }
     ""
 }
 
@@ -803,7 +819,7 @@ priv fn managed_status_one(home: str, instance: str) -> bool needs { std.sys.Fs,
     let preset = managed_preset(dir)?
     let cfg = read_settings(dir)?
     let port = managed_read_config(dir, preset)?.api
-    let endpoint = if running { "127.0.0.1:$port" } else { "" }
+    let endpoint = if running && std.sys.Fs.exists("$dir/kubeconfig")? { "127.0.0.1:$port" } else { "" }
     let headers: Vec<str> = ["NAME", "STATUS", "ARCH", "CPUS", "MEMORY", "DISK", "RUNTIME", "ENDPOINT"]
     let widths: Vec<u64> = [4u64, 6u64, 4u64, 4u64, 6u64, 4u64, 7u64, 8u64]
     let row: Vec<str> = [instance.clone(), status, "aarch64", cfg.cpus, "${cfg.memory}GiB", "${cfg.disk}GiB", "hemlin-$preset", endpoint]
@@ -940,27 +956,54 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
             std.sys.Stdio.eprintln("Stop HemVM before deleting its virtual disk")
             return 1u8
         }
+        // An offline clone or an orphaned VZ child can still own the disk.
+        let lock = std.sys.Fs.open("$work/lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+        let disk = std.sys.Fs.open("$work/state.ext4.lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move disk)
+        std.sys.Fs.lock(disk, .ExclusiveNonBlocking)?
         managed_kube_unregister(home, instance, work)?
         managed_docker_unregister(instance, work)?
         std.sys.Fs.remove_tree(work)?
         say("Deleted HemVM instance $instance")?
         return 0u8
     }
-    if op == "start" || op == "start-k3s" || op == "cluster-up" || op == "cluster-connect" {
+    let clear = op == "confirmed-reset" || op == "confirmed-delete"
+    if op == "start" || op == "start-k3s" || op == "cluster-up" || op == "cluster-connect" || op == "start-docker" || clear {
+        if clear {
+            require(managed_enrolled(work)? && !std.sys.Fs.exists("$work/seed.ext4")?,
+                "Cluster maintenance requires an existing profile that has booted successfully")?
+        }
+        let cluster = match op {
+            "start-docker" => "off", "confirmed-reset" => "reset", "confirmed-delete" => "delete", _ => "",
+        }
+        let project = project_mode()?
         ensure_enrolled(home, instance, work)?
         let preset = managed_preset(work)?
         // The endpoint block must exist before the supervisor's tunnel reads it.
         managed_ensure_ports(home, work, preset)?
-        if !managed_running(work)? {
-            say("Starting Hemlin OS ($instance)...")?
-            managed_spawn_supervisor(work)?
-            if !managed_wait_ready(work, 180u64)? { return 1u8 }
+        let running = managed_running(work)?
+        require(!running || cluster.is_empty(), "Stop the VM before changing cluster mode")?
+        if !project.is_empty() {
+            require(!running, "Stop the VM before attaching a project directory")?
+            require_project_support(work)?
         }
+        if !running {
+            say("Starting Hemlin OS ($instance)...")?
+            if !managed_spawn_supervisor(work, cluster)? { return 1u8 }
+        }
+        if clear { managed_kube_unregister(home, instance, work)? }
         if !managed_docker_register(instance, work, activate)? {
             std.sys.Stdio.eprintln("VM running, but Docker context setup failed.")
             return 1u8
         }
-        let kube_active = activate && (op == "start-k3s" || op == "cluster-up" || op == "cluster-connect")
+        if !std.sys.Fs.exists("$work/kubeconfig")? {
+            require(docker_only(cluster) || op == "start", "Kubernetes is disabled for this boot. Run hemvm -p $instance restart -k")?
+            say("Hemlin OS $instance is running with Docker only")?
+            return 0u8
+        }
+        let kube_active = activate && (op == "start-k3s" || op == "cluster-up" || op == "cluster-connect" || op == "confirmed-reset")
         if kube_active && !managed_kube_register(home, instance, work, true)? {
             std.sys.Stdio.eprintln("VM running, but kubectl context setup failed.")
             return 1u8
@@ -1015,7 +1058,7 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
         return if managed_ssh(work, "127.0.0.1:${ports[2]}:$ip:${ports[1]}")? { 0u8 } else { 1u8 }
     }
     if op == "cluster-reset" || op == "cluster-delete" {
-        std.sys.Stdio.eprintln("For native Hemlin OS, run: hemvm stop && hemvm delete $instance && hemvm start -k")
+        std.sys.Stdio.eprintln("This erases cluster state. Stop the VM and confirm by repeating its name: hemvm -p $instance cluster ${op.strip_prefix("cluster-") ?? ""} $instance")
         return 1u8
     }
     if op == "smoke" {

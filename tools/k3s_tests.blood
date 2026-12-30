@@ -91,22 +91,19 @@ priv fn k3s_piped(argv: Vec<str>, dir: str, env: Vec<str>, data: str) -> std.sys
 @timeout(ms: 1200000)
 test "the builder and the runtime agree on the same ARM64 node" {
     provide { std.sys.Host } {
-        // The docker/k3s env the guest tools own: the ambient copies are
-        // dropped so `docker context show` reports the real active context.
+        // Use only the supervisor's socket and unmodified guest kubeconfig.
+        // No global context changes or deletion of other test namespaces.
         let words = env_minus(["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY",
             "DOCKER_CERT_PATH", "BUILDX_BUILDER", "BUILDKIT_HOST", "DOCKER_DEFAULT_PLATFORM"])
         let active = hemlin.boot.capture(["docker", "context", "show"])?
         let context_out = k3s_run(["kubectl", "config", "current-context"], "..", words.clone())?
         let context = if exit_ok(context_out) { context_out.stdout.trim().clone() } else { "" }
-        let config = std.text.concat(guest_home(), "/hemlin/kubeconfig")
-
-        // The connect legs the bash suite ran first (--no-activate keeps
-        // the host's active kubectl context untouched during CI runs).
-        let _ = execute(["bin/hemvm-tools", "docker", "connect"], "..", words.clone(), 0)?
-        let _ = execute(["bin/hemvm", "cluster", "connect", "--no-activate"], "..", words.clone(), 0)?
-        hemlin.boot.say("k3s: docker and cluster are connected")?
-
-        let node = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+        let work = native_k3s_dir()?
+        let config = "$work/kubeconfig"
+        let socket = "unix://$work/docker.sock"
+        expect(std.sys.Fs.exists(config)? && std.sys.Fs.exists("$work/docker.sock")?,
+            "Start the selected HemVM profile with -k first")?
+        let node = k3s_run(["kubectl", "--kubeconfig", config.clone(),
             "get", "node", "hemlin", "-o", "jsonpath={.status.nodeInfo.architecture}"], "..", words.clone())?
         expect(exit_ok(node) && node.stdout.trim() == "arm64",
             "the node must be arm64\n${node.stdout}${node.stderr}")?
@@ -115,7 +112,7 @@ test "the builder and the runtime agree on the same ARM64 node" {
         let pid = std.sys.Process.pid()
         let seed = std.sys.Clock.now() % 32768u64
         let ns = "hemlin-test-$pid-$seed"
-        let created = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+        let created = k3s_run(["kubectl", "--kubeconfig", config.clone(),
             "create", "namespace", ns.clone()], "..", words.clone())?
         expect(exit_ok(created), "the namespace must be created\n${created.stdout}${created.stderr}")?
         hemlin.boot.say("k3s: namespace $ns is up")?
@@ -124,11 +121,14 @@ test "the builder and the runtime agree on the same ARM64 node" {
         let failed = false
         for arch in ["arm64", "amd64"] {
             let machine = if arch == "arm64" { "aarch64" } else { "x86_64" }
-            let port = if arch == "arm64" { "8083" } else { "8082" }
+            // Use distinct service ports per run. The native supervisor
+            // maps each service to the same port on Mac loopback.
+            let number = 18000u64 + (seed % 5000u64) * 2u64 + (if arch == "arm64" { 0u64 } else { 1u64 })
+            let port = "$number"
             let tag = std.text.concat(ns, std.text.concat(":", arch))
             let dockerfile = K3S_DOCKERFILE.replace("__MACHINE__", machine)
                 .replace("__NS__", ns.clone())
-            let build = k3s_piped(["docker", "--context", "hemlin", "build", "--quiet",
+            let build = k3s_piped(["docker", "--host", socket.clone(), "build", "--quiet",
                 "--platform", std.text.concat("linux/", arch), "--provenance=false", "-t", tag.clone(), "-"],
                 "..", words.clone(), dockerfile)?
             if !exit_ok(build) {
@@ -136,14 +136,14 @@ test "the builder and the runtime agree on the same ARM64 node" {
                 failed = true
                 break
             }
-            let inspect = k3s_run(["docker", "--context", "hemlin", "image", "inspect", tag.clone(),
+            let inspect = k3s_run(["docker", "--host", socket.clone(), "image", "inspect", tag.clone(),
                 "--format", "{{.Architecture}}"], "..", words.clone())?
             if !exit_ok(inspect) || inspect.stdout.trim() != arch {
                 hemlin.boot.say("k3s: the $arch image is not $arch")?
                 failed = true
                 break
             }
-            let uname = k3s_run(["docker", "--context", "hemlin", "run", "--platform",
+            let uname = k3s_run(["docker", "--host", socket.clone(), "run", "--platform",
                 std.text.concat("linux/", arch), "--rm", "--network", "none", tag.clone(), "uname", "-m"], "..", words.clone())?
             if !exit_ok(uname) || uname.stdout.trim() != machine {
                 hemlin.boot.say("k3s: the $arch container is not $machine")?
@@ -152,14 +152,14 @@ test "the builder and the runtime agree on the same ARM64 node" {
             }
             let manifest = K3S_MANIFEST.replace("__NS__", ns.clone())
                 .replace("__ARCH__", arch).replace("__PORT__", port)
-            let applied = k3s_piped(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            let applied = k3s_piped(["kubectl", "--kubeconfig", config.clone(),
                 "-n", ns.clone(), "create", "-f", "-"], "..", words.clone(), manifest)?
             if !exit_ok(applied) {
                 hemlin.boot.say("k3s: the $arch manifest failed")?
                 failed = true
                 break
             }
-            let rolled = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            let rolled = k3s_run(["kubectl", "--kubeconfig", config.clone(),
                 "-n", ns.clone(), "rollout", "status", std.text.concat("deployment/web-", arch),
                 "--timeout=100s"], "..", words.clone())?
             if !exit_ok(rolled) {
@@ -167,7 +167,19 @@ test "the builder and the runtime agree on the same ARM64 node" {
                 failed = true
                 break
             }
-            let waited = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            // Check the actual scheduler binding and admitted pod, including
+            // the pull policy. A single fresh replica must use our local tag.
+            let pod = k3s_run(["kubectl", "--kubeconfig", config.clone(),
+                "-n", ns.clone(), "get", "pods", "-l", "app=web-$arch", "-o",
+                r#"jsonpath={range .items[*]}{.spec.nodeName}{" "}{.status.phase}{" "}{.spec.containers[0].image}{" "}{.spec.containers[0].imagePullPolicy}{"\n"}{end}"#],
+                "..", words.clone())?
+            if !exit_ok(pod) || pod.stdout.trim() != "hemlin Running $tag Never" {
+                hemlin.boot.say("k3s: unexpected $arch pod binding, status or image: ${pod.stdout}")?
+                failed = true
+                break
+            }
+            hemlin.boot.say("k3s: Docker ran $machine and the scheduler placed $tag on hemlin")?
+            let waited = k3s_run(["kubectl", "--kubeconfig", config.clone(),
                 "-n", ns.clone(), "wait", "--for=jsonpath={.status.loadBalancer.ingress[0].ip}",
                 std.text.concat("service/web-", arch), "--timeout=100s"], "..", words.clone())?
             if !exit_ok(waited) {
@@ -175,7 +187,7 @@ test "the builder and the runtime agree on the same ARM64 node" {
                 failed = true
                 break
             }
-            let url = std.text.concat("http://127.0.0.1:1", port)
+            let url = "http://127.0.0.1:$port"
             let body = k3s_run(["curl", "-q", "--noproxy", "*", "-fsS", "--retry", "8",
                 "--retry-delay", "1", "--retry-all-errors", "--max-time", "3", url.clone()], "..", words.clone())?
             let want = std.text.concat(ns, std.text.concat(" ", machine))
@@ -200,19 +212,19 @@ test "the builder and the runtime agree on the same ARM64 node" {
                 std.text.concat(ns, " and Docker images $ns:arm64 and $ns:amd64")))?
         } else {
             if failed {
-                let _ = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                let _ = k3s_run(["kubectl", "--kubeconfig", config.clone(),
                     "-n", ns.clone(), "get", "pods,svc", "-o", "wide"], "..", words.clone())?
-                let _ = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+                let _ = k3s_run(["kubectl", "--kubeconfig", config.clone(),
                     "-n", ns.clone(), "get", "events", "--sort-by=.lastTimestamp"], "..", words.clone())?
             }
-            let deleted = k3s_run(["kubectl", "--kubeconfig", config.clone(), "--context", "hemlin",
+            let deleted = k3s_run(["kubectl", "--kubeconfig", config.clone(),
                 "delete", "namespace", ns.clone(), "--timeout=90s"], "..", words.clone())?
             if !exit_ok(deleted) { clean = false }
             for arch in ["arm64", "amd64"] {
                 let tag = std.text.concat(ns, std.text.concat(":", arch))
-                let inspect = k3s_run(["docker", "--context", "hemlin", "image", "inspect", tag.clone()], "..", words.clone())?
+                let inspect = k3s_run(["docker", "--host", socket.clone(), "image", "inspect", tag.clone()], "..", words.clone())?
                 if exit_ok(inspect) {
-                    let removed = k3s_run(["docker", "--context", "hemlin", "image", "rm", tag.clone()], "..", words.clone())?
+                    let removed = k3s_run(["docker", "--host", socket.clone(), "image", "rm", tag.clone()], "..", words.clone())?
                     if !exit_ok(removed) { clean = false }
                 }
             }

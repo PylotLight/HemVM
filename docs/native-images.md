@@ -33,8 +33,31 @@ bin/hemvm native run-bootstrap --instance "$instance"
 Enroll once. The first successful boot removes the seed disk. Stop with
 Ctrl-C and repeat only the run command to reuse the state disk. For the
 portal, enroll a separate directory with `reference` and its matching
-seed and generation pin. The `hemvm interactive` menu manages Lima
-profiles separately.
+seed and generation pin. The `hemvm interactive` menu manages named native
+profiles under `~/.hemlin-vm`.
+
+## Test DHCP recovery without Apple Virtualization
+
+Run from the HemVM checkout with Bun, QEMU and a built CLI. Supply the
+same independent pins used for enrollment.
+
+```sh
+bun tests/bootstrap-qemu.ts runtime "$images" "$runtime_seed" "$trusted_der" "$manifest_sha256" "$runtime_sha256"
+bun tests/bootstrap-qemu.ts reference "$images" "$reference_seed" "$trusted_der" "$manifest_sha256" "$reference_sha256"
+```
+
+Each run enrolls a disposable state disk, boots on 10.0.2.0/24, shuts down,
+then boots on 10.0.3.0/24 without attaching the seed. The test checks the
+new lease, SSH host key, generation, service markers and clean unmounts.
+QEMU has no host forwards or outbound network. Rosetta and the Mac SSH
+tunnels need separate native testing.
+
+With a guest and signed runtime package that support cluster controls,
+pass `--cluster` before the preset to exercise Docker-only boot, reset,
+delete and cluster recreation. Use `--clone` before the preset to test a
+stopped profile copy on APFS. That drill checks a file on the copied disk,
+the new SSH key, machine and Docker IDs, the Kubernetes CA and a subsequent
+boot of the original profile.
 
 ## Qualify a v2 bootstrap in scratch space
 

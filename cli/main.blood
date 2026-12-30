@@ -5,8 +5,8 @@ const CLI_VERSION: str = "0.5.6"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
-const USAGE: str = "HemVM — macOS VM manager running Hemlin OS natively on Apple Virtualization.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate host prerequisites\n  start               Start the managed ARM64 Hemlin OS VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  cluster forward     Forward a guest TCP port to loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List instances and their status\n  profiles            List instance profiles\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
-const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]\nConfigure, create or resume the ARM64 VM and connect Docker in one step.\nIn a terminal, start guides setup. Use -k for quick start with kubectl.\nResource flags skip the guided setup; they persist in ~/.hemlin-vm/<instance>/resources.\nCPU and memory can change while stopped. Disk size and preset are fixed at creation.\n  -p, --profile NAME   select a named instance\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  --cpu N              vCPUs, 1-32 (default 2)\n  --memory GIB         guest memory in GiB, 2-128 (default 4)\n  --disk GIB           new state disk in GiB, 8-4096 (default 32; creation only)\n  --preset MODE        runtime (default: Docker + k3s) or reference (+ Hemlin portal);\n                       first start only, must agree with the recorded preset\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
+const USAGE: str = "HemVM — macOS VM manager running Hemlin OS natively on Apple Virtualization.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM and k3s management menu\n  check               Validate host prerequisites\n  start               Start the managed ARM64 Hemlin OS VM and connect Docker\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  cluster forward     Forward a guest TCP port to loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  clone NAME          Copy a stopped VM into a new profile with fresh keys\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List instances and their status\n  profiles            List instance profiles\n\nHost + OS surfaces:\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --docker-only       start/restart without k3s on supported guests\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
+const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]\nConfigure, create or resume the ARM64 VM and connect Docker in one step.\nIn a terminal, start guides setup. Use -k to skip setup and connect kubectl.\nResource flags skip the guided setup; they persist in ~/.hemlin-vm/<instance>/resources.\nCPU and memory can change while stopped. Disk size and preset are fixed at creation.\n  -p, --profile NAME   select or create a separate VM with its own disk\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  --docker-only        skip k3s for this boot (requires a compatible guest)\n  --cpu N              shared vCPUs, 1-32 (default 2)\n  --memory GIB         GiB while running, 2-128 (default 4, fixed at boot)\n  --disk GIB           sparse GiB limit, 8-4096 (default 50, creation only)\n  --preset MODE        runtime (default: Docker + k3s) or reference (+ Hemlin portal);\n                       first start only, must agree with the recorded preset\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 
 // A guest name: 1-32 lowercase alphanumerics and dashes, leading alphanumeric.
@@ -118,21 +118,27 @@ fn scoped_manage(op: str, root: str, instance: str, _verbose: u8, activate: bool
 
 const INTERACTIVE_HELP: str = r#"Usage: hemvm [-p NAME] interactive [--no-activate]  (shortcut: hemvm i)
 
-  VM                            Kubernetes
-   1  status                     6  cluster status
-   2  list                       7  cluster up
-   3  setup & start              8  cluster connect
-   4  quick start -k             9  cluster disconnect
-   5  stop                      10  cluster reset   (erases cluster state)
-   d  doctor                    11  cluster delete  (removes k3s and state)
-  12  delete   (removes VM and state disk)
-   f  force stop   (cuts power and may lose unsaved data)
+Use ←/→ to change tabs, ↑/↓ to move and Enter to select.
+Type a shortcut or command followed by Enter. ? shows help. q quits.
 
-Use arrow keys and Enter, or type a number or command.  ?  menu    q  quit
+  Virtual machine                Kubernetes
+   3  start (guided setup)        6  cluster status
+   1  status                      7  cluster up (same as 4 or start -k)
+   5  stop                        8  cluster connect
+   f  force stop (may lose data)  9  cluster disconnect
+   d  doctor
+
+  Profiles
+   n  new (separate VM and disk)  s  switch (menu target only)
+   t  template (copy settings into a fresh VM)
+   2  list                       12  delete (erases the VM and disk)
+
+Force stop and delete require the action and profile name.
+Outside the menu, use hemvm -p NAME start to create or resume a profile.
 
 Options:
-  -p, --profile NAME    the instance the menu manages
-  --no-activate         register contexts without switching the active one
+  -p, --profile NAME    the profile selected when the menu opens
+  --no-activate         keep the current Docker and kubectl selections
   -h, --help            show this help
 "#
 
@@ -219,9 +225,10 @@ k3s cluster actions for one instance:
   connect                merge the instance kubeconfig into ~/.kube/config
                          and activate it, starting the VM first when needed
   disconnect             restore the previous kubectl context
-  reset                  native Hemlin OS: prints the replacement
-                         (stop, delete, start -k) and exits 1
-  delete                 native Hemlin OS: the same replacement, exit 1
+  reset NAME             erase the stopped profile's cluster and start a new one
+  delete NAME            erase its cluster and boot with Docker only
+                         repeat the selected profile name to confirm. Both keep
+                         Docker data and move local-path volumes aside.
   forward GUEST_PORT HOST_PORT
                          forward a guest TCP port to loopback over SSH;
                          HOST_PORT is 1024-65535 without a leading zero
@@ -262,7 +269,7 @@ Options:
   -h, --help            show this help
 "#
 
-const RESTART_USAGE: str = r#"usage: hemvm [-p NAME] restart [-k|--kubernetes] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]
+const RESTART_USAGE: str = r#"usage: hemvm [-p NAME] restart [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]
 
 A scoped stop then a scoped start on the same instance and state
 disk — one lifecycle diagnostic for the pair.
@@ -271,13 +278,23 @@ Options:
   -k, --kubernetes      the start leg also waits for k3s Ready and
                         activates its kubectl context
   --no-activate         keep the current Docker and kubectl contexts
+  --docker-only         skip k3s for this boot (requires a compatible guest)
   --cpu N               vCPUs, 1-32 (default 2)
   --memory GIB          guest memory in GiB, 2-128 (default 4)
-  --disk GIB            new state disk in GiB, 8-4096 (default 32; creation only)
+  --disk GIB            sparse disk limit in GiB, 8-4096 (default 50, creation only)
   --preset MODE         runtime (default: Docker + k3s) or reference (+ Hemlin portal);
                         first start only, must agree with the recorded preset
   -p, --profile NAME    select a named instance (HEMVM_INSTANCE, else hemlin)
   -h, --help            show this help
+"#
+
+const CLONE_USAGE: str = r#"usage: hemvm -p SOURCE clone NEW_NAME
+
+Copy a stopped profile on a clone-capable volume. The destination must
+be new. It gets fresh keys, disk and device identities, and a new cluster.
+Application data, including stored credentials, is copied. A booted source
+requires a guest with cluster controls. Start the copy normally once before
+using --docker-only.
 "#
 
 const DELETE_USAGE: str = r#"usage: hemvm [-p NAME] delete NAME
@@ -344,6 +361,7 @@ priv fn verb_help(verb: str, with_k3s: bool, force: bool) -> Option<str> {
         "stop" => .Some(STOP_USAGE),
         "restart" => .Some(RESTART_USAGE),
         "delete" => .Some(DELETE_USAGE),
+        "clone" => .Some(CLONE_USAGE),
         "list" => .Some(LIST_USAGE),
         "profiles" => .Some(PROFILES_USAGE),
         "version" => .Some(VERSION_USAGE),
@@ -356,7 +374,7 @@ priv fn verb_help(verb: str, with_k3s: bool, force: bool) -> Option<str> {
 // The standard descriptors belong to the caller. Give them back still open.
 priv fn return_terminal(move fd: std.os.Fd) { let _ = std.os.into_raw(move fd) }
 
-priv fn menu_terminal() -> bool needs { std.sys.Tty, std.sys.Env } {
+priv fn menu_terminal(fullscreen: bool) -> bool needs { std.sys.Tty, std.sys.Env } {
     if std.sys.Env.var("TERM") == .Some("dumb") { return false }
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
@@ -365,46 +383,23 @@ priv fn menu_terminal() -> bool needs { std.sys.Tty, std.sys.Env } {
     try {
         let _ = std.sys.Tty.winsize(input)?
         let size = std.sys.Tty.winsize(output)?
-        (size.cols == 0 || size.cols >= 62) && (size.rows == 0 || size.rows >= 14)
+        !fullscreen || ((size.cols == 0 || size.cols >= 62) && (size.rows == 0 || size.rows >= 14))
     } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn menu_cell(text: str, danger: bool, selected: bool) -> str {
-    let badge = if danger { "!" } else { " " }
-    if selected {
-        "\u{1b}[1;7m ▸ $text $badge \u{1b}[0m"
-    } else if danger {
-        "   $text \u{1b}[31m$badge\u{1b}[0m "
-    } else {
-        "   $text $badge "
-    }
+priv fn menu_tab(label: str, active: bool) -> str {
+    if active { "\u{1b}[1;36;4m$label\u{1b}[0m" } else { "\u{1b}[2m$label\u{1b}[0m" }
 }
 
 priv fn menu_status_header(root: str, instance: str, activate: bool) -> str
     needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let work = managed_dir(root, instance)
-    let state = "○ not enrolled"
-    let state_chars = 14u64
-    let dot_color = "\u{1b}[2m"
+    let state = "Not created"
     if managed_enrolled(work)? {
-        let preset = managed_preset(work)?
-        let running = managed_running(work)?
-        if running {
-            dot_color = "\u{1b}[32m"
-            state = "● Running · $preset"
-        } else {
-            state = "○ Stopped · $preset"
-        }
-        state_chars = 12u64 + preset.len()
+        state = if managed_running(work)? { "\u{1b}[32mRunning\u{1b}[0m" } else { "Stopped" }
     }
-    let ctx = if activate { "auto-ctx" } else { "no-activate" }
-    let title = "HemVM · $instance · "
-    // "HemVM · " (8) + instance + " · " (3) = 11 + instance.len() visible chars.
-    let left_chars = 11u64 + instance.len() + state_chars
-    let inner = 58u64
-    let gap = if inner > left_chars + ctx.len() + 4u64 { inner - left_chars - ctx.len() - 4u64 } else { 1u64 }
-    let pad = std.text.repeat(" ", gap)
-    "\u{1b}[2m│\u{1b}[0m  \u{1b}[1m$title\u{1b}[0m$dot_color$state\u{1b}[0m$pad\u{1b}[2m$ctx\u{1b}[0m  \u{1b}[2m│\u{1b}[0m"
+    let mode = if activate { "Docker switches to this VM on start" } else { "Keep current connections (--no-activate)" }
+    "  \u{1b}[1;36mHemVM · $instance\u{1b}[0m   $state\r\n  \u{1b}[2m$mode\u{1b}[0m"
 }
 
 priv fn menu_keys(mut selected: u64, header_line: str, notice: str) -> str needs { std.sys.Tty, std.sys.Stdio }
@@ -427,11 +422,11 @@ priv fn menu_keys(mut selected: u64, header_line: str, notice: str) -> str needs
 }
 
 priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("\n\u{1b}[2mPress any key for menu, or q to quit...\u{1b}[0m")?
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
     let original = std.sys.Tty.raw_mode(input)?
     let quit = try {
+        std.sys.Stdio.write_out("\r\n\u{1b}[2mPress any key for the menu or q to quit\u{1b}[0m")?
         let chunk = std.bytes.Bytes.new()
         if std.sys.Stdio.read_in(mut chunk)? == 0 { true }
         else {
@@ -448,46 +443,55 @@ priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sy
     quit
 }
 
+// Each tab occupies a contiguous range in the action list.
+priv fn menu_range(selected: u64) -> (u64, u64) {
+    if selected < 5 { return (0u64, 5u64) }
+    if selected < 9 { return (5u64, 4u64) }
+    (9u64, 5u64)
+}
+
 priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs { std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
-    // Every left label is 14 chars; every right label is 22 chars.
-    let labels = [
-        " 1  status    ", " 2  list      ", " 3  start…    ", " 4  quick -k  ",
-        " 5  stop      ", " d  doctor    ", "12  delete    ",
-        " 6  cluster status    ", " 7  cluster up        ", " 8  cluster connect   ",
-        " 9  cluster disconnect", "10  cluster reset     ", "11  cluster delete    ", " f  force stop",
+    // Keep typed shortcuts stable while grouping the visible actions by task.
+    let items = [
+        ("Start or configure", "start", "Review resources and connect Docker.", false),
+        ("VM status", "status", "Show CPU, memory, disk and connection details.", false),
+        ("Stop", "stop", "Shut down cleanly and restore previous contexts.", false),
+        ("Force stop", "force stop", "Cut power only if stuck. Unsaved data may be lost.", true),
+        ("Check installation", "doctor", "Check tools, VM settings and connections.", false),
+        ("Cluster status", "cluster status", "List nodes, pods and services.", false),
+        ("Start with Kubernetes", "cluster up", "Start the VM and wait for the cluster to be ready.", false),
+        ("Connect kubectl", "cluster connect", "Start if needed and connect to this cluster.", false),
+        ("Disconnect kubectl", "cluster disconnect", "Restore the previous cluster. The VM keeps running.", false),
+        ("Create profile", "new", "Set up a separate VM with its own disk and settings.", false),
+        ("Use as template", "template", "Reuse this profile's settings with a fresh disk and keys.", false),
+        ("Switch profile", "switch", "Choose which VM this menu controls.", false),
+        ("List profiles", "list", "Compare all VMs and their resources.", false),
+        ("Delete profile", "delete", "Choose a stopped VM to erase, including its disk.", true),
     ]
-    let dangers = [false, false, false, false, false, false, true, false, false, false, false, true, true, true]
-    let commands = ["status", "list", "start", "start -k", "stop", "doctor", "delete",
-                    "cluster status", "cluster up", "cluster connect", "cluster disconnect", "cluster reset", "cluster delete", "force stop"]
     let esc = "\u{1b}"
-    let rule = "──────────────────────────────────────────────────────────"
     let line = std.bytes.Bytes.new()
     let prefix = 0u8
     let redraw = true
+    let message = notice.clone()
     loop {
         if redraw {
-            let frame = "$esc[H$esc[J"
-            if notice != "" {
-                frame = "$frame  $esc[33m$notice$esc[0m\r\n"
+            let (first, count) = menu_range(selected)
+            let frame = "$esc[H$esc[J$header_line\r\n\r\n"
+            let left = menu_tab("Virtual machine", first == 0)
+            let middle = menu_tab("Kubernetes", first == 5)
+            let right = menu_tab("Profiles", first == 9)
+            frame = "$frame  $left     $middle     $right\r\n\r\n"
+            for i in first..(first + count) {
+                let item = items[i]
+                let color = if item.3 { "$esc[31m" } else { "" }
+                let label = item.0
+                let row = if selected == i { "$esc[1;36m  ▸ $color$label" } else { "    $color$label" }
+                frame = "$frame$row$esc[0m\r\n"
             }
-            frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
-            frame = "$frame$header_line\r\n"
-            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
-            frame = "$frame$esc[2m│$esc[0m  $esc[1;36m   VM$esc[0m                     $esc[1;36m   Kubernetes$esc[0m                 $esc[2m│$esc[0m\r\n"
-            for row in 0..8 {
-                let index = if row == 7 { 13u64 } else { row }
-                let left = menu_cell(labels[index], dangers[index], selected == index)
-                let right = if row < 6 {
-                    menu_cell(labels[row + 7], dangers[row + 7], selected == row + 7)
-                } else {
-                    "                            "
-                }
-                frame = "$frame$esc[2m│$esc[0m  $left      $right  $esc[2m│$esc[0m\r\n"
-            }
-            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
-            frame = "$frame$esc[2m│  ↑↓ move   ←→ switch   Enter run   q quit                │$esc[0m\r\n"
-            frame = "$frame$esc[2m╰$rule╯$esc[0m\r\n"
+            let hint = if message.is_empty() { items[selected].2 } else { message.clone() }
+            message = ""
+            frame = "$frame\r\n  $hint\r\n  $esc[2m←→ tabs   ↑↓ move   Enter select   ? help   q quit$esc[0m\r\n"
             std.sys.Stdio.write_out(frame)?
             redraw = false
         }
@@ -505,11 +509,13 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs
             if prefix == 2 {
                 if key < 64 { continue }
                 prefix = 0u8
+                // Several arrow sequences can arrive in the same read.
+                let (first, count) = menu_range(selected)
                 match key {
-                    65 => selected = if selected == 0 { 13 } else if selected == 13 { 6 } else if selected < 7 { selected - 1 } else { 7 + (selected - 7 + 5) % 6 },
-                    66 => selected = if selected == 6 { 13 } else if selected == 13 { 0 } else if selected < 7 { selected + 1 } else { 7 + (selected - 7 + 1) % 6 },
-                    67 => if selected < 7 || selected == 13 { selected = 7 + (if selected >= 6 { 5 } else { selected }) },
-                    68 => if selected >= 7 && selected < 13 { selected = selected - 7 },
+                    65 => selected = first + (selected - first + count - 1) % count,
+                    66 => selected = first + (selected - first + 1) % count,
+                    67 => selected = if first == 0 { 5 } else if first == 5 { 9 } else { 0 },
+                    68 => selected = if first == 0 { 9 } else if first == 5 { 0 } else { 5 },
                     _ => continue,
                 }
                 line.clear()
@@ -518,7 +524,7 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs
             }
             prefix = 0u8
             if key == 13 || key == 10 {
-                let command = if line.len() == 0 { commands[selected].clone() } else { line.to_str()?.clone() }
+                let command = if line.len() == 0 { items[selected].1.clone() } else { line.to_str()?.clone() }
                 std.sys.Stdio.write_out("\r$esc[K > $command\r\n")?
                 return command
             }
@@ -531,7 +537,7 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str) -> str needs
     }
 }
 
-priv fn pick_instance(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio }
+priv fn pick_instance(root: str, title: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     let names = managed_discover(root)?
     if names.is_empty() { return "" }
@@ -540,13 +546,13 @@ priv fn pick_instance(root: str) -> str needs { std.sys.Fs, std.sys.Process, std
     for name in names {
         let dir = managed_dir(root, name)
         statuses.push(if managed_running(dir)? { "Running" } else { "Stopped" })
-        presets.push(managed_preset(dir)?)
+        presets.push(if managed_preset(dir)? == "reference" { "+ Portal" } else { "Standard" })
     }
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
     let original = std.sys.Tty.raw_mode(input)?
     std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[2J\u{1b}[H")?
-    let result = try { pick_instance_read(names, statuses, presets)? } catch {
+    let result = try { pick_instance_read(names, statuses, presets, title)? } catch {
         err => {
             let _ = try { std.sys.Stdio.write_out("\u{1b}[?1049l")?; true } catch { std.sys.IoError { .. } => false }
             std.sys.Tty.restore(input, original)?
@@ -558,38 +564,24 @@ priv fn pick_instance(root: str) -> str needs { std.sys.Fs, std.sys.Process, std
     result
 }
 
-priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str>) -> str
+priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str>, title: str) -> str
     needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let esc = "\u{1b}"
-    let rule = "──────────────────────────────────────────────────────────"
     let selected = 0u64
     let prefix = 0u8
     let count = names.len()
     let redraw = true
     loop {
         if redraw {
-            let frame = "$esc[H$esc[J"
-            frame = "$frame$esc[2m╭$rule╮$esc[0m\r\n"
-            frame = "$frame$esc[2m│$esc[0m  $esc[1;31mDelete VM instance$esc[0m                                      $esc[2m│$esc[0m\r\n"
-            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
-            for i in 0..count {
-                let name = names[i]
-                let status = statuses[i]
-                let preset = presets[i]
-                let n_pad = if name.len() < 32u64 { std.text.repeat(" ", 32u64 - name.len()) } else { "" }
-                let p_pad = if preset.len() < 9u64 { std.text.repeat(" ", 9u64 - preset.len()) } else { "" }
-                let marker = if selected == i { "▸" } else { " " }
-                let row_text = " $marker $name$n_pad  $status $preset$p_pad"
-                let styled = if selected == i {
-                    "$esc[1;7m$row_text$esc[0m"
-                } else {
-                    "   $name$n_pad  $esc[2m$status $preset$p_pad$esc[0m"
-                }
-                frame = "$frame$esc[2m│$esc[0m  $styled  $esc[2m│$esc[0m$esc[K\r\n"
+            let frame = "$esc[H$esc[J  $esc[1;36m$title$esc[0m\r\n\r\n"
+            let first = selected - selected % 8
+            for i in first..(first + 8) {
+                if i >= count { break }
+                let name = column(names[i], 32)
+                let marker = if selected == i { "$esc[1;36m  ▸ " } else { "    " }
+                frame = "$frame$marker$name${statuses[i]}   ${presets[i]}$esc[0m\r\n"
             }
-            frame = "$frame$esc[2m├$rule┤$esc[0m\r\n"
-            frame = "$frame$esc[2m│  ↑↓ move   Enter select   q cancel                       │$esc[0m\r\n"
-            frame = "$frame$esc[2m╰$rule╯$esc[0m\r\n"
+            frame = "$frame\r\n  $esc[2m↑↓ move   Enter select   q cancel$esc[0m\r\n"
             std.sys.Stdio.write_out(frame)?
             redraw = false
         }
@@ -616,74 +608,129 @@ priv fn pick_instance_read(names: Vec<str>, statuses: Vec<str>, presets: Vec<str
 priv fn setup_field(label: str, fallback: str, options: Vec<str>, low: u64, high: u64) -> str
     needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     loop {
-        std.sys.Stdio.write_out("  $label [$fallback] > ")?
+        std.sys.Stdio.write_out("  $label  \u{1b}[36m[$fallback]\u{1b}[0m › ")?
         let chunk = std.bytes.Bytes.new()
         if std.sys.Stdio.read_in(mut chunk)? == 0 { return "" }
         let answer = chunk.to_str()?.trim().ascii_lower_str()
         if answer == "q" { return "" }
         let choice = if answer.is_empty() { fallback.clone() } else { answer }
+        if choice == "y" && options.contains("yes") { return "yes" }
+        if choice == "n" && options.contains("no") { return "no" }
         if options.contains(choice) || (high > 0 && size_valid(choice, low, high)) { return choice }
-        say("  Invalid setting. Enter a listed choice or q to cancel.")?
+        if high > 0 { say("  Invalid setting. Enter a whole number from $low to $high.")? }
+        else { say("  Invalid setting. Enter a listed choice or q to cancel.")? }
     }
 }
 
-priv fn guided_start(root: str, instance: str, activate: bool) -> u8
+priv fn new_profile_name(root: str) -> str needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    say("\n  \u{1b}[1;36mNew profile\u{1b}[0m\n  Each profile has its own VM, disk and settings.")?
+    loop {
+        std.sys.Stdio.write_out("  Profile name (q cancels)  › ")?
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { return "" }
+        let name = chunk.to_str()?.trim()
+        if name == "q" { return "" }
+        if !valid_name(name) {
+            say("  Use 1–32 lowercase letters, digits or hyphens. Start with a letter or digit.")?
+        } else if std.sys.Fs.exists(managed_dir(root, name))? {
+            say("  Name in use. Pick another or run hemvm -p $name start.")?
+        } else { return name.clone() }
+    }
+}
+
+priv fn guided_start(root: str, instance: str, activate: bool, template: str, requested: str) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     if !valid_name(instance) { return 2u8 }
     let work = managed_dir(root, instance)
     let enrolled = managed_enrolled(work)?
     let running = managed_running(work)?
-    let cfg = read_settings(work)?
-    say("HemVM · $instance · ARM64 guest\nEnter accepts a default. q cancels without saving.")?
-    if running {
-        say("Already running. Reconnect now or stop first to change resources.")?
-    } else {
-        if !enrolled {
-            if !std.sys.Fs.exists("$work/resources")? { cfg.preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime") }
-            cfg.preset = setup_field("Preset · runtime / reference (+ portal)", cfg.preset, ["runtime","reference"], 0, 0)?
-            if cfg.preset.is_empty() { return 0u8 }
-            cfg.disk = setup_field("New disk · GiB, 8–4096", cfg.disk, [], 8, 4096)?
-            if cfg.disk.is_empty() { return 0u8 }
-        } else {
-            say("Keeping ${cfg.preset} and the existing ${cfg.disk} GiB disk.")?
-        }
-        cfg.cpus = setup_field("Virtual CPUs · 1–32", cfg.cpus, [], 1, 32)?
-        if cfg.cpus.is_empty() { return 0u8 }
-        cfg.memory = setup_field("Memory · GiB, 2–128", cfg.memory, [], 2, 128)?
-        if cfg.memory.is_empty() { return 0u8 }
-        cfg.arch = setup_field("Containers · auto / arm64 / rosetta (+ amd64)", cfg.arch, ["auto","arm64","rosetta"], 0, 0)?
-        if cfg.arch.is_empty() { return 0u8 }
+    if !enrolled && std.sys.Fs.exists("$work/state.ext4")? {
+        std.sys.Stdio.eprintln("Incomplete profile $instance. Its disk is intact. Choose another name with hemvm -p NAME start.")
+        return 1u8
     }
-    if activate {
-        cfg.kube = setup_field("k3s runs in the guest. Connect kubectl? yes / no", cfg.kube, ["yes","no"], 0, 0)?
+    let cfg = read_settings(work)?
+    if !template.is_empty() {
+        require(!std.sys.Fs.exists(work)?, "Profile name already in use")?
+        cfg = read_settings(managed_dir(root, template))?
+    }
+    let action = if running { "Reconnect" } else if enrolled { "Start" } else { "Create and start" }
+    let esc = "\u{1b}"
+    say("\n  $esc[1;36m$action · $instance$esc[0m\n  $esc[2mEnter accepts defaults  ·  y/n for questions  ·  q cancels$esc[0m")?
+    if !enrolled {
+        if !template.is_empty() {
+            say("  Using settings from $template. Files and keys stay separate.")?
+        } else if !std.sys.Fs.exists("$work/resources")? {
+            cfg.preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime")
+        }
+        require(bootstrap_mode(cfg.preset), "HEMVM_PRESET must be runtime or reference")?
+        say("\n  $esc[1mDocker + Kubernetes$esc[0m are included.\n  The optional web portal manages network storage.")?
+        let portal = if cfg.preset == "reference" { "yes" } else { "no" }
+        let choice = setup_field("Include the web portal?", portal, ["yes","no","runtime","reference"], 0, 0)?
+        if choice.is_empty() { return 0u8 }
+        cfg.preset = if choice == "yes" || choice == "reference" { "reference" } else { "runtime" }
+        say("\n  $esc[1mResources$esc[0m\n  A sparse disk grows with writes. Its limit is fixed at\n  creation and your data stays on disk after shutdown.")?
+        cfg.disk = setup_field("Disk limit in GiB (8–4096)", cfg.disk, [], 8, 4096)?
+        if cfg.disk.is_empty() { return 0u8 }
+    } else {
+        say("\n  This profile keeps its ${cfg.disk} GiB disk and software.\n  For a different size, choose Profiles → Create profile\n  in hemvm i or run hemvm -p my-vm start with a new name.")?
+    }
+    if running {
+        say("  Already running. Stop the VM to change CPU or memory.")?
+    } else {
+        say("  Virtual CPUs share Mac cores on demand, up to this limit.")?
+        cfg.cpus = setup_field("Virtual CPUs (1–32)", cfg.cpus, [], 1, 32)?
+        if cfg.cpus.is_empty() { return 0u8 }
+        say("  Memory is fixed at boot and released on shutdown.")?
+        cfg.memory = setup_field("Memory in GiB (2–128)", cfg.memory, [], 2, 128)?
+        if cfg.memory.is_empty() { return 0u8 }
+        say("\n  $esc[1mIntel containers$esc[0m\n  Rosetta helps run Intel (amd64) images on supported VMs.\n  $esc[36mauto$esc[0m     Use Rosetta when available (recommended)\n  $esc[36moff$esc[0m      Run native ARM64 images only\n  $esc[36mrequire$esc[0m  Fail to start if Rosetta is unavailable")?
+        let mode = if cfg.arch == "arm64" { "off" } else if cfg.arch == "rosetta" { "require" } else { "auto" }
+        let arch = setup_field("Rosetta", mode, ["auto","off","require","arm64","rosetta"], 0, 0)?
+        if arch.is_empty() { return 0u8 }
+        cfg.arch = if arch == "off" { "arm64" } else if arch == "require" { "rosetta" } else { arch }
+    }
+    say("\n  $esc[1mConnections$esc[0m")?
+    let cluster = requested == "start-k3s" || requested == "cluster-up" || requested == "cluster-connect"
+    if activate && cluster {
+        cfg.kube = "yes"
+        say("  Docker and kubectl will use this VM.")?
+    } else if activate {
+        say("  Docker will use this VM. Kubernetes runs either way.\n  Choose yes to point its command-line tool at this VM.")?
+        cfg.kube = setup_field("Connect kubectl?", cfg.kube, ["yes","no"], 0, 0)?
         if cfg.kube.is_empty() { return 0u8 }
-    } else { say("Context switching disabled.")? }
-    let action = if running { "Reconnect" } else if enrolled { "Start and connect" } else { "Create, start and connect" }
-    say("  ${cfg.preset} · ${cfg.cpus} CPUs · ${cfg.memory} GiB RAM · ${cfg.disk} GiB disk · ${cfg.arch}")?
-    if setup_field("$action? yes / no", "yes", ["yes","no"], 0, 0)? != "yes" { return 0u8 }
+    } else { say("  Your Docker and kubectl selections will stay unchanged.")? }
+    let software = if cfg.preset == "reference" { "Docker + Kubernetes + web portal" } else { "Docker + Kubernetes" }
+    let translation = if cfg.arch == "arm64" { "off" } else if cfg.arch == "rosetta" { "required" } else { "auto" }
+    let contexts = if !activate { "Keep current connections" } else if cfg.kube == "yes" { "Connect Docker and kubectl" } else { "Connect Docker" }
+    say("\n  $esc[1;36m$instance$esc[0m  ·  $software\n  ${cfg.cpus} vCPU · ${cfg.memory} GiB RAM · ${cfg.disk} GiB disk · Rosetta $translation\n  $contexts\n")?
+    if setup_field("$action?", "yes", ["yes","no"], 0, 0)? != "yes" { return 0u8 }
     if !running {
         let dir = private_instance(work)?
         let lease = std.sys.Fs.open("$dir/lock", .ReadWriteCreateNoFollow)?
         defer std.sys.Fs.close_quiet(move lease)
         std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
-        require(managed_enrolled(dir)? == enrolled, "Instance changed during setup")?
-        let data = "${cfg.cpus} ${cfg.memory} ${cfg.disk} ${cfg.arch} ${cfg.kube} ${cfg.preset}\n"
-        std.sys.Fs.write_durable("$dir/resources", std.bytes.of_str(data), .Stable)?
+        require(managed_enrolled(dir)? == enrolled && std.sys.Fs.exists("$dir/state.ext4")? == enrolled &&
+            !managed_running(dir)?, "Profile changed during setup")?
+        std.sys.Fs.write_durable("$dir/resources", std.bytes.of_str(render_settings(cfg)), .Stable)?
     }
-    managed_manage(if cfg.kube == "yes" && activate { "start-k3s" } else { "start" }, root, instance, activate)?
+    let action_op = if cluster { requested } else if cfg.kube == "yes" && activate { "start-k3s" } else { "start" }
+    managed_manage(action_op, root, instance, activate)?
 }
 
-priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
+priv fn interactive(root: str, initial: str, verbose: u8, activate: bool) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Tty }
     fails { std.sys.IoError, std.Malformed } {
+    let instance = initial.clone()
     if !valid_name(instance) {
         std.sys.Stdio.eprintln("Invalid instance name")
         return 2u8
     }
     let mode = if activate { "automatic context switching" } else { "activation disabled" }
     let prompt = "hemvm [$instance] > "
-    let tty = menu_terminal()
+    let tty = menu_terminal(true)
+    let guided = tty || menu_terminal(false)
     let selected = 0u64
     if !tty { std.sys.Stdio.write_out("HemVM  /  $instance  /  $mode\n$INTERACTIVE_HELP$prompt")? }
     let pending = ""
@@ -717,9 +764,8 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
             if input == "q" || input == "quit" || input == "exit" { return 0u8 }
             let op = ""
             if pending != "" {
-                let confirm_word = if pending == "vm-delete" { "delete" } else { pending.clone() }
-                if input == "$confirm_word $target" {
-                    op = if pending == "vm-delete" { "delete" } else if pending == "force" { "force-stop" } else { "cluster-$pending" }
+                if input == "$pending $target" {
+                    op = if pending == "delete" { "delete" } else { "force-stop" }
                 } else if tty {
                     notice = "Cancelled."
                 } else {
@@ -728,6 +774,27 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                 pending = ""
             } else {
                 match input {
+                    "new" | "n" | "template" | "t" => {
+                        let copy = input == "template" || input == "t"
+                        if copy && !managed_enrolled(managed_dir(root, instance))? {
+                            if tty { notice = "Select an existing profile to use as a template." }
+                            else { say("Select an existing profile to use as a template.")? }
+                        } else if tty {
+                            let name = new_profile_name(root)?
+                            if !name.is_empty() { target = name; op = if copy { "template" } else { "new" } }
+                            else { notice = "Cancelled." }
+                        } else { say("Run hemvm -p NAME start to create a profile.")? }
+                    },
+                    "switch" | "s" => {
+                        if tty {
+                            if managed_discover(root)?.is_empty() { notice = "No profiles yet. Choose Create profile." }
+                            else {
+                                let name = pick_instance(root, "Switch profile")?
+                                if name.is_empty() { notice = "Cancelled." }
+                                else { instance = name; selected = 0u64 }
+                            }
+                        } else { say("Run hemvm -p NAME i to switch profiles.")? }
+                    },
                     "1" | "status" => op = "status",
                     "2" | "list" => op = "list",
                     "3" | "start" => op = "start",
@@ -738,21 +805,21 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     "7" | "cluster up" => op = "cluster-up",
                     "8" | "cluster connect" => op = "cluster-connect",
                     "9" | "cluster disconnect" => op = "cluster-disconnect",
-                    "10" | "cluster reset" => { target = instance.clone(); pending = "reset" },
-                    "11" | "cluster delete" => { target = instance.clone(); pending = "delete" },
+                    "10" | "cluster reset" => op = "cluster-reset",
+                    "11" | "cluster delete" => op = "cluster-delete",
                     "12" | "delete" => {
                         if tty {
                             let names = managed_discover(root)?
                             if names.is_empty() {
                                 notice = "No VM instances to delete."
                             } else {
-                                let chosen = pick_instance(root)?
+                                let chosen = pick_instance(root, "Delete VM instance")?
                                 if chosen.is_empty() { notice = "Cancelled." }
-                                else { target = chosen; pending = "vm-delete" }
+                                else { target = chosen; pending = "delete" }
                             }
                         } else {
                             target = instance.clone()
-                            pending = "vm-delete"
+                            pending = "delete"
                         }
                     },
                     "d" | "doctor" => op = "doctor",
@@ -768,16 +835,20 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                 }
             }
             if pending != "" {
-                let word = if pending == "vm-delete" { "delete" } else { pending.clone() }
-                let what = if pending == "vm-delete" { "deletes VM instance $target and its state disk" }
-                    else if pending == "force" { "cuts power to $target. Unsaved data may be lost" } else { "erases k3s state on $target" }
+                let word = pending.clone()
+                let what = if pending == "delete" { "deletes VM instance $target and its state disk" }
+                    else { "cuts power to $target. Unsaved data may be lost" }
                 if tty { std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;31mHemVM · $target · confirm $word\u{1b}[0m\n\n")? }
                 std.sys.Stdio.write_out("This $what. Type '$word $target' to confirm > ")?
                 continue
             }
             if op != "" {
-                let run_inst = if op == "delete" { target.clone() } else { instance.clone() }
-                if tty {
+                let creating = op == "new" || op == "template"
+                let run_inst = if op == "delete" || creating { target.clone() } else { instance.clone() }
+                let first_cluster = (op == "start-k3s" || op == "cluster-up" || op == "cluster-connect")
+                    && !managed_enrolled(managed_dir(root, run_inst))?
+                let setup = guided && (op == "start" || creating || first_cluster)
+                if tty && !setup {
                     let label = op.replace("-", " ")
                     std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[H\u{1b}[1;36mHemVM · $run_inst · $label\u{1b}[0m\n\n")?
                 }
@@ -785,13 +856,19 @@ priv fn interactive(root: str, instance: str, verbose: u8, activate: bool) -> u8
                     if op == "list" {
                         let _ = table_list(root)?
                     } else {
-                        let status = if tty && op == "start" { guided_start(root, run_inst, activate)? }
-                                     else { scoped_manage(op, root, run_inst, verbose, activate)? }
+                        let status = if setup {
+                            let template = if op == "template" { instance.clone() } else { "" }
+                            guided_start(root, run_inst, activate, template, op)?
+                        } else { scoped_manage(op, root, run_inst, verbose, activate)? }
                         if status != 0u8 { std.sys.Stdio.eprintln("$op failed (exit $status)") }
                     }
                 } catch {
                     std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("I/O error at $path"),
                     std.Malformed { .. } => std.sys.Stdio.eprintln("Invalid configuration text"),
+                }
+                if creating && std.sys.Fs.exists("${managed_dir(root, run_inst)}/resources")? {
+                    instance = run_inst.clone()
+                    selected = 0u64
                 }
                 if tty && menu_pause()? { return 0u8 }
             }
@@ -856,6 +933,7 @@ pub fn main() -> u8 {
         let with_disk = false
         let force = false
         let with_k3s = false
+        let only_docker = false
         let activate = true
         let help = false
         let verbose = 0u8
@@ -899,6 +977,8 @@ pub fn main() -> u8 {
                 }
             } else if a == "-k" || a == "--kubernetes" {
                 with_k3s = true
+            } else if a == "--docker-only" {
+                only_docker = true
             } else if a == "--no-activate" {
                 activate = false
             } else if a.starts_with("-p=") {
@@ -935,6 +1015,7 @@ pub fn main() -> u8 {
             }
         }
         if malformed || help || pos.len() == 0 || (force && pos[0] != "stop")
+                || (only_docker && (with_k3s || (pos[0] != "start" && pos[0] != "restart")))
                 || ((pos[0] == "start" || pos[0] == "stop") && (with_disk || pos.len() != 1))
                 || (with_k3s && pos[0] != "start" && pos[0] != "restart")
                 || (flags_given(resources) && pos[0] != "start" && pos[0] != "restart")
@@ -965,6 +1046,15 @@ pub fn main() -> u8 {
             } else if verb == "profiles" {
                 table_profiles(root)?
                 0u8
+            } else if verb == "clone" {
+                let source = resolve_instance(flagged)
+                if pos.len() != 2 || with_disk || !valid_name(source) || !valid_name(pos[1]) || source == pos[1] {
+                    std.sys.Stdio.eprintln("Usage: hemvm -p SOURCE clone NEW_NAME")
+                    2u8
+                } else {
+                    clone_profile(root, source, pos[1])?
+                    0u8
+                }
             } else if verb == "delete" {
                 if pos.len() != 2 || !valid_name(pos[1]) || !flag_agrees(flagged, pos[1]) {
                     usage()
@@ -988,7 +1078,7 @@ pub fn main() -> u8 {
                 // the same instance and state disk. One lifecycle
                 // diagnostic for the pair — not one per leg.
                 let instance = resolve_instance(flagged)
-                let start_op = if with_k3s { "start-k3s" } else { "start" }
+                let start_op = if only_docker { "start-docker" } else if with_k3s { "start-k3s" } else { "start" }
                 let resourced = flags_given(resources)
                 let applied = if resourced { apply_start_flags(root, instance.clone(), resources)? } else { 0u8 }
                 let stopped = if applied != 0u8 { applied }
@@ -1011,7 +1101,15 @@ pub fn main() -> u8 {
                     ssh_config(root, instance)?
                 }
             } else if verb == "cluster" {
-                if pos.len() == 4 && pos[1] == "forward" && !with_disk && valid_port_text(pos[2]) && valid_port_text(pos[3])
+                if pos.len() == 3 && (pos[1] == "reset" || pos[1] == "delete") && !with_disk {
+                    let selected = resolve_instance(flagged)
+                    if selected != pos[2] {
+                        std.sys.Stdio.eprintln("Confirmation must match the selected profile")
+                        2u8
+                    } else {
+                        scoped_manage(std.text.concat("confirmed-", pos[1]), root, selected, verbose, activate)?
+                    }
+                } else if pos.len() == 4 && pos[1] == "forward" && !with_disk && valid_port_text(pos[2]) && valid_port_text(pos[3])
                         && !pos[2].starts_with("0") && !pos[3].starts_with("0") && parse_u64_opt(pos[3]).unwrap_or(0) >= 1024 {
                     let ports = std.text.join(pos.slice(2, 4), " ")
                     scoped_manage("cluster-forward $ports", root, resolve_instance(flagged), verbose, activate)?
@@ -1025,12 +1123,12 @@ pub fn main() -> u8 {
                 }
             } else if verbs.contains(verb) {
                 let instance = resolve_instance(flagged)
-                let op = if force { "force-stop" } else if verb == "start" && with_k3s { "start-k3s" } else { verb.clone() }
+                let op = if force { "force-stop" } else if only_docker { "start-docker" } else if verb == "start" && with_k3s { "start-k3s" } else { verb.clone() }
                 let resourced = flags_given(resources)
                 let applied = if resourced { apply_start_flags(root, instance.clone(), resources)? } else { 0u8 }
                 // Explicit resource flags beat the guided setup.
                 let status = if applied != 0u8 { applied }
-                    else if op == "start" && menu_terminal() && !resourced { guided_start(root, instance, activate)? }
+                    else if op == "start" && menu_terminal(false) && !resourced { guided_start(root, instance, activate, "", op)? }
                     else { scoped_manage(op, root, instance, verbose, activate)? }
                 if valid_name(instance) {
                     let _ = diagnostic("lifecycle", "verb=$verb profile=$instance exit=$status")

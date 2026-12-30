@@ -1,69 +1,51 @@
-# Resource model — sharing the Mac with the VM layer
+# Sizing a HemVM profile
 
-Colima was static: a fixed 8 CPU / 14 GiB / 50 GiB reservation for as long
-as the profile ran. The question (2026-12-27): can HemVM share resources
-with the Mac *as needed*, and can a Colima-sized shape be replicated on
-demand? Answer per layer — most of it is already true; the one static knob
-has plumbing that is attached but undriven.
+Each profile is a separate Linux VM under `~/.hemlin-vm/<name>`. Creating
+another profile gives you an empty workspace with its own disk, keys,
+containers and Kubernetes state. The downloaded release cache is shared.
+The table describes source builds. Homebrew 0.5.6 defaults to 32 GiB
+for new disks. Check `hemvm start --help` for the installed defaults.
 
-## Capability matrix
-
-| Layer | Today (lima 2.3.2 + VZ) | Dynamic? |
+| Setting | Default | What happens on your Mac |
 | --- | --- | --- |
-| CPU | `cpus:` is a **cap, not a reservation** — VZ time-slices vCPUs onto pCPUs; an idle guest costs ~0 | **Yes, already** |
-| Disk | Sparse image that grows with data — the 32 GiB is virtual; actual usage is what was written (Colima's 50 GiB worked the same way) | **Yes, already** |
-| Memory | `memory:` is fixed at boot — **the one static knob** (see below) | Plumbing exists, undriven |
-| Per-job | Disposable-instance pattern (`blood run tools -- workspace`, share tests, `hemlin-prov`): small VM per workload, torn down after | **Yes, already** |
+| Virtual CPUs | 2 | macOS schedules up to this many virtual CPUs on shared cores. Idle CPUs leave time for other apps. |
+| Memory | 4 GiB | The VM sees a fixed amount of RAM from boot until shutdown. Budget for the full amount while it runs. |
+| Disk | 50 GiB | The sparse disk takes space for filesystem metadata and written blocks. Its capacity is fixed at creation. |
 
-### Memory: attached, idle, and the upgrade path
+Try the defaults for light development. For parallel builds, increase the
+CPU count. If workloads run out of memory, stop the VM and increase RAM.
+Leave memory for macOS and any other running profiles. The native launcher
+does not dynamically shrink the VM's memory when a container exits.
 
-lima 2.3.2 **unconditionally attaches a VZ virtio-traditional memory
-balloon device** (`pkg/driver/vz/vm_darwin.go:803`, `attachOtherDevices` —
-alongside entropy and socket devices) but **never drives it**: no config
-key, no inflate/deflate logic, no stats. The guest side is ready — the
-`virtio_balloon` module is loaded (refcount 0, nothing inflating it).
-
-Meanwhile macOS already reclaims softly: memory compression + swap.
-Measured on the live guest (2026-12-27, 2 GiB spec):
-
-```
-total 1942 MiB · used 995 · buff/cache 967 · available 946
-swap: 1941 total, 283 in use
-k3s server RSS 468 MB (the big consumer) · dockerd 58 · containerd 40 ·
-metrics-server 34 · lima-guestagent 22 · nginx+svclb negligible
+```bash
+hemvm -p dev stop
+hemvm -p dev start --cpu 4 --memory 8
 ```
 
-So the host is already borrowing guest pages under pressure; what is
-missing is a *deliberate* give-back.
+## Disk space
 
-## Replicating a Colima shape on demand
+In a local test, a new 50 GiB disk used about 263 MiB on the Mac before
+its first boot. Actual usage varies with the filesystem and workload.
+A 100 GiB disk can eventually use the entire 100 GiB.
+Leave room for the downloaded release, VM files and other profiles.
+Deleting files inside the VM may free space for the guest without reducing
+the disk file's physical footprint on macOS. Use `du -h` to see the space
+occupied by the disk, and `hemvm list` to see its configured capacity.
 
-- `colima start` restores the preserved 8/14/50 profile (image store +
-  volumes persist across stop; `docker context use colima` to switch back).
-- Any other shape: `colima start --cpu N --memory M --disk D`, profiles,
-  or a custom template.
-- HemVM-native (preferred long-term): re-spec the guest
-  (`limactl edit` + restart for memory; disk grows), or per-instance specs
-  through the HemVM host CLI — queue item 14 (named guests, per-instance
-  cpu/mem/disk, drift-refusal kept).
+```bash
+hemvm -p builds start --disk 100
+du -h ~/.hemlin-vm/builds/state.ext4
+```
 
-## Upgrade path (P4 — native HemVM)
+Stopping a profile releases its CPU and RAM and keeps the disk.
+An existing disk retains its original size, including older 32 GiB disks.
+For another capacity, choose **Profiles → Create profile** in `hemvm i`
+or run `hemvm -p builds-2 start` with a fresh lowercase name. Move any data you need separately before deleting an old profile.
 
-1. **Drive the balloon.** Inflate when the Mac is under pressure, deflate
-   when idle → guest free pages get reclaimed. The device and guest driver
-   already exist; what is missing is the control loop (host-side policy +
-   guest-side free-page accounting). This is the "share with the Mac as
-   needed" knob, and it belongs to HemVM, not lima.
-2. **Size at create time.** HemVM host CLI spec → VZ configuration
-   (item 14 feeds this directly).
-3. **Verify free-page-reporting / VZ memory hints** at build time — if the
-   framework exposes them, they compose with the balloon.
+## Intel containers
 
-## Decision (2026-12-27)
-
-- Keep the 2 GiB static spec for now — right-sized (available 946 MiB,
-  k3s-dominated, c6 sizing rule holds: idle sets under ~300 MiB fit
-  alongside k3s) and macOS reclaims under pressure.
-- Balloon-driven memory sharing joins **P4 scope** (native HemVM).
-- Item 14's HemVM host CLI exposes per-instance cpu/mem/disk so
-  "replicate that shape" becomes a HemVM-native verb.
+The guest runs ARM64. Auto uses Rosetta for Intel (amd64) images when
+both the Mac and the guest support it. Otherwise the VM starts with
+ARM64 support only. Off skips Rosetta. Require stops startup if the Mac
+cannot share Rosetta or the guest cannot confirm that it registered it.
+These choices are stored as `auto`, `arm64` and `rosetta` respectively.

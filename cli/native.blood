@@ -176,7 +176,24 @@ priv fn native_launcher() -> str needs { std.sys.Fs, std.sys.Env } fails { std.s
 
 priv fn bootstrap_mode(mode: str) -> bool { mode == "runtime" || mode == "reference" }
 
-priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn project_mode() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.sys.Env.var("HEMVM_PROJECT").unwrap_or("")
+    let mode = std.sys.Env.var("HEMVM_PROJECT_MODE").unwrap_or("")
+    if path.is_empty() && mode.is_empty() { return "" }
+    require(path.starts_with("/") && path != "/" && path != std.sys.Env.var("HOME").unwrap_or("") &&
+        std.sys.Fs.stat(path)?.kind == .Dir, "HEMVM_PROJECT must be an absolute project directory")?
+    require(mode.is_empty() || mode == "ro" || mode == "rw", "HEMVM_PROJECT_MODE must be ro or rw")?
+    if mode.is_empty() { "ro" } else { mode }
+}
+
+priv fn require_project_support(work: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    require(debug(work, "cat /etc/init.d/S96host", false)?.contains("HEMLIN_PROJECT_READY"),
+        "This guest lacks project sharing support. Use an updated Hemlin OS image.")?
+}
+
+priv fn docker_only(cluster: str) -> bool { cluster == "off" || cluster == "delete" }
+
+priv fn native_argv(mode: str, work: str, cluster: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     if bootstrap_mode(mode) {
         let argv = [native_launcher()?, "$work/Image", "$work/rootfs.ext2", "$work/state.ext4",
                     "bootstrap", load("$work/device")?.trim(), load("$work/generation")?.trim(), mode.clone()]
@@ -189,6 +206,19 @@ priv fn native_argv(mode: str, work: str) -> Vec<str> needs { std.sys.Fs, std.sy
             args.push(cfg.cpus)
             args.push(cfg.memory)
             args.push(cfg.arch)
+        }
+        let project = project_mode()?
+        if !project.is_empty() {
+            require_project_support(work)?
+            args.push("--project")
+            args.push(std.sys.Env.var("HEMVM_PROJECT").unwrap_or(""))
+            args.push(project)
+        }
+        if !cluster.is_empty() {
+            require(debug(work, "cat /etc/init.d/S96host", false)?.contains("HEMLIN_CLUSTER_MODE"),
+                "This guest requires an updated Hemlin OS image for cluster controls")?
+            args.push("--cluster")
+            args.push(cluster.clone())
         }
         return args
     }
@@ -267,11 +297,14 @@ priv fn instance_forwards_with_config(work: str, ip: str, runtime: bool, probe: 
     if bootstrap_mode(mode) {
         let lb = config.lb.clone()
         let api = config.api.clone()
-        for forward in ["127.0.0.1:$lb:$ip:8081", "127.0.0.1:$api:127.0.0.1:6443",
-                        "./docker.sock:/var/run/docker.sock"] {
-            ssh.push("-L")
-            ssh.push(forward.clone())
+        if !api.is_empty() {
+            for forward in ["127.0.0.1:$lb:$ip:8081", "127.0.0.1:$api:127.0.0.1:6443"] {
+                ssh.push("-L")
+                ssh.push(forward.clone())
+            }
         }
+        ssh.push("-L")
+        ssh.push("./docker.sock:/var/run/docker.sock")
         if mode == "reference" {
             if !config.portal.is_empty() {
                 let portal = config.portal.clone()
@@ -644,12 +677,13 @@ priv fn publish_clients(work: str, yaml: str, ping: str) needs { std.sys.Fs, std
 }
 
 priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase: str, token: str, mode: str,
-         watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
+         watch: std.sys.SignalWatcher, only_docker: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let probe = phase == "test"
     let target = "probe@$ip"
     let config = if bootstrap_mode(mode) { managed_read_config(work, mode)? } else { managed_read_config(work, "")? }
+    if only_docker { config.api = "" }
     let yaml = ""
-    if probe || runtime {
+    if probe || (runtime && !only_docker) {
         let ssh = ssh_args(work)
         if config.ssh != "22" && !config.ssh.is_empty() {
             ssh.push("-p")
@@ -692,11 +726,14 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     require(tunnel.try_wait()? is .None, "SSH forwarding failed")?
     if probe { say("Authenticated probe and verified portal over SSH -L")?; return }
     if !runtime || mode == "reference" { say("Portal $base")? }
-    if runtime {
+    if only_docker {
+        require(ping.trim() == "OK", "Docker socket forwarding failed")?
+        say("DOCKER_HOST=unix://$work/docker.sock")?
+    } else if runtime {
         publish_clients(work, yaml, ping)?
         say("DOCKER_HOST=unix://$work/docker.sock\nKUBECONFIG=$work/kubeconfig")?
     }
-    if phase == "run" { monitor(mut vm, mut tunnel, watch, work, ip, runtime, mode, config)?; return }
+    if phase == "run" { monitor(mut vm, mut tunnel, watch, work, ip, runtime && !only_docker, mode, config)?; return }
     let self_bin = if std.os.argv0_bytes() is .Some(raw) {
         let name = std.bytes.Bytes.into_str_lossy(move raw)
         std.sys.which(name.clone(), .BinaryOnly) ?? name
@@ -717,9 +754,22 @@ priv fn serve(mut vm: std.sys.IoChild, work: str, ip: str, runtime: bool, phase:
     }
 }
 
+// A Rosetta share on the Mac still needs a working Linux binfmt handler.
+priv fn check_rosetta(arch: str, log: str) fails { std.sys.IoError } {
+    if arch != "rosetta" { return }
+    let lines = log.lines()
+    require(lines.contains("HEMLIN_ROSETTA_READY") && !lines.contains("HEMLIN_ROSETTA_UNAVAILABLE"),
+            "This VM could not enable Intel containers. Choose Rosetta auto or create a profile with an updated guest.")?
+}
+
 priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime: bool,
-                  phase: str, token: str, watch: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
-    let log = watch_console(watch, mut guest, BOOT_OK, !runtime || mode == "reference", runtime, "BOOTTIMING")?
+                  phase: str, token: str, watch: std.sys.SignalWatcher, cluster: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
+    let only_docker = docker_only(cluster)
+    let log = watch_console(watch, mut guest, BOOT_OK, !runtime || mode == "reference", runtime && !only_docker, "BOOTTIMING")?
+    if !cluster.is_empty() {
+        require(log.lines().contains("HEMLIN_CLUSTER_MODE $cluster") && log.lines().contains("HEMLIN_DOCKER_READY")
+            && log.lines().contains("HEMLIN_K3S_READY") != only_docker, "Guest did not confirm requested cluster mode")?
+    }
     let ip = guest_ip(log)?
     save("$work/guest-ip", "$ip\n")?
     enroll(work, log)?
@@ -727,15 +777,21 @@ priv fn native_session(mut guest: std.sys.IoChild, work: str, mode: str, runtime
         let generation = load("$work/generation")?.trim()
         require(log.lines().contains("HEMLIN_GENERATION $generation $mode"), "Unconfirmed bootstrap selection")?
         require(log.lines().contains("HEMLIN_PORTAL_READY") == (mode == "reference"), "Wrong portal capability")?
+        let project = project_mode()?
+        if !project.is_empty() {
+            require(log.lines().contains("HEMLIN_PROJECT_READY $project"), "Guest did not confirm project access")?
+        }
         if phase == "run" { unlink_quiet("$work/seed.ext4") }
+        if cluster == "reset" && std.sys.Fs.exists("$work/clone-pending")? { std.sys.Fs.remove("$work/clone-pending")? }
+        if std.sys.Fs.exists("$work/resources")? { check_rosetta(read_settings(work)?.arch, log)? }
     } else if mode != "run" {
         require(log.lines().contains(phase), "Guest state check failed")?
         if mode == "test-qemu" { return }
     }
-    serve(mut guest, work, ip, runtime, if mode == "test" { "test" } else { phase.clone() }, token, mode, watch)?
+    serve(mut guest, work, ip, runtime, if mode == "test" { "test" } else { phase.clone() }, token, mode, watch, only_docker)?
 }
 
-priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
+priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str, cluster: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     if bootstrap_mode(mode) && phase != "run" {
         require((phase == "seed" || phase == "verify") && std.sys.Fs.exists("$work/seed.ext4")? == (phase == "seed"),
                 "Wrong bootstrap media for qualification phase")?
@@ -744,10 +800,10 @@ priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str)
     if runtime && std.sys.Fs.exists("$work/kubeconfig")? { std.sys.Fs.remove("$work/kubeconfig")? }
     let watch = std.sys.Signals.open([.Int, .Term])?
     defer close_watch(move watch)
-    let vm = spawn(work, native_argv(mode, work)?, true)?
+    let vm = spawn(work, native_argv(mode, work, cluster)?, true)?
     defer std.sys.IoChild.abort(move vm)
     let result: Option<std.sys.IoError> = try {
-        native_session(mut vm, work, mode, runtime, phase, token, watch)?
+        native_session(mut vm, work, mode, runtime, phase, token, watch, cluster)?
         .None
     } catch { err => .Some(err) }
     if runtime {
@@ -797,7 +853,7 @@ priv fn instance_run(images: str, dir: str, phase: str, token: str) needs { std.
     std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
     let runtime = prepare_instance(images, work)?
     require(phase == "run" || runtime, "Qualification requires a runtime image")?
-    native_boot(work, "run", runtime, phase, token)?
+    native_boot(work, "run", runtime, phase, token, "")?
 }
 
 priv fn valid_hex_token(token: str) -> bool {
@@ -1112,7 +1168,7 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
     if mode == "_supervise" { native_supervise(args)?; return }
     if mode == "qualify-bootstrap" { qualify_bootstrap(args)?; return }
     if mode == "enroll-bootstrap" { enroll_bootstrap(args)?; return }
-    if mode == "run-bootstrap" { run_bootstrap(args)?; return }
+    if mode == "run-bootstrap" { run_bootstrap(args, "")?; return }
     if mode == "verify-bootstrap" {
         require(args.len() == 7, "native verify-bootstrap IMAGES SEED TRUSTED_DER MANIFEST_SHA256 GENERATION_SHA256")?
         verify_bootstrap(args[2], args[3], BootstrapPins {
@@ -1170,10 +1226,19 @@ priv fn native_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.
         require(!native_payload(load("$images/MANIFEST")?.lines())?, "Use native qualify for runtime images")?
         let _ = prepare_vm(images, work, "64M")?
         for marker in ["HEMLIN_STATE_WRITTEN", "HEMLIN_STATE_VERIFIED"] {
-            native_boot(work, mode, false, marker, "")?
+            native_boot(work, mode, false, marker, "", "")?
         }
         say("$mode passed: portal healthy, state and SSH identity persisted across two boots")?
     }
+}
+
+test "Docker only keeps the socket and portal but omits cluster ports" {
+    assert docker_only("off") && docker_only("delete") && !docker_only("reset") && !docker_only("")
+    let config = InstanceConfig { api: "", lb: "48081", portal: "48199", ssh: "22" }
+    let argv = instance_forwards_with_config("/tmp/reference", "192.0.2.1", true, false, "reference", config)
+    assert argv.contains("./docker.sock:/var/run/docker.sock")
+    assert argv.contains("127.0.0.1:48199:127.0.0.1:8199")
+    for arg in argv { assert !arg.contains(":6443") && !arg.contains(":8081") }
 }
 
 test "bootstrap forwards never claim the fleet or grant runtime the portal" {
@@ -1214,6 +1279,19 @@ test "missing image fails before first setup creates the instance" {
         let refused = try { native_cmd(["native", "run", "--images", work.clone(), "--instance", "$work/new"])?; false }
             catch { std.sys.IoError { path, .. } => path.contains("nas-full") }
         assert refused && !std.sys.Fs.exists("$work/new")?
+    }
+}
+
+test "required Rosetta needs guest confirmation even when the Mac shares it" {
+    let attached = "hemvm-vm: rosetta enabled (virtiofs tag=rosetta)\n"
+    let ready = "HEMLIN_ROSETTA_READY\n"
+    let unavailable = "HEMLIN_ROSETTA_UNAVAILABLE\n"
+    check_rosetta("rosetta", ready)?
+    for log in ["", attached, unavailable.clone(), "HEMLIN_ROSETTA_READY_EXTRA\n", std.text.concat(ready, unavailable)] {
+        check_rosetta("auto", log)?
+        check_rosetta("arm64", log)?
+        let refused = try { check_rosetta("rosetta", log)?; false } catch { std.sys.IoError { .. } => true }
+        assert refused
     }
 }
 

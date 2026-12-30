@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -32,6 +32,57 @@ function fixture() {
   }
   return { home, work, env, mock, run, enroll, clean: () => rmSync(home, { recursive: true, force: true }) };
 }
+
+test("project sharing rejects unsafe paths, unexpected modes, running VMs and unsupported images", () => {
+  const f = fixture();
+  try {
+    const env: NodeJS.ProcessEnv = f.env;
+    for (const path of ["/", f.home, "relative", join(f.home, "docker")]) {
+      env.HEMVM_PROJECT = path;
+      expect(f.run(["start"]).text).toContain("absolute project directory");
+    }
+    env.HEMVM_PROJECT = join(f.home, "a project");
+    mkdirSync(env.HEMVM_PROJECT);
+    env.HEMVM_PROJECT_MODE = "write";
+    expect(f.run(["start"]).text).toContain("ro or rw");
+    expect(existsSync(join(f.work, "state.ext4"))).toBeFalse();
+    delete env.HEMVM_PROJECT_MODE;
+    f.enroll();
+    expect(f.run(["start"]).text).toContain("Stop the VM");
+    rmSync(join(f.work, "supervisor.pid"));
+    f.mock("debugfs", "echo old-guest");
+    expect(f.run(["start"]).text).toContain("lacks project sharing support");
+  } finally { f.clean(); }
+});
+
+test("clone refuses running profiles, existing destinations and unsafe names", () => {
+  const f = fixture();
+  try {
+    f.enroll();
+    for (const name of ["../other", "test", "new/profile"]) expect(f.run(["clone", name]).code).toBe(2);
+    expect(f.run(["clone", "new"]).text).toContain("stopped");
+    mkdirSync(join(f.home, ".hemlin-vm/new"));
+    expect(f.run(["clone", "new"]).text).toContain("unused destination");
+    expect(existsSync(join(f.home, ".hemlin-vm/new/state.ext4"))).toBeFalse();
+  } finally { f.clean(); }
+});
+
+test("cluster maintenance requires a stopped, booted profile and a matching confirmation", () => {
+  const f = fixture();
+  try {
+    expect(f.run(["start", "-k", "--docker-only"]).code).toBe(2);
+    expect(f.run(["stop", "--docker-only"]).code).toBe(2);
+    for (const action of ["reset", "delete"]) {
+      expect(f.run(["cluster", action]).code).toBe(1);
+      expect(f.run(["cluster", action, "other"]).code).toBe(2);
+      expect(f.run(["cluster", action, "test"]).text).toContain("booted successfully");
+    }
+    f.enroll();
+    for (const args of [["start", "--docker-only"], ["cluster", "reset", "test"], ["cluster", "delete", "test"]])
+      expect(f.run(args).text).toContain("Stop the VM");
+    expect(readFileSync(join(f.work, "state.ext4"), "utf8")).toBe("2\n");
+  } finally { f.clean(); }
+});
 
 test("graceful and force stop target only the verified supervisor or launcher", () => {
   const f = fixture();
@@ -71,9 +122,93 @@ test("terminal setup validates sizes and cancels before creating a disk", async 
     proc.terminal!.write("runtime\n7\n40\n4\n8\narm64\nno\nno\n");
     expect(await proc.exited).toBe(0);
     expect(text).toContain("Invalid setting");
-    expect(text).toContain("4 CPUs · 8 GiB RAM · 40 GiB disk · arm64");
+    expect(text).toContain("4 vCPU · 8 GiB RAM · 40 GiB disk · Rosetta off");
+    expect(text).toContain("sparse disk");
+    expect(text).toContain("fixed at boot");
+    expect(text).toContain("share Mac cores");
     expect(existsSync(join(f.work, "resources"))).toBeFalse();
   } finally { proc.terminal!.close(); f.clean(); }
+});
+
+async function menu(f: ReturnType<typeof fixture>, steps: [string, string][]) {
+  let transcript = "", offset = 0;
+  const proc = Bun.spawn([cli, "-p", "test", "i"], { env: f.env,
+    terminal: { cols: 80, rows: 24, data(terminal, bytes) {
+      transcript += Buffer.from(bytes).toString();
+      if (steps.length && transcript.slice(offset).includes(steps[0][0])) {
+        offset = transcript.length;
+        terminal.write(steps.shift()![1]);
+      }
+    } },
+  });
+  const timer = setTimeout(() => proc.kill("SIGKILL"), 4000);
+  try {
+    expect(await proc.exited, transcript).toBe(0);
+    expect(steps, transcript).toHaveLength(0);
+    return transcript;
+  } finally { clearTimeout(timer); proc.terminal!.close(); }
+}
+
+test("create a separate profile, retry a duplicate name, then switch back", async () => {
+  const f = fixture();
+  try {
+    f.enroll();
+    const text = await menu(f, [
+      ["Start or configure", "\x1b[D"], ["Create profile", "\r"],
+      ["Profile name", "../oops\ntest\nsecond\n"],
+      ["Include the web portal?", "y\n\n6\n8\noff\nn\ny\n"],
+      ["Press any key", "\r"], ["HemVM · second", "s\r"],
+      ["Switch profile", "\r"], ["HemVM · test", "q"],
+    ]);
+    expect(text).toContain("Name in use");
+    expect(text).toContain("50 GiB disk");
+    expect(text).not.toContain("quick -k");
+    expect(readFileSync(join(f.home, ".hemlin-vm/second/resources"), "utf8")).toBe("6 8 50 arm64 no reference\n");
+    expect(existsSync(join(f.work, "resources"))).toBeFalse();
+    expect(readFileSync(join(f.work, "state.ext4"), "utf8")).toBe("2\n");
+  } finally { f.clean(); }
+});
+
+test("a template prefills settings and permits a new capacity without copying state", async () => {
+  const f = fixture();
+  try {
+    f.enroll();
+    rmSync(join(f.work, "supervisor.pid"));
+    const original = "5 9 32 arm64 yes reference\n";
+    writeFileSync(join(f.work, "preset"), "reference\n");
+    writeFileSync(join(f.work, "resources"), original);
+    writeFileSync(join(f.work, "client"), "fixture");
+    const text = await menu(f, [
+      ["Start or configure", "\x1b[D\x1b[B"], ["Use as template", "\r"],
+      ["Profile name", "from-test\n"], ["Using settings from test", "\n100\n\n\n\n\ny\n"],
+      ["Press any key", "q"],
+    ]);
+    expect(text).toContain("5 vCPU · 9 GiB RAM · 100 GiB disk");
+    const dest = join(f.home, ".hemlin-vm/from-test");
+    expect(readFileSync(join(dest, "resources"), "utf8")).toBe("5 9 100 arm64 yes reference\n");
+    expect(readFileSync(join(f.work, "resources"), "utf8")).toBe(original);
+    for (const file of ["client", "state.ext4", "config", "schema"])
+      expect(existsSync(join(dest, file))).toBeFalse();
+  } finally { f.clean(); }
+});
+
+test("stopped profiles explain disk reuse and cancelling a new profile keeps the selection", async () => {
+  const f = fixture();
+  try {
+    f.enroll();
+    rmSync(join(f.work, "supervisor.pid"));
+    truncateSync(join(f.work, "state.ext4"), 32 * 2 ** 30);
+    const text = await menu(f, [
+      ["Start or configure", "\r"], ["Virtual CPUs", "q\n"],
+      ["Press any key", "\r"], ["HemVM · test", "n\r"],
+      ["Profile name", "second\nno\n"], ["Disk limit", "q\n"],
+      ["Press any key", "\r"], ["HemVM · test", "q"],
+    ]);
+    expect(text).toContain("32 GiB disk");
+    expect(text).toContain("hemvm -p");
+    expect(existsSync(join(f.home, ".hemlin-vm/second"))).toBeFalse();
+    expect(existsSync(join(f.work, "resources"))).toBeFalse();
+  } finally { f.clean(); }
 });
 
 test("accepted settings persist if the first download fails", async () => {
@@ -85,5 +220,63 @@ test("accepted settings persist if the first download fails", async () => {
     expect(await proc.exited).toBe(1);
     expect(readFileSync(join(f.work, "resources"), "utf8")).toBe("6 12 64 rosetta yes reference\n");
     expect(existsSync(join(f.work, "state.ext4"))).toBeFalse();
+  } finally { proc.terminal!.close(); f.clean(); }
+});
+
+test("resource flags default to 50 GiB and never resize an existing disk", () => {
+  const f = fixture();
+  try {
+    expect(f.run(["start", "--cpu", "3"]).code).toBe(1);
+    const settings = join(f.work, "resources");
+    expect(readFileSync(settings, "utf8")).toBe("3 4 50 auto no runtime\n");
+    f.enroll();
+    writeFileSync(settings, "3 4 32 auto no runtime\n");
+    expect(f.run(["start", "--disk", "90"]).text).toContain("Keeping the existing 32 GiB disk");
+    expect(readFileSync(settings, "utf8")).toBe("3 4 32 auto no runtime\n");
+  } finally { f.clean(); }
+});
+
+test("arrow keys in one read stay on the chosen tab", async () => {
+  const f = fixture();
+  try {
+    const text = await menu(f, [
+      ["Start or configure", "\x1b[C\x1b[B"],
+      ["wait for the cluster", "\x1b[D\x1b[B\x1b[B\x1b[B"],
+      ["Cut power only if stuck", "\r"], ["force test", "no\r"],
+      ["Cancelled.", "q"],
+    ]);
+    expect(text).toContain("Start with Kubernetes");
+    expect(existsSync(join(f.home, "signals"))).toBeFalse();
+  } finally { f.clean(); }
+});
+
+test("starting from Kubernetes offers disk setup before creating a profile", async () => {
+  for (const command of ["cluster up", "cluster connect", "4"]) {
+    const f = fixture();
+    try {
+      const text = await menu(f, [
+        ["Start or configure", command + "\r"],
+        ["Include the web portal?", "\n100\n\n\n\n"],
+        ["Create and start?", "n\n"],
+        ["Press any key", "q"],
+      ]);
+      expect(text).toContain("100 GiB disk");
+      expect(text).toContain("Docker and kubectl will use this VM");
+      expect(text).not.toContain("Connect kubectl?");
+      expect(existsSync(join(f.work, "resources"))).toBeFalse();
+    } finally { f.clean(); }
+  }
+});
+
+test("small terminals still offer disk setup and q leaves no settings", async () => {
+  const f = fixture();
+  let text = "";
+  const proc = Bun.spawn([cli, "-p", "test", "start"], { env: f.env,
+    terminal: { cols: 50, rows: 12, data(_, bytes) { text += Buffer.from(bytes).toString(); } } });
+  try {
+    proc.terminal!.write("\nq\n");
+    expect(await proc.exited).toBe(0);
+    expect(text).toContain("Disk limit");
+    expect(existsSync(join(f.work, "resources"))).toBeFalse();
   } finally { proc.terminal!.close(); f.clean(); }
 });
