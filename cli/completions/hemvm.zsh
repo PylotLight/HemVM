@@ -17,7 +17,8 @@ _arguments \
   '(-k --kubernetes)'{-k,--kubernetes}'[start/restart: bring up k3s and activate its context]' \
   '(-f --force)'{-f,--force}'[stop only, cut power and risk unsaved data]' \
   '--cpu=[start/restart: vCPUs (1-32)]:cpus:' \
-  '--memory=[start/restart: guest memory in GiB (2-128)]:memory:' \
+  '--memory=[start/restart: maximum guest memory in GiB (2-128)]:memory:' \
+  '--memory-min=[start/restart: native balloon floor in GiB (2 to below max, 0 for fixed)]:memory_min:' \
   '--disk=[start/restart: new state disk size in GiB (8-4096)]:disk:' \
   '--preset=[start/restart: runtime or reference]:preset:(runtime reference)' \
   '--no-activate[do not switch active Docker or kubectl context]' \

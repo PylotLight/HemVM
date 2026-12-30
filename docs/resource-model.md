@@ -9,18 +9,36 @@ The table describes HemVM 0.6.0 and later. Earlier builds defaulted to
 | Setting | Default | What happens on your Mac |
 | --- | --- | --- |
 | Virtual CPUs | 2 | macOS schedules up to this many virtual CPUs on shared cores. Idle CPUs leave time for other apps. |
-| Memory | 4 GiB | The VM sees a fixed amount of RAM from boot until shutdown. Budget for the full amount while it runs. |
+| Memory | 4 GiB | Fixed at boot by default and released on shutdown. Set `--memory-min` to reclaim idle RAM automatically with Apple Virtualization memory ballooning. |
 | Disk | 50 GiB | The sparse disk takes space for filesystem metadata and written blocks. Its capacity is fixed at creation. |
 
 Try the defaults for light development. For parallel builds, increase the
 CPU count. If workloads run out of memory, stop the VM and increase RAM.
-Leave memory for macOS and any other running profiles. The native launcher
-does not dynamically shrink the VM's memory when a container exits.
+Leave memory for macOS and any other running profiles. By default the native
+launcher keeps guest RAM fixed until shutdown; pass `--memory-min` to opt into
+automatic memory ballooning.
 
 ```bash
 hemvm -p dev stop
-hemvm -p dev start --cpu 4 --memory 8
+hemvm -p dev start --cpu 4 --memory 8 --memory-min 2
 ```
+
+## Automatic memory ballooning (`--memory-min`)
+
+Native ARM64 profiles support Apple Virtualization's `virtio-balloon` device
+when `--memory-min` is configured to a floor from `2` GiB up to below
+`--memory`. Pass `--memory-min 0` while stopped to return to fixed RAM.
+
+- **Boot at ceiling:** The VM boots with the full `--memory` ceiling so startup
+  and bursty builds have immediate headroom.
+- **Gradual idle reclaim:** Every 5 seconds the supervisor reads guest
+  `/proc/meminfo` over the instance's authenticated SSH control socket. After
+  three consecutive samples with at least 1,792 MiB of `MemAvailable`, it steps
+  the target down by 256 MiB toward `--memory-min`.
+- **Fail-safe restore:** If guest `MemAvailable` drops below 1,024 MiB, guest
+  measurements fail, or the supervisor stops refreshing its private
+  `balloon.target` lease within 45 seconds, the launcher immediately requests
+  the full `--memory` ceiling back.
 
 ## Disk space
 

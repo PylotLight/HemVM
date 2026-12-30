@@ -5,8 +5,8 @@ const CLI_VERSION: str = "0.7.0"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
-const USAGE: str = "HemVM — macOS VM manager for native ARM64 Hemlin OS and x86_64 UEFI Linux ISOs.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM template wizard and management menu\n  check               Validate host prerequisites\n  start               Start a VM (creates ARM64 VZ profile if new; boots x86_64 ISO if configured)\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  forward PORT [HOST] Forward guest loopback TCP to Mac loopback\n  cluster forward     Forward a guest interface TCP port to Mac loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  clone NAME          Copy a stopped VM into a new profile with fresh keys\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List all ARM64 and x86_64 instances and their status\n  profiles            List all instance profiles under ~/.hemvm\n\nHost + OS surfaces:\n  vm                  x86_64 UEFI ISO VMs: pull|create|boot|attach|eject|disk|forward|info\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --docker-only       start/restart without k3s on supported guests\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
-const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]\nConfigure, create or resume the ARM64 VM and connect Docker in one step.\nIn a terminal, start guides setup. Use -k to skip setup and connect kubectl.\nResource flags skip the guided setup; they persist in ~/.hemvm/<instance>/resources.\nCPU and memory can change while stopped. Disk size and preset are fixed at creation.\n  -p, --profile NAME   select or create a separate VM with its own disk\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  --docker-only        skip k3s for this boot (requires a compatible guest)\n  --cpu N              shared vCPUs, 1-32 (default 2)\n  --memory GIB         GiB while running, 2-128 (default 4, fixed at boot)\n  --disk GIB           sparse GiB limit, 8-4096 (default 50, creation only)\n  --preset MODE        runtime (default: Docker + k3s) or reference (+ Hemlin portal);\n                       first start only, must agree with the recorded preset\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
+const USAGE: str = "HemVM — macOS VM manager for native ARM64 Hemlin OS and x86_64 UEFI Linux ISOs.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM template wizard and management menu\n  check               Validate host prerequisites\n  start               Start a VM (creates ARM64 VZ profile if new; boots x86_64 ISO if configured)\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  forward PORT [HOST] Forward guest loopback TCP to Mac loopback\n  cluster forward     Forward a guest interface TCP port to Mac loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  clone NAME          Copy a stopped VM into a new profile with fresh keys\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List all ARM64 and x86_64 instances and their status\n  profiles            List all instance profiles under ~/.hemvm\n\nHost + OS surfaces:\n  vm                  x86_64 UEFI ISO VMs: pull|create|boot|attach|eject|disk|forward|info\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --docker-only       start/restart without k3s on supported guests\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --memory-min, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
+const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--memory-min GIB] [--disk GIB] [--preset MODE]\nConfigure, create or resume the ARM64 VM and connect Docker in one step.\nIn a terminal, start guides setup. Use -k to skip setup and connect kubectl.\nResource flags skip the guided setup; they persist in ~/.hemvm/<instance>/resources.\nCPU and memory can change while stopped. Disk size and preset are fixed at creation.\n  -p, --profile NAME   select or create a separate VM with its own disk\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  --docker-only        skip k3s for this boot (requires a compatible guest)\n  --cpu N              shared vCPUs, 1-32 (default 2)\n  --memory GIB         maximum GiB, 2-128 (default 4)\n  --memory-min GIB     native balloon floor, 2 to below maximum, 0 for fixed (default)\n  --disk GIB           sparse GiB limit, 8-4096 (default 50, creation only)\n  --preset MODE        runtime (default: Docker + k3s) or reference (+ Hemlin portal);\n                       first start only, must agree with the recorded preset\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 
 // A guest name: 1-32 ASCII alphanumerics and dashes, leading alphanumeric.
@@ -309,7 +309,7 @@ Options:
   -h, --help            show this help
 "#
 
-const RESTART_USAGE: str = r#"usage: hemvm [-p NAME] restart [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--disk GIB] [--preset MODE]
+const RESTART_USAGE: str = r#"usage: hemvm [-p NAME] restart [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--memory-min GIB] [--disk GIB] [--preset MODE]
 
 A scoped stop then a scoped start on the same instance and state
 disk — one lifecycle diagnostic for the pair.
@@ -320,7 +320,8 @@ Options:
   --no-activate         keep the current Docker and kubectl contexts
   --docker-only         skip k3s for this boot (requires a compatible guest)
   --cpu N               vCPUs, 1-32 (default 2)
-  --memory GIB          guest memory in GiB, 2-128 (default 4)
+  --memory GIB          maximum guest memory in GiB, 2-128 (default 4)
+  --memory-min GIB      native balloon floor, 2 to below maximum, 0 for fixed (default)
   --disk GIB            sparse disk limit in GiB, 8-4096 (default 50, creation only)
   --preset MODE         runtime (default: Docker + k3s) or reference (+ Hemlin portal);
                         first start only, must agree with the recorded preset
@@ -901,9 +902,11 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
         say("  Virtual CPUs share Mac cores on demand, up to this limit.")?
         cfg.cpus = setup_field("Virtual CPUs (1–32)", cfg.cpus, [], 1, 32)?
         if cfg.cpus.is_empty() { return 0u8 }
-        say("  Memory is fixed at boot and released on shutdown.")?
+        say("  Memory is fixed at boot unless --memory-min enables automatic ballooning.")?
+        if !cfg.minimum.is_empty() { say("  Balloon floor: ${cfg.minimum} GiB")? }
         cfg.memory = setup_field("Memory in GiB (2–128)", cfg.memory, [], 2, 128)?
         if cfg.memory.is_empty() { return 0u8 }
+        check_minimum(cfg.memory, cfg.minimum)?
         say("\n  $esc[1mIntel containers$esc[0m\n  Rosetta helps run Intel (amd64) images on supported VMs.\n  $esc[36mauto$esc[0m     Use Rosetta when available (recommended)\n  $esc[36moff$esc[0m      Run native ARM64 images only\n  $esc[36mrequire$esc[0m  Fail to start if Rosetta is unavailable")?
         let mode = if cfg.arch == "arm64" { "off" } else if cfg.arch == "rosetta" { "require" } else { "auto" }
         let arch = setup_field("Rosetta", mode, ["auto","off","require","arm64","rosetta"], 0, 0)?
@@ -923,7 +926,8 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
     let software = if cfg.preset == "reference" { "Docker + Kubernetes + web portal" } else { "Docker + Kubernetes" }
     let translation = if cfg.arch == "arm64" { "off" } else if cfg.arch == "rosetta" { "required" } else { "auto" }
     let contexts = if !activate { "Keep current connections" } else if cfg.kube == "yes" { "Connect Docker and kubectl" } else { "Connect Docker" }
-    say("\n  $esc[1;36m$instance$esc[0m  ·  $software\n  ${cfg.cpus} vCPU · ${cfg.memory} GiB RAM · ${cfg.disk} GiB disk · Rosetta $translation\n  $contexts\n")?
+    let mem_label = if cfg.minimum.is_empty() { "${cfg.memory} GiB RAM" } else { "${cfg.minimum}–${cfg.memory} GiB RAM" }
+    say("\n  $esc[1;36m$instance$esc[0m  ·  $software\n  ${cfg.cpus} vCPU · $mem_label · ${cfg.disk} GiB disk · Rosetta $translation\n  $contexts\n")?
     if setup_field("$action?", "yes", ["yes","no"], 0, 0)? != "yes" { return 0u8 }
     if !running {
         let dir = private_instance(work)?
@@ -1175,6 +1179,7 @@ pub fn main() -> u8 {
         let malformed = false
         let cpu_flag = ""
         let memory_flag = ""
+        let minimum_flag = ""
         let disk_flag = ""
         let preset_flag = ""
         let i = 0u64
@@ -1201,6 +1206,7 @@ pub fn main() -> u8 {
                 if resource_flag(a, next) is .Some(flag) {
                     if flag.0 == "cpu" { cpu_flag = flag.1 }
                     else if flag.0 == "memory" { memory_flag = flag.1 }
+                    else if flag.0 == "memory-min" { minimum_flag = flag.1 }
                     else if flag.0 == "disk" { disk_flag = flag.1 }
                     else { preset_flag = flag.1 }
                     i += flag.2 - 1u64
@@ -1230,7 +1236,7 @@ pub fn main() -> u8 {
             }
             i += 1
         }
-        let resources = StartFlags { cpu: cpu_flag, memory: memory_flag, disk: disk_flag, preset: preset_flag }
+        let resources = StartFlags { cpu: cpu_flag, memory: memory_flag, minimum: minimum_flag, disk: disk_flag, preset: preset_flag }
         if pos.len() == 1 && pos[0] == "i" { pos[0] = "interactive" }
         // `hemvm VERB -h` answers with the verb's own help (verb_help);
         // `cluster <action> -h` answers with the cluster help. Anything

@@ -66,12 +66,12 @@ priv fn managed_preset(work: str) -> str needs { std.sys.Fs } fails { std.sys.Io
 // that predate allocation keep their recorded behaviour byte for byte.
 
 struct InstanceConfig { api: str, lb: str, portal: str, ssh: str }
-struct StartFlags { cpu: str, memory: str, disk: str, preset: str }
+struct StartFlags { cpu: str, memory: str, minimum: str, disk: str, preset: str }
 
-priv fn no_flags() -> StartFlags { StartFlags { cpu: "", memory: "", disk: "", preset: "" } }
+priv fn no_flags() -> StartFlags { StartFlags { cpu: "", memory: "", minimum: "", disk: "", preset: "" } }
 
 priv fn flags_given(flags: StartFlags) -> bool {
-    !flags.cpu.is_empty() || !flags.memory.is_empty() || !flags.disk.is_empty() || !flags.preset.is_empty()
+    !flags.cpu.is_empty() || !flags.memory.is_empty() || !flags.minimum.is_empty() || !flags.disk.is_empty() || !flags.preset.is_empty()
 }
 
 // The historical endpoint block per preset: reference, runtime, and the
@@ -87,7 +87,7 @@ priv fn preset_port_block(preset: str) -> (str, str, str) {
 // forms take the next argv word; --key=value forms carry it inline.
 // Keys: cpu (1-32), memory (2-128 GiB), disk (8-4096 GiB), preset.
 priv fn resource_flag(arg: str, next: Option<str>) -> Option<(str, str, u64)> {
-    for key in ["cpu", "memory", "disk", "preset"] {
+    for key in ["cpu", "memory", "memory-min", "disk", "preset"] {
         if arg == "--$key" {
             if next is .Some(value) { return .Some((key.clone(), value.clone(), 2u64)) }
             return .None
@@ -248,17 +248,27 @@ priv fn merge_settings(base: VmSettings, flags: StartFlags) -> VmSettings fails 
     if !flags.memory.is_empty() { require(size_valid(flags.memory, 2, 128), "hemvm start --memory must be 2-128 GiB")? }
     if !flags.disk.is_empty() { require(size_valid(flags.disk, 8, 4096), "hemvm start --disk must be 8-4096 GiB")? }
     if !flags.preset.is_empty() { require(bootstrap_mode(flags.preset), "hemvm start --preset must be runtime or reference")? }
+    let memory = if flags.memory.is_empty() { base.memory.clone() } else { flags.memory.clone() }
+    let minimum = if flags.minimum == "0" { "" } else if flags.minimum.is_empty() { base.minimum.clone() } else { flags.minimum.clone() }
+    check_minimum(memory, minimum)?
     VmSettings {
         cpus: if flags.cpu.is_empty() { base.cpus.clone() } else { flags.cpu.clone() },
-        memory: if flags.memory.is_empty() { base.memory.clone() } else { flags.memory.clone() },
+        memory, minimum,
         disk: if flags.disk.is_empty() { base.disk.clone() } else { flags.disk.clone() },
         arch: base.arch.clone(), kube: base.kube.clone(),
         preset: if flags.preset.is_empty() { base.preset.clone() } else { flags.preset.clone() },
     }
 }
 
+priv fn check_minimum(memory: str, minimum: str) fails { std.sys.IoError } {
+    require(minimum.is_empty() || (size_valid(minimum, 2, 127) &&
+        parse_u64_opt(minimum).unwrap_or(0) < parse_u64_opt(memory).unwrap_or(0)),
+        "--memory-min must be at least 2 GiB and below --memory, or 0 to disable ballooning")?
+}
+
 priv fn render_settings(settings: VmSettings) -> str {
-    "${settings.cpus} ${settings.memory} ${settings.disk} ${settings.arch} ${settings.kube} ${settings.preset}\n"
+    let extra = if settings.minimum.is_empty() { "" } else { " ${settings.minimum}" }
+    "${settings.cpus} ${settings.memory} ${settings.disk} ${settings.arch} ${settings.kube} ${settings.preset}$extra\n"
 }
 
 // The non-interactive half of guided_start: validate the resource flags,
@@ -266,7 +276,9 @@ priv fn render_settings(settings: VmSettings) -> str {
 // boots. Returns the CLI exit code (2 on a recorded-preset drift).
 priv fn apply_start_flags(home: str, instance: str, flags: StartFlags) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    require(valid_vm_name(instance), "Invalid profile name")?
     let work = managed_dir(home, instance)
+    if !flags.minimum.is_empty() { require(!managed_is_qemu(work)?, "--memory-min requires a native ARM64 profile")? }
     let dir = private_instance(work)?
     let lease = std.sys.Fs.open("$dir/lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lease)
@@ -345,7 +357,7 @@ priv fn ensure_release_cache(home: str, preset: str) -> (str, str, str, str, str
     (images, seed, key, HEMLIN_MANIFEST_SHA256.clone(), gen_pin.clone())
 }
 
-struct VmSettings { cpus: str, memory: str, disk: str, arch: str, kube: str, preset: str }
+struct VmSettings { cpus: str, memory: str, minimum: str, disk: str, arch: str, kube: str, preset: str }
 
 priv fn size_valid(value: str, low: u64, high: u64) -> bool {
     if value.is_empty() || value.starts_with("0") || value.len() > 7u64 { return false }
@@ -363,14 +375,16 @@ priv fn read_settings(work: str) -> VmSettings needs { std.sys.Fs } fails { std.
             let gib = std.sys.Fs.stat("$work/state.ext4")?.len / 1073741824u64
             disk = if gib > 0 { "$gib" } else { "32" }
         }
-        return VmSettings { cpus: "2", memory: "4", disk, arch: "auto", kube: "no", preset: managed_preset(work)? }
+        return VmSettings { cpus: "2", memory: "4", minimum: "", disk, arch: "auto", kube: "no", preset: managed_preset(work)? }
     }
     let parts = load(path)?.split_whitespace()
-    require(parts.len() == 6 && size_valid(parts[0], 1, 32) && size_valid(parts[1], 2, 128) &&
+    require((parts.len() == 6 || parts.len() == 7) && size_valid(parts[0], 1, 32) && size_valid(parts[1], 2, 128) &&
         size_valid(parts[2], 8, 4096) && (parts[3] == "auto" || parts[3] == "arm64" || parts[3] == "rosetta") &&
         (parts[4] == "yes" || parts[4] == "no") && bootstrap_mode(parts[5]), "Invalid VM resources in $path")?
+    let minimum = if parts.len() == 7 { parts[6].clone() } else { "" }
+    check_minimum(parts[1], minimum)?
     let preset = if managed_enrolled(work)? { managed_preset(work)? } else { parts[5].clone() }
-    VmSettings { cpus: parts[0].clone(), memory: parts[1].clone(), disk: parts[2].clone(),
+    VmSettings { cpus: parts[0].clone(), memory: parts[1].clone(), minimum, disk: parts[2].clone(),
         arch: parts[3].clone(), kube: parts[4].clone(), preset }
 }
 
@@ -857,7 +871,8 @@ priv fn managed_list(home: str) -> bool needs { std.sys.Fs, std.sys.Process, std
         let cfg = read_settings(dir)?
         let port = managed_read_config(dir, preset)?.api
         let endpoint = if running { "127.0.0.1:$port" } else { "" }
-        let row: Vec<str> = [name.clone(), status, "aarch64", cfg.cpus, "${cfg.memory}GiB", "${cfg.disk}GiB", "hemlin-$preset", endpoint]
+        let mem = if cfg.minimum.is_empty() { "${cfg.memory}GiB" } else { "${cfg.minimum}-${cfg.memory}GiB" }
+        let row: Vec<str> = [name.clone(), status, "aarch64", cfg.cpus, mem, "${cfg.disk}GiB", "hemlin-$preset", endpoint]
         for i in 0..row.len() {
             if row[i].len() > widths[i] { widths[i] = row[i].len() }
         }
@@ -920,7 +935,8 @@ priv fn managed_status_one(home: str, instance: str) -> bool needs { std.sys.Fs,
     let endpoint = if running && std.sys.Fs.exists("$dir/kubeconfig")? { "127.0.0.1:$port" } else { "" }
     let headers: Vec<str> = ["NAME", "STATUS", "ARCH", "CPUS", "MEMORY", "DISK", "RUNTIME", "ENDPOINT"]
     let widths: Vec<u64> = [4u64, 6u64, 4u64, 4u64, 6u64, 4u64, 7u64, 8u64]
-    let row: Vec<str> = [instance.clone(), status, "aarch64", cfg.cpus, "${cfg.memory}GiB", "${cfg.disk}GiB", "hemlin-$preset", endpoint]
+    let mem = if cfg.minimum.is_empty() { "${cfg.memory}GiB" } else { "${cfg.minimum}-${cfg.memory}GiB" }
+    let row: Vec<str> = [instance.clone(), status, "aarch64", cfg.cpus, mem, "${cfg.disk}GiB", "hemlin-$preset", endpoint]
     for i in 0..row.len() { if row[i].len() > widths[i] { widths[i] = row[i].len() } }
     std.sys.Stdio.write_out("${render_row(headers, widths)}\n${render_row(row, widths)}\n")?
     true
@@ -955,12 +971,14 @@ priv fn managed_doctor(home: str, instance: str) -> bool needs { std.sys.Env, st
         say("instance $instance: $rstate (hemlin-$preset, $work)")?
         let cpu = settings.cpus.clone()
         let memory = settings.memory.clone()
+        let minimum = settings.minimum.clone()
         let disk = settings.disk.clone()
         let arch = settings.arch.clone()
         let api = config.api.clone()
         let lb = config.lb.clone()
         let ssh_port = config.ssh.clone()
-        say("resources: cpus=$cpu memory=${memory}GiB disk=${disk}GiB arch=$arch api=$api lb=$lb ssh=$ssh_port")?
+        let min_note = if minimum.is_empty() { "" } else { " memory_min=${minimum}GiB" }
+        say("resources: cpus=$cpu memory=${memory}GiB$min_note disk=${disk}GiB arch=$arch api=$api lb=$lb ssh=$ssh_port")?
         let portal = config.portal.clone()
         if !portal.is_empty() { say("portal: 127.0.0.1:$portal")? }
         if running {
@@ -1201,26 +1219,77 @@ priv fn managed_manage(op: str, home: str, instance: str, activate: bool) -> u8
 test "A08 resource flags parse spaced and inline forms and reject empty values" {
     assert resource_flag("--cpu", .Some("4")) == .Some(("cpu", "4", 2u64))
     assert resource_flag("--memory=8", .None) == .Some(("memory", "8", 1u64))
+    assert resource_flag("--memory-min", .Some("2")) == .Some(("memory-min", "2", 2u64))
+    assert resource_flag("--memory-min=0", .None) == .Some(("memory-min", "0", 1u64))
     assert resource_flag("--disk", .Some("64")) == .Some(("disk", "64", 2u64))
     assert resource_flag("--preset=reference", .None) == .Some(("preset", "reference", 1u64))
     assert resource_flag("--cpu", .None) == .None
     assert resource_flag("--cpu=", .None) == .None
+    assert resource_flag("--memory-min", .None) == .None
+    assert resource_flag("--memory-min=", .None) == .None
     assert resource_flag("--disk", .None) == .None
     assert resource_flag("--other=1", .None) == .None
 }
 
+test "VZ ballooning floor validates bounds, clears with zero, persists and rejects QEMU" {
+    let base = VmSettings { cpus: "4", memory: "8", minimum: "", disk: "50", arch: "auto", kube: "no", preset: "runtime" }
+    let enabled = merge_settings(base, StartFlags { cpu: "", memory: "", minimum: "2", disk: "", preset: "" })?
+    assert enabled.memory == "8" && enabled.minimum == "2"
+    assert render_settings(enabled) == "4 8 50 auto no runtime 2\n"
+    let cleared = merge_settings(enabled, StartFlags { cpu: "", memory: "", minimum: "0", disk: "", preset: "" })?
+    assert cleared.minimum.is_empty()
+    assert render_settings(cleared) == "4 8 50 auto no runtime\n"
+    for bad in [
+        StartFlags { cpu: "", memory: "", minimum: "1", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "8", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "9", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "2", minimum: "2", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "02", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "abc", disk: "", preset: "" },
+    ] {
+        let refused = try { let _ = merge_settings(base, bad)?; false } catch { std.sys.IoError { .. } => true }
+        assert refused
+    }
+    // Lowering --memory to or below an existing balloon floor fails unless --memory-min is adjusted or cleared.
+    let floor_conflict = try {
+        let _ = merge_settings(enabled, StartFlags { cpu: "", memory: "2", minimum: "", disk: "", preset: "" })?
+        false
+    } catch { std.sys.IoError { .. } => true }
+    assert floor_conflict
+    let floor_cleared = merge_settings(enabled, StartFlags { cpu: "", memory: "2", minimum: "0", disk: "", preset: "" })?
+    assert floor_cleared.memory == "2" && floor_cleared.minimum.is_empty()
+    provide { std.sys.Host } {
+        let home = scratch()?
+        defer clean(home)
+        assert apply_start_flags(home, "bal", StartFlags { cpu: "4", memory: "8", minimum: "2", disk: "", preset: "" })? == 0u8
+        let work = managed_dir(home, "bal")
+        let cfg = read_settings(work)?
+        assert cfg.memory == "8" && cfg.minimum == "2"
+        assert apply_start_flags(home, "bal", StartFlags { cpu: "", memory: "", minimum: "0", disk: "", preset: "" })? == 0u8
+        assert read_settings(work)?.minimum.is_empty()
+        let qwork = managed_dir(home, "iso-vm")
+        std.sys.Fs.make_dir_all(qwork)?
+        save("$qwork/backend", "qemu-x86_64\n")?
+        let qemu_refused = try {
+            let _ = apply_start_flags(home, "iso-vm", StartFlags { cpu: "", memory: "", minimum: "2", disk: "", preset: "" })?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert qemu_refused
+    }
+}
+
 test "A08 merge_settings validates bounds, preserves defaults, and apply_start_flags protects existing disk" {
-    let base = VmSettings { cpus: "2", memory: "4", disk: "32", arch: "auto", kube: "no", preset: "runtime" }
-    let merged = merge_settings(base, StartFlags { cpu: "6", memory: "12", disk: "", preset: "" })?
+    let base = VmSettings { cpus: "2", memory: "4", minimum: "", disk: "32", arch: "auto", kube: "no", preset: "runtime" }
+    let merged = merge_settings(base, StartFlags { cpu: "6", memory: "12", minimum: "", disk: "", preset: "" })?
     assert merged.cpus == "6" && merged.memory == "12" && merged.disk == "32" && merged.preset == "runtime"
     for bad in [
-        StartFlags { cpu: "0", memory: "", disk: "", preset: "" },
-        StartFlags { cpu: "33", memory: "", disk: "", preset: "" },
-        StartFlags { cpu: "", memory: "1", disk: "", preset: "" },
-        StartFlags { cpu: "", memory: "129", disk: "", preset: "" },
-        StartFlags { cpu: "", memory: "", disk: "7", preset: "" },
-        StartFlags { cpu: "", memory: "", disk: "4097", preset: "" },
-        StartFlags { cpu: "", memory: "", disk: "", preset: "bogus" },
+        StartFlags { cpu: "0", memory: "", minimum: "", disk: "", preset: "" },
+        StartFlags { cpu: "33", memory: "", minimum: "", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "1", minimum: "", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "129", minimum: "", disk: "", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "", disk: "7", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "", disk: "4097", preset: "" },
+        StartFlags { cpu: "", memory: "", minimum: "", disk: "", preset: "bogus" },
     ] {
         let refused = try { let _ = merge_settings(base, bad)?; false } catch { std.sys.IoError { .. } => true }
         assert refused
@@ -1228,7 +1297,7 @@ test "A08 merge_settings validates bounds, preserves defaults, and apply_start_f
     provide { std.sys.Host } {
         let home = scratch()?
         defer clean(home)
-        let rc = apply_start_flags(home, "alpha", StartFlags { cpu: "4", memory: "8", disk: "64", preset: "reference" })?
+        let rc = apply_start_flags(home, "alpha", StartFlags { cpu: "4", memory: "8", minimum: "", disk: "64", preset: "reference" })?
         assert rc == 0u8
         let work = managed_dir(home, "alpha")
         assert std.sys.Fs.exists("$work/lock")?
@@ -1238,10 +1307,10 @@ test "A08 merge_settings validates bounds, preserves defaults, and apply_start_f
         for name in ["schema", "state.ext4", "Image", "rootfs.ext2", "preset"] {
             save("$work/$name", if name == "preset" { "reference\n" } else { "2\n" })?
         }
-        assert apply_start_flags(home, "alpha", StartFlags { cpu: "8", memory: "", disk: "128", preset: "" })? == 0u8
+        assert apply_start_flags(home, "alpha", StartFlags { cpu: "8", memory: "", minimum: "", disk: "128", preset: "" })? == 0u8
         let after = read_settings(work)?
         assert after.cpus == "8" && after.memory == "8" && after.disk == "64" && after.preset == "reference"
-        assert apply_start_flags(home, "alpha", StartFlags { cpu: "", memory: "", disk: "", preset: "runtime" })? == 2u8
+        assert apply_start_flags(home, "alpha", StartFlags { cpu: "", memory: "", minimum: "", disk: "", preset: "runtime" })? == 2u8
     }
 }
 

@@ -206,6 +206,10 @@ priv fn native_argv(mode: str, work: str, cluster: str) -> Vec<str> needs { std.
             args.push(cfg.cpus)
             args.push(cfg.memory)
             args.push(cfg.arch)
+            if !cfg.minimum.is_empty() {
+                args.push("--memory-min")
+                args.push(cfg.minimum)
+            }
         }
         let project = project_mode()?
         if !project.is_empty() {
@@ -636,6 +640,78 @@ priv fn kube_config_for(yaml: str, api_port: str) -> str fails { std.sys.IoError
     yaml.replace("https://127.0.0.1:6443", "https://127.0.0.1:$api_port")
 }
 
+// All policy values are MiB. MemAvailable reflects both guest workloads and
+// pages already claimed by virtio_balloon (even when DEFLATE_ON_OOM keeps
+// MemTotal unchanged). Stepping 256 MiB after 3 idle samples (15s) with a
+// 768 MiB hysteresis band (1024..1792 MiB) prevents oscillation.
+struct Balloon {
+    floor: u64, ceiling: u64, target: u64, samples: u64, refresh: u64, missing: bool
+}
+
+priv fn next_balloon_target(mut state: Balloon, sample: str) -> u64 {
+    let fields = sample.split_whitespace()
+    let total = 0u64
+    let available = 0u64
+    if fields.len() == 2 {
+        total = parse_u64_opt(fields[0]).unwrap_or(0) / 1024
+        available = parse_u64_opt(fields[1]).unwrap_or(0) / 1024
+    }
+    state.missing = total == 0 || total > state.ceiling || available > total
+    if state.missing || available < 1024 {
+        state.samples = 0
+        return state.ceiling
+    }
+    if state.target <= state.floor || available < 1792 {
+        state.samples = 0
+        return state.target
+    }
+    state.samples += 1
+    if state.samples < 3 { return state.target }
+    state.samples = 0
+    if state.target - state.floor < 256 { state.floor } else { state.target - 256 }
+}
+
+priv fn poll_balloon(work: str, ip: str, ssh_port: str, mut state: Balloon)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    // Only multiplex over the already authenticated private master. A
+    // missing master must not cause a separate connection or key prompt.
+    let argv: Vec<str> = ["ssh", "-F", "/dev/null", "-S", FORWARD_SOCKET.clone(),
+        "-o", "ProxyCommand=/usr/bin/false", "-o", "BatchMode=yes"]
+    if ssh_port != "22" && !ssh_port.is_empty() {
+        argv.push("-p")
+        argv.push(ssh_port.clone())
+    }
+    argv.push("probe@$ip")
+    argv.push(r#"test -d /sys/bus/virtio/drivers/virtio_balloon/virtio* && awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {print t, $2}' /proc/meminfo"#)
+    let cmd = command_at(work, argv)
+    std.sys.timeout(mut cmd, 1500000000u64)
+    let sample = try {
+        let result = std.sys.Process.run_status(cmd)?
+        if !result.timed_out && result.status == (.Code { code: 0 }) { result.stdout } else { "" }
+    } catch { std.sys.IoError { .. } => "" }
+    let missing = state.missing
+    let target = next_balloon_target(mut state, sample)
+    if state.missing && !missing {
+        std.sys.Stdio.eprintln("Balloon driver or guest memory data unavailable, requesting full RAM")
+    }
+    let now = std.sys.Clock.now()
+    if target == state.target && (target == state.ceiling || now < state.refresh) { return }
+    let path = "$work/balloon.target"
+    if target == state.ceiling { unlink_quiet(path) }
+    else {
+        try { std.sys.Fs.write_atomic(path, std.bytes.of_str("$target"))? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Cannot update balloon target, restoring full RAM")
+                unlink_quiet(path)
+                state.target = state.ceiling
+                return
+            },
+        }
+    }
+    state.target = target
+    state.refresh = now + 20000000000u64
+}
+
 priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
            watch: std.sys.SignalWatcher, work: str, ip: str, runtime: bool,
            reserved: Vec<str>, config: InstanceConfig)
@@ -646,12 +722,20 @@ priv fn monitor(mut vm: std.sys.IoChild, mut tunnel: std.sys.IoChild,
     let docker_failed = false
     let docker_ports: Vec<LbPort> = Vec.new()
     let services: Vec<LbPort> = Vec.new()
+    let balloon = Balloon { floor: 0, ceiling: 0, target: 0, samples: 0, refresh: 0, missing: false }
+    if runtime && std.sys.Fs.exists("$work/resources")? {
+        let cfg = read_settings(work)?
+        balloon.floor = parse_u64_opt(cfg.minimum).unwrap_or(0) * 1024
+        balloon.ceiling = parse_u64_opt(cfg.memory).unwrap_or(0) * 1024
+        balloon.target = balloon.ceiling
+    }
     let next_poll = 0u64
     while true {
         if std.sys.Signals.try_recv(watch)? is .Some { break }
         require(tunnel.try_wait()? is .None, "Lost SSH forwarding")?
         if runtime && std.sys.Clock.now() >= next_poll {
             next_poll = std.sys.Clock.now() + 5000000000u64
+            if balloon.floor > 0 { poll_balloon(work, ip, config.ssh, mut balloon) }
             match poll_docker_ports(work) {
                 .Some(ports) => { docker_ports = ports; docker_failed = false },
                 .None => {
@@ -818,6 +902,7 @@ priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str,
                 "Wrong bootstrap media for qualification phase")?
     }
     // A crash can leave a client configuration for a dead tunnel.
+    if runtime { unlink_quiet("$work/balloon.target") }
     if runtime && std.sys.Fs.exists("$work/kubeconfig")? { std.sys.Fs.remove("$work/kubeconfig")? }
     let watch = std.sys.Signals.open([.Int, .Term])?
     defer close_watch(move watch)
@@ -828,6 +913,7 @@ priv fn native_boot(work: str, mode: str, runtime: bool, phase: str, token: str,
         .None
     } catch { err => .Some(err) }
     if runtime {
+        unlink_quiet("$work/balloon.target")
         unlink_quiet("$work/kubeconfig")
         unlink_quiet("$work/docker.sock")
         cleanup_forward_socket(work)
@@ -1518,4 +1604,34 @@ test "A06 reconcile_lb_forwards starts missing, removes stale, and skips reserve
     let lb_args = control_args("/tmp/inst", "192.0.2.9", "22", desired[1], "forward")
     assert lb_args.contains("127.0.0.1:9090:192.0.2.9:9090")
     assert !lb_args.contains("-p")
+}
+
+test "VZ balloon policy reclaims gradually when idle and restores immediately on pressure or missing data" {
+    let state = Balloon { floor: 2048, ceiling: 4096, target: 4096, samples: 0, refresh: 0, missing: false }
+    // Idle 4 GiB guest (~3920 MiB total, 3300 MiB available): requires 3 consecutive samples before stepping down.
+    let idle = "4014080 3379200\n"
+    assert next_balloon_target(mut state, idle) == 4096 && state.samples == 1 && !state.missing
+    assert next_balloon_target(mut state, idle) == 4096 && state.samples == 2
+    assert next_balloon_target(mut state, idle) == 3840 && state.samples == 0
+    state.target = 3840
+    // Middle band (1024..1791 MiB available above pending): holds target and resets streak.
+    assert next_balloon_target(mut state, "3751936 1536000\n") == 3840 && state.samples == 0
+    // Pressure (< 1024 MiB available): restores ceiling immediately.
+    assert next_balloon_target(mut state, "3751936 921600\n") == 4096 && state.samples == 0
+    state.target = 2304
+    // With DEFLATE_ON_OOM, MemTotal stays near ceiling (~3938 MiB) while MemAvailable drops.
+    // Must not oscillate back to ceiling while MemAvailable is still healthy.
+    assert next_balloon_target(mut state, "4032908 1536000\n") == 2304 && state.samples == 0
+    // Stops cleanly at floor even when MemTotal remains near ceiling.
+    state.target = 2176
+    assert next_balloon_target(mut state, "4032908 1945600\n") == 2176
+    assert next_balloon_target(mut state, "4032908 1945600\n") == 2176
+    assert next_balloon_target(mut state, "4032908 1945600\n") == 2048
+    state.target = 2048
+    assert next_balloon_target(mut state, "4032908 1945600\n") == 2048 && state.samples == 0
+    // Missing, malformed, or impossible samples fail safe to full RAM.
+    for bad in ["", "garbage", "0 0", "5242880 1048576", "2097152 3145728"] {
+        state.target = 2560
+        assert next_balloon_target(mut state, bad) == 4096 && state.missing
+    }
 }

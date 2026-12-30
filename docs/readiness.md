@@ -199,7 +199,8 @@ smaller profile only if the workload remains reliable.
 
 Next try a signed k3s-only preset using bundled containerd. Adjust readiness,
 image import and client setup because today's `k3s server --docker` shares
-Docker's image store. Evaluate VZ ballooning separately. Firecracker needs
+Docker's image store. Native VZ memory ballooning is available via
+`--memory-min` (opt-in floor; fixed RAM remains the default). Firecracker needs
 Linux KVM, so test it on a Linux host only if measurements justify another
 backend. Keep UEFI and device testing on the full-system VM.
 

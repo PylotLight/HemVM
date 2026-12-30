@@ -292,6 +292,21 @@ test("resource flags default to 50 GiB and never resize an existing disk", () =>
   } finally { f.clean(); }
 });
 
+test("memory-min flag persists balloon floor, clears with zero, and rejects invalid bounds", () => {
+  const f = fixture();
+  try {
+    expect(f.run(["start", "--memory", "8", "--memory-min", "2"]).code).toBe(1);
+    const settings = join(f.work, "resources");
+    expect(readFileSync(settings, "utf8")).toBe("2 8 50 auto no runtime 2\n");
+    const bad = f.run(["start", "--memory", "4", "--memory-min", "4"]);
+    expect(bad.code).toBe(1);
+    expect(bad.text).toContain("--memory-min");
+    expect(readFileSync(settings, "utf8")).toBe("2 8 50 auto no runtime 2\n");
+    expect(f.run(["start", "--memory-min", "0"]).code).toBe(1);
+    expect(readFileSync(settings, "utf8")).toBe("2 8 50 auto no runtime\n");
+  } finally { f.clean(); }
+});
+
 test("arrow keys in one read stay on the chosen tab", async () => {
   const f = fixture();
   try {

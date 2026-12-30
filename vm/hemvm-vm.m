@@ -41,6 +41,43 @@ static BOOL digest(const char *s) {
     return strlen(s) == 64 && strspn(s, "0123456789abcdef") == 64;
 }
 
+// The supervisor refreshes this private, atomic MiB request while reclaiming.
+// A stale or malformed request must never keep a guest under pressure.
+static uint64_t balloonTarget(const char *path, uint64_t floorMiB, uint64_t maxMiB) {
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return maxMiB;
+    struct stat info;
+    char buf[16] = {0};
+    BOOL valid = !fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
+        info.st_size > 0 && info.st_size < (off_t)sizeof(buf) &&
+        read(fd, buf, sizeof(buf)) == info.st_size;
+    close(fd);
+    if (!valid || strspn(buf, "0123456789") != (size_t)info.st_size) return maxMiB;
+    double age = difftime(time(NULL), info.st_mtime);
+    uint64_t target = strtoull(buf, NULL, 10);
+    return age >= 0 && age < 45 && target >= floorMiB && target <= maxMiB ? target : maxMiB;
+}
+
+static void monitorBalloon(VZVirtualMachine *vm, NSURL *state, uint64_t floorMiB, uint64_t maxMiB) {
+    VZVirtioTraditionalMemoryBalloonDevice *device = (id)vm.memoryBalloonDevices.firstObject;
+    if (![device isKindOfClass:VZVirtioTraditionalMemoryBalloonDevice.class])
+        fail(@"missing VZ balloon device");
+    NSURL *target = [state.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"balloon.target"];
+    // VZ's default VM queue is the main queue, including for property writes.
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        if (vm.state != VZVirtualMachineStateRunning) return;
+        uint64_t requested = balloonTarget(target.fileSystemRepresentation, floorMiB, maxMiB);
+        if (device.targetVirtualMachineMemorySize != (requested << 20)) {
+            device.targetVirtualMachineMemorySize = requested << 20;
+            fprintf(stderr, "hemvm-vm: balloon requested %llu MiB\n", requested);
+        }
+    });
+    dispatch_resume(timer);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         // Never fall back to expanding a potentially multi-terabyte sparse disk.
@@ -79,6 +116,14 @@ int main(int argc, char **argv) {
             project = [NSURL fileURLWithPath:directory isDirectory:YES];
             argc -= 3;
         }
+        NSUInteger minimumGiB = 0;
+        if ((argc == 14 || argc == 15) && !strcmp(argv[argc-2], "--memory-min")) {
+            const char *value = argv[argc-1];
+            if (!*value || *value == '0' || strlen(value) > 3 ||
+                strspn(value, "0123456789") != strlen(value)) fail(@"invalid memory floor");
+            minimumGiB = strtoul(value, NULL, 10);
+            argc -= 2;
+        }
         if ((argc == 12 || argc == 13) && !strcmp(argv[argc-4], "--resources")) {
             const char *cpu = argv[argc-3], *memory = argv[argc-2];
             arch = argv[argc-1];
@@ -99,6 +144,7 @@ int main(int argc, char **argv) {
                 fail(@"invalid bootstrap device, generation or preset");
         } else if (argc != 5 || (strcmp(argv[4], "run") && strcmp(argv[4], "test")))
             fail(@"usage: hemvm-vm Image rootfs.ext2 state.ext4 run|test|bootstrap DEVICE GENERATION PRESET [seed.ext4]");
+        if (minimumGiB && (minimumGiB < 2 || minimumGiB >= memoryGiB)) fail(@"invalid memory floor");
         if (![VZVirtualMachine isSupported]) fail(@"Virtualization.framework unavailable");
         NSURL *kernel = fileURL(argv[1]), *root = fileURL(argv[2]), *state = fileURL(argv[3]);
         // VZ needs exclusive access to the image. Keep a separate lease for
@@ -112,6 +158,11 @@ int main(int argc, char **argv) {
         VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
         config.CPUCount = cpus;
         config.memorySize = (uint64_t)memoryGiB << 30;
+        if (minimumGiB) {
+            if (((uint64_t)minimumGiB << 30) < VZVirtualMachineConfiguration.minimumAllowedMemorySize)
+                fail(@"invalid memory floor");
+            config.memoryBalloonDevices = @[[[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init]];
+        }
         VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
         NSString *args = @"console=hvc0 root=/dev/vda ro rootwait panic=1 hemlin_host";
         NSMutableArray *disks = [@[disk(root, YES), disk(state, NO)] mutableCopy];
@@ -173,6 +224,7 @@ int main(int argc, char **argv) {
         vm.delegate = monitor;
         [vm startWithCompletionHandler:^(NSError *error) {
             if (error) fail(error.description);
+            if (minimumGiB) monitorBalloon(vm, state, minimumGiB << 10, memoryGiB << 10);
         }];
         dispatch_main();
     }

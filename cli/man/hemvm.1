@@ -16,6 +16,7 @@ hemvm \- run and manage Hemlin OS guests on macOS
 .RB [ \-\-no\-activate ]
 .RB [ \-\-cpu\ N ]
 .RB [ \-\-memory\ GIB ]
+.RB [ \-\-memory\-min\ GIB ]
 .RB [ \-\-disk\ GIB ]
 .RB [ \-\-preset\ MODE ]
 .br
@@ -128,8 +129,22 @@ With
 .B start
 or
 .BR restart ,
-set guest memory in GiB (2\-128, default 4). Memory is fixed at boot
-and released on shutdown.
+set maximum guest memory in GiB (2\-128, default 4). Memory is fixed at
+boot unless
+.B \-\-memory\-min
+is set, and released on shutdown.
+.TP
+.BI \-\-memory\-min\ GIB
+With
+.B start
+or
+.BR restart
+on a native ARM64 profile, enable automatic Apple Virtualization memory
+ballooning with a floor from 2 GiB up to below
+.BR \-\-memory .
+Pass
+.B 0
+to disable ballooning and return to fixed RAM.
 .TP
 .BI \-\-disk\ GIB
 With
