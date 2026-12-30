@@ -78,6 +78,78 @@ static void monitorBalloon(VZVirtualMachine *vm, NSURL *state, uint64_t floorMiB
     dispatch_resume(timer);
 }
 
+static int runIsolate(int argc, char **argv) {
+    if (argc < 4)
+        fail(@"usage: hemvm-vm --isolate Image rootfs.ext2 [--input PATH] [--toolchain PATH] [--cpu N] [--memory-mb M]");
+    NSURL *kernel = fileURL(argv[2]);
+    NSURL *root = fileURL(argv[3]);
+    NSURL *input = nil;
+    NSURL *toolchain = nil;
+    NSUInteger cpus = 1;
+    uint64_t memoryMiB = 256;
+    for (int i = 4; i < argc; i++) {
+        if (!strcmp(argv[i], "--input") && i + 1 < argc) {
+            if (input) fail(@"duplicate --input");
+            input = fileURL(argv[++i]);
+        } else if (!strcmp(argv[i], "--toolchain") && i + 1 < argc) {
+            if (toolchain) fail(@"duplicate --toolchain");
+            toolchain = fileURL(argv[++i]);
+        } else if (!strcmp(argv[i], "--cpu") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!*v || *v == '0' || strlen(v) > 2 || strspn(v, "0123456789") != strlen(v))
+                fail(@"invalid --cpu");
+            cpus = strtoul(v, NULL, 10);
+            if (cpus < 1 || cpus > 16) fail(@"--cpu must be 1-16");
+        } else if (!strcmp(argv[i], "--memory-mb") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!*v || *v == '0' || strlen(v) > 5 || strspn(v, "0123456789") != strlen(v))
+                fail(@"invalid --memory-mb");
+            memoryMiB = strtoull(v, NULL, 10);
+            if (memoryMiB < 128 || memoryMiB > 8192) fail(@"--memory-mb must be 128-8192");
+        } else {
+            fail(@"unexpected --isolate argument");
+        }
+    }
+    if (![VZVirtualMachine isSupported]) fail(@"Virtualization.framework unavailable");
+    uint64_t memBytes = memoryMiB << 20;
+    if (memBytes < VZVirtualMachineConfiguration.minimumAllowedMemorySize ||
+        memBytes > VZVirtualMachineConfiguration.maximumAllowedMemorySize)
+        fail(@"--memory-mb outside Virtualization.framework bounds");
+    VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
+    config.CPUCount = cpus;
+    config.memorySize = memBytes;
+    VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
+    loader.commandLine = @"console=hvc0 root=/dev/vda rootwait ro panic=1 quiet init=/bin/sh";
+    config.bootLoader = loader;
+    NSMutableArray *disks = [@[disk(root, YES)] mutableCopy];
+    if (input) [disks addObject:disk(input, YES)];
+    if (toolchain) [disks addObject:disk(toolchain, YES)];
+    config.storageDevices = disks;
+    config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
+    // Disposable worker: zero NIC, zero host shares, zero Rosetta, zero vsock.
+    config.networkDevices = @[];
+    config.directorySharingDevices = @[];
+    config.socketDevices = @[];
+    VZVirtioConsoleDeviceSerialPortConfiguration *port =
+        [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
+    port.attachment = [[VZFileHandleSerialPortAttachment alloc]
+        initWithFileHandleForReading:NSFileHandle.fileHandleWithStandardInput
+        fileHandleForWriting:NSFileHandle.fileHandleWithStandardOutput];
+    config.serialPorts = @[port];
+    NSError *error = nil;
+    if (![config validateWithError:&error]) fail(error.description);
+    static VZVirtualMachine *vm;
+    static Monitor *monitor;
+    monitor = [Monitor new];
+    vm = [[VZVirtualMachine alloc] initWithConfiguration:config];
+    vm.delegate = monitor;
+    [vm startWithCompletionHandler:^(NSError *startError) {
+        if (startError) fail(startError.description);
+    }];
+    dispatch_main();
+    return 0;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         // Never fall back to expanding a potentially multi-terabyte sparse disk.
@@ -86,6 +158,9 @@ int main(int argc, char **argv) {
             if (clonefile(argv[2], argv[3], CLONE_NOFOLLOW))
                 fail(@"Cannot clone disk. Both paths must be on one clone-capable volume.");
             return 0;
+        }
+        if (argc >= 2 && !strcmp(argv[1], "--isolate")) {
+            return runIsolate(argc, argv);
         }
         NSUInteger cpus = 2, memoryGiB = 4;
         const char *arch = "auto";

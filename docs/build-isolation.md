@@ -67,6 +67,43 @@ bubblewrap inside its container on 0.4.2.
    across at least 20 runs. Exercise failure, cancellation and two parallel
    builds. Check that a marker and a mock credential never cross jobs.
 
+## Native Apple VZ disposable worker (`hemvm isolate`)
+
+`hemvm isolate` implements the disposable worker model natively on Apple
+Virtualization (`hemvm-vm --isolate`) with an offline QEMU TCG fallback
+(`--backend qemu`):
+
+- **Hardware boundary:** Boots the signed Hemlin ARM64 kernel and read-only
+  `rootfs.ext2` directly with zero NIC (`networkDevices = []`), zero host
+  directory shares, zero Rosetta share, zero vsock, and zero persistent state
+  disk.
+- **Host-side input gating:** Stages `--input` into a read-only `/dev/vdb` tar
+  after rejecting symlinks, devices, `.git`, `.env*`, `.lovablood`, `.ssh`,
+  private keys (`*.pem`, `*.key`), and inputs exceeding `--max-input-mb`.
+- **Unprivileged execution:** Mounts bounded `tmpfs` scratch space (`--scratch-mb`),
+  verifies read-only disks and zero IPv4 routes, drops to UID `65534` (`nobody`)
+  with `setpriv --nnp` (`NoNewPrivs`) and `prlimit`, and returns a bounded,
+  SHA-256-verified artifact over serial before powering off immediately.
+
+```sh
+# Package or checksum an input directory in a fresh ~215 ms Apple VZ microVM
+hemvm isolate --input ./app --job package --output ./dist/app.tar.gz
+hemvm isolate --input ./app --job checksum
+
+# Run an explicit build script as UID 65534 (writes /run/work/out/artifact)
+hemvm isolate --input ./app --script ./build-job.sh --output ./dist/out.bin
+```
+
+### Measured native Apple VZ vs. QEMU TCG (Hemlin 0.4.1, 1 vCPU, 256 MiB)
+
+| Workload | Backend | Cold boot-to-exit | Isolation verified |
+| --- | --- | ---: | --- |
+| `package` (`docs/lovablood.html`) | Native Apple VZ (`--backend vz`) | **213–216 ms** | `ro=yes`, `routes=0`, UID 65534 |
+| `package` (`docs/lovablood.html`) | QEMU TCG (`--backend qemu`) | **986 ms** | `ro=yes`, `routes=0`, UID 65534 |
+| `checksum` (`docs/lovablood.html`) | Native Apple VZ (`--backend vz`) | **212 ms** | Matches host SHA-256 |
+| Custom script (`NoNewPrivs` + RO `/run/work/in` + leak check) | Native Apple VZ (2 runs) | **214–217 ms** | `NoNewPrivs: 1`, zero state leak |
+| Two parallel workers (`checksum`) | Native Apple VZ (concurrent) | **232 ms / 236 ms** | Identical verified output |
+
 ## Backend choice
 
 | Option | Value | Cost or constraint |
