@@ -2,7 +2,7 @@
 
 # HemVM
 
-**Docker and Kubernetes on your Mac, in one native Linux VM.**
+**Docker and Kubernetes on Apple silicon, without Docker Desktop.**
 
 [![Latest release](https://img.shields.io/github/v/release/PylotLight/hemvm?style=flat-square&label=release)](https://github.com/PylotLight/hemvm/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%2015%2B%20%C2%B7%20Apple%20silicon-111?style=flat-square&logo=apple)](#install)
@@ -13,56 +13,45 @@
 [![Install with Homebrew](https://img.shields.io/badge/Install-Homebrew-FBB040?style=for-the-badge&logo=homebrew&logoColor=black)](#install)
 [![Hemlin OS](https://img.shields.io/badge/Guest-Hemlin%20OS-0A84FF?style=for-the-badge)](https://github.com/PylotLight/hemlin)
 
-[Quick start](#quick-start) · [Why HemVM](#why-hemvm) · [Commands](#everyday-commands) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [Status](#project-status)
-
-<br>
-
-<img src="https://raw.githubusercontent.com/PylotLight/hemlin/main/docs/assets/live-iso-hemvm-window-purge-20261228.png" alt="HemVM running Hemlin OS in its native window on a Mac" width="100%">
-
-<sub>HemVM running [Hemlin OS](https://github.com/PylotLight/hemlin) in its native window.</sub>
+[Quick start](#quick-start) · [Why HemVM](#why-hemvm) · [Commands](#everyday-commands) · [Interactive demo](#interactive-mode) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [Status](#project-status)
 
 </div>
 
-<br>
-
-HemVM is a small, open-source CLI that boots a Linux VM on Apple silicon
-through Apple's Virtualization framework and points your `docker` and
-`kubectl` at it. You don't need Docker Desktop or Lima, and the main path
-doesn't use QEMU.
-
-The guest is **[Hemlin OS](https://github.com/PylotLight/hemlin)**, a small,
-signed Linux image built for this job. Docker and k3s run side by side in the
-same VM, so an image you `docker build` is ready for Kubernetes without
-pushing it to a registry.
+HemVM is an open-source CLI that runs Docker and k3s in one Linux VM using
+Apple's Virtualization framework. They share an image store, so you can
+**build with `docker` and deploy with `kubectl`** without pushing to a registry.
 
 ## Quick start
+
+On an Apple silicon Mac running macOS 15 or later, install HemVM and start the VM.
 
 ```bash
 brew install pylotlight/tap/hemvm
 brew install docker kubectl e2fsprogs openssl@3
-
-hemvm start -k               # boot the VM, connect Docker and kubectl
-docker run --rm hello-world
-kubectl get nodes
-hemvm stop                   # power off and restore your previous contexts
+hemvm start -k
 ```
 
-The first start downloads and verifies the signed guest image. Your VM
-keeps its disk across stops. Run `hemvm start` without `-k` for guided
-setup, or `hemvm i` to use the menu.
+The first start downloads and verifies [Hemlin OS](https://github.com/PylotLight/hemlin).
+With `-k`, HemVM waits for Kubernetes to be ready and points both `docker`
+and `kubectl` at the VM.
 
 ### Build locally, run in Kubernetes
+
+This example assumes your project has a Dockerfile and the app listens on port 80.
+Run these commands from the project directory.
 
 ```bash
 docker build -t web:dev .
 kubectl create deployment web --image=web:dev
+kubectl rollout status deployment/web
 kubectl expose deployment web --type=LoadBalancer --port=3080 --target-port=80
-curl http://localhost:3080
 ```
 
-Docker and k3s use the same image store. Kubernetes finds `web:dev` locally
-without a registry. TCP LoadBalancer services appear on your Mac's
-`localhost` at their service port within a few seconds.
+HemVM forwards TCP LoadBalancer services to your Mac automatically.
+After a few seconds, try `curl http://localhost:3080`.
+
+When you're done, `hemvm stop` restores your previous contexts and keeps
+the VM's disk for next time.
 
 ## Why HemVM
 
@@ -109,15 +98,15 @@ create the VM. See the [resource guide](docs/resource-model.md).
 
 ### Interactive mode
 
-`hemvm i` opens a full-screen menu. Use ←/→ to switch tabs, ↑/↓ to move and
-Enter to select. Press `?` for shortcuts. Press `q` to quit and leave the VM
-running.
+Run `hemvm i` to manage your VMs and Kubernetes clusters from the terminal.
+To configure a separate development VM, run `hemvm -p dev i`, switch to
+**Kubernetes** and select **Start**. You can review the settings before
+HemVM creates the VM.
 
-- **Virtual machine** lets you review settings, start, check status and stop.
-  Force stop asks you to type a confirmation.
-- **Kubernetes** lets you start the cluster, inspect it or connect kubectl.
-- **Profiles** lets you create, switch, compare and delete VMs, or use one
-  as a template for a new VM.
+![HemVM's interactive setup for a dev VM with Kubernetes, 4 CPUs and 8 GiB of memory](docs/hemvm-interactive.gif)
+
+Use ←/→ to switch tabs, ↑/↓ to move and Enter to select. Press `?` for
+shortcuts or `q` to quit without stopping a running VM.
 
 ## How it works
 
