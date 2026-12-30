@@ -224,6 +224,23 @@ test("uppercase VM names work and template picker supports arrow keys and 1-3 sh
   } finally { f.clean(); }
 });
 
+test("docker-dev template creates a 4 vCPU, 2-8 GiB ballooning Docker-only profile", async () => {
+  const f = fixture();
+  try {
+    f.enroll();
+    const text = await menu(f, [
+      ["Selected: test", "n\r"],
+      ["VM name", "workstation\n"],
+      ["Choose VM template", "4"],
+      ["Disk limit", "\n\n\n\ny\n"],
+      ["Press any key", "q"],
+    ]);
+    expect(text).toContain("Docker-only");
+    expect(text).toContain("4 vCPU · 2–8 GiB RAM · 50 GiB disk");
+    expect(readFileSync(join(f.home, ".hemvm/workstation/resources"), "utf8")).toBe("4 8 50 auto no runtime 2\n");
+  } finally { f.clean(); }
+});
+
 test("a template prefills settings and permits a new capacity without copying state", async () => {
   const f = fixture();
   try {

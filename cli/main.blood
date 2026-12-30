@@ -5,7 +5,7 @@ const CLI_VERSION: str = "0.7.0"
 // The --help block: grouped sections with a one-line description per
 // verb and per flag (the brew/colima shape), printed verbatim on
 // --help and on a malformed invocation.
-const USAGE: str = "HemVM — macOS VM manager for native ARM64 Hemlin OS and x86_64 UEFI Linux ISOs.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM template wizard and management menu\n  check               Validate host prerequisites\n  start               Start a VM (creates ARM64 VZ profile if new; boots x86_64 ISO if configured)\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  forward PORT [HOST] Forward guest loopback TCP to Mac loopback\n  cluster forward     Forward a guest interface TCP port to Mac loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  clone NAME          Copy a stopped VM into a new profile with fresh keys\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List all ARM64 and x86_64 instances and their status\n  profiles            List all instance profiles under ~/.hemvm\n\nHost + OS surfaces:\n  vm                  x86_64 UEFI ISO VMs: pull|create|boot|attach|eject|disk|forward|info\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --docker-only       start/restart without k3s on supported guests\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --memory-min, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
+const USAGE: str = "HemVM — macOS VM manager for native ARM64 Hemlin OS and x86_64 UEFI Linux ISOs.\n\nUsage:\n  hemvm [-p NAME] <command> [options]\n\nGuest lifecycle — one scoped instance per invocation (-p NAME):\n  interactive, i      Open the VM template wizard and management menu\n  check               Validate host prerequisites\n  start               Start a VM (creates ARM64 VZ profile if new; boots x86_64 ISO if configured)\n  status              Show the instance status\n  shell               Interactive shell in the guest (must be running)\n  ssh                 Key-only SSH into the guest (must be running)\n  ssh-config          Print the guest's SSH connection hint\n  smoke               Run the guest Docker smoke test\n  cluster up          Wait for k3s Ready and activate its kubeconfig\n  cluster status      Show the k3s cluster status\n  cluster connect     Merge and activate the instance kubeconfig\n  cluster disconnect  Restore the previous kubectl context\n  forward PORT [HOST] Forward guest loopback TCP to Mac loopback\n  cluster forward     Forward a guest interface TCP port to Mac loopback\n  doctor              Host + guest health checks\n  stop                Graceful shutdown and context restore (-f to force)\n  restart             Stop then start the same instance and state disk\n  clone NAME          Copy a stopped VM into a new profile with fresh keys\n  delete NAME         Delete the instance + its state disk (stop it first)\n  list                List all ARM64 and x86_64 instances and their status\n  profiles            List all instance profiles under ~/.hemvm\n\nHost + OS surfaces:\n  vm                  x86_64 UEFI ISO VMs: pull|create|boot|attach|eject|disk|forward|info\n  runtime-image       Build a minimal Hemlin ARM64 OCI app runtime image\n  boot, efi           OS boot qualification (OVMF / direct EFI paths)\n  slots               A/B slot management for the installed image\n  native              Native VZ launcher: build|test|test-qemu|qualify|run|verify-bootstrap|qualify-bootstrap|enroll-bootstrap|run-bootstrap\n  perf                Guest boot + performance measurements\n  agent-info          Guest agent info\n  version             Print the HemVM version\n  audit               Inventory audit (reads JSON on stdin)\n  logs                List host launch logs + Apple crash reports\n  load iso            Boot the x86_64 live ISO under QEMU, MANIFEST-checked\n  load native         = native run — the ARM64 VZ image surface\n  load <file.iso>     Shorthand for load iso --iso <file.iso>\n  pkg                 Thorn package store: list, install, uninstall, rollback, search, info, versions\n\nFlags:\n  -p, --profile NAME  Select the instance. HEMVM_INSTANCE does the same;\n                      the HEMLIN_ compatibility alias is read and\n                      disagreements are reported, not guessed.\n  -h, --help          Show this help; VERB -h shows one verb\n  --version           Print the version\n  -k, --kubernetes    start/restart: wait for k3s Ready and activate its context\n  --docker-only       start/restart without k3s on supported guests\n  -f, --force         stop only. Cut VM power and risk unsaved data\n  --cpu, --memory, --memory-min, --disk, --preset\n                      start/restart: the instance shape (vCPUs, GiB RAM,\n                      GiB disk, runtime|reference preset); see start --help\n  --no-activate       Do not switch the active Docker or kubectl context\n\nEnvironment:\n  HEMVM_PRESET        runtime (default: Docker + k3s) or reference (+ Hemlin portal)\n"
 const START_USAGE: str = "usage: hemvm [-p NAME] start [-k|--kubernetes|--docker-only] [--no-activate] [--cpu N] [--memory GIB] [--memory-min GIB] [--disk GIB] [--preset MODE]\nConfigure, create or resume the ARM64 VM and connect Docker in one step.\nIn a terminal, start guides setup. Use -k to skip setup and connect kubectl.\nResource flags skip the guided setup; they persist in ~/.hemvm/<instance>/resources.\nCPU and memory can change while stopped. Disk size and preset are fixed at creation.\n  -p, --profile NAME   select or create a separate VM with its own disk\n  -k, --kubernetes     also wait for k3s Ready and activate its kubectl context\n  --no-activate        keep the current Docker and kubectl contexts unchanged\n  --docker-only        skip k3s for this boot (requires a compatible guest)\n  --cpu N              shared vCPUs, 1-32 (default 2)\n  --memory GIB         maximum GiB, 2-128 (default 4)\n  --memory-min GIB     native balloon floor, 2 to below maximum, 0 for fixed (default)\n  --disk GIB           sparse GiB limit, 8-4096 (default 50, creation only)\n  --preset MODE        runtime (default: Docker + k3s) or reference (+ Hemlin portal);\n                       first start only, must agree with the recorded preset\n  -h, --help           show this help\nSet HEMVM_PRESET=reference before first start to include the Hemlin NAS portal alongside Docker and k3s.\n"
 const DEFAULT_INSTANCE: str = "hemlin"
 
@@ -701,10 +701,12 @@ priv fn pick_template(tty: bool) -> str needs { std.sys.Tty, std.sys.Stdio }
         say("  \u{1b}[36m1  arm64\u{1b}[0m          Hemlin ARM64 (Docker + k3s, native VZ)")?
         say("  \u{1b}[36m2  hemlin-x86_64\u{1b}[0m  Hemlin x86_64 Installer ISO (pulls from GHCR)")?
         say("  \u{1b}[36m3  custom-iso\u{1b}[0m     Any x86_64 Linux ISO (local path or GHCR)")?
-        let choice = setup_field("Template", "arm64", ["arm64", "hemlin-x86_64", "custom-iso", "1", "2", "3"], 0, 0)?
+        say("  \u{1b}[36m4  docker-dev\u{1b}[0m     Hemlin ARM64 Docker-only (4 vCPU, 2–8 GiB balloon, native VZ)")?
+        let choice = setup_field("Template", "arm64", ["arm64", "hemlin-x86_64", "custom-iso", "docker-dev", "1", "2", "3", "4"], 0, 0)?
         if choice == "1" { return "arm64" }
         if choice == "2" { return "hemlin-x86_64" }
         if choice == "3" { return "custom-iso" }
+        if choice == "4" { return "docker-dev" }
         return choice
     }
     let input = std.os.from_raw(0)
@@ -729,6 +731,7 @@ priv fn pick_template_read() -> str needs { std.sys.Stdio }
         ("arm64", "Hemlin ARM64 (Docker + k3s, native VZ)"),
         ("hemlin-x86_64", "Hemlin x86_64 Installer ISO (pulls from GHCR)"),
         ("custom-iso", "Any x86_64 Linux ISO (local path or GHCR)"),
+        ("docker-dev", "Hemlin ARM64 Docker-only (4 vCPU, 2–8 GiB balloon, native VZ)"),
     ]
     let esc = "\u{1b}"
     let selected = 0u64
@@ -749,7 +752,7 @@ priv fn pick_template_read() -> str needs { std.sys.Stdio }
                 }
                 frame = "$frame$row\r\n"
             }
-            frame = "$frame\r\n  $esc[2m↑↓ move   1-3 quick pick   Enter select   q cancel$esc[0m\r\n"
+            frame = "$frame\r\n  $esc[2m↑↓ move   1-4 quick pick   Enter select   q cancel$esc[0m\r\n"
             std.sys.Stdio.write_out(frame)?
             redraw = false
         }
@@ -770,6 +773,7 @@ priv fn pick_template_read() -> str needs { std.sys.Stdio }
             if key == 49 { return options[0].0.clone() }
             if key == 50 { return options[1].0.clone() }
             if key == 51 { return options[2].0.clone() }
+            if key == 52 { return options[3].0.clone() }
             if key == 13 || key == 10 { return options[selected].0.clone() }
         }
     }
@@ -870,10 +874,17 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
         std.sys.Stdio.eprintln("Incomplete profile $instance. Its disk is intact. Choose another name with hemvm -p NAME start.")
         return 1u8
     }
+    let docker_preset = requested == "start-docker"
     let cfg = read_settings(work)?
     if !template.is_empty() {
         require(!std.sys.Fs.exists(work)?, "Profile name already in use")?
         cfg = read_settings(managed_dir(root, template))?
+    } else if !enrolled && docker_preset && !std.sys.Fs.exists("$work/resources")? {
+        cfg.cpus = "4"
+        cfg.memory = "8"
+        cfg.minimum = "2"
+        cfg.preset = "runtime"
+        cfg.kube = "no"
     }
     let action = if running { "Reconnect" } else if enrolled { "Start" } else { "Create and start" }
     let esc = "\u{1b}"
@@ -881,15 +892,19 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
     if !enrolled {
         if !template.is_empty() {
             say("  Using settings from $template. Files and keys stay separate.")?
-        } else if !std.sys.Fs.exists("$work/resources")? {
+        } else if !docker_preset && !std.sys.Fs.exists("$work/resources")? {
             cfg.preset = std.sys.Env.var("HEMVM_PRESET").unwrap_or("runtime")
         }
         require(bootstrap_mode(cfg.preset), "HEMVM_PRESET must be runtime or reference")?
-        say("\n  $esc[1mDocker + Kubernetes$esc[0m are included.\n  The optional web portal manages network storage.")?
-        let portal = if cfg.preset == "reference" { "yes" } else { "no" }
-        let choice = setup_field("Include the web portal?", portal, ["yes","no","runtime","reference"], 0, 0)?
-        if choice.is_empty() { return 0u8 }
-        cfg.preset = if choice == "yes" || choice == "reference" { "reference" } else { "runtime" }
+        if docker_preset {
+            say("\n  $esc[1mDocker-only workstation$esc[0m (k3s skipped; automatic VZ ballooning enabled).")?
+        } else {
+            say("\n  $esc[1mDocker + Kubernetes$esc[0m are included.\n  The optional web portal manages network storage.")?
+            let portal = if cfg.preset == "reference" { "yes" } else { "no" }
+            let choice = setup_field("Include the web portal?", portal, ["yes","no","runtime","reference"], 0, 0)?
+            if choice.is_empty() { return 0u8 }
+            cfg.preset = if choice == "yes" || choice == "reference" { "reference" } else { "runtime" }
+        }
         say("\n  $esc[1mResources$esc[0m\n  A sparse disk grows with writes. Its limit is fixed at\n  creation and your data stays on disk after shutdown.")?
         cfg.disk = setup_field("Disk limit in GiB (8–4096)", cfg.disk, [], 8, 4096)?
         if cfg.disk.is_empty() { return 0u8 }
@@ -915,7 +930,11 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
     }
     say("\n  $esc[1mConnections$esc[0m")?
     let cluster = requested == "start-k3s" || requested == "cluster-up" || requested == "cluster-connect"
-    if activate && cluster {
+    if docker_preset {
+        cfg.kube = "no"
+        if activate { say("  Docker will use this VM (k3s disabled for this boot).")? }
+        else { say("  Your Docker and kubectl selections will stay unchanged.")? }
+    } else if activate && cluster {
         cfg.kube = "yes"
         say("  Docker and kubectl will use this VM.")?
     } else if activate {
@@ -923,7 +942,7 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
         cfg.kube = setup_field("Connect kubectl?", cfg.kube, ["yes","no"], 0, 0)?
         if cfg.kube.is_empty() { return 0u8 }
     } else { say("  Your Docker and kubectl selections will stay unchanged.")? }
-    let software = if cfg.preset == "reference" { "Docker + Kubernetes + web portal" } else { "Docker + Kubernetes" }
+    let software = if docker_preset { "Docker-only" } else if cfg.preset == "reference" { "Docker + Kubernetes + web portal" } else { "Docker + Kubernetes" }
     let translation = if cfg.arch == "arm64" { "off" } else if cfg.arch == "rosetta" { "required" } else { "auto" }
     let contexts = if !activate { "Keep current connections" } else if cfg.kube == "yes" { "Connect Docker and kubectl" } else { "Connect Docker" }
     let mem_label = if cfg.minimum.is_empty() { "${cfg.memory} GiB RAM" } else { "${cfg.minimum}–${cfg.memory} GiB RAM" }
@@ -938,7 +957,7 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
             !managed_running(dir)?, "Profile changed during setup")?
         std.sys.Fs.write_durable("$dir/resources", std.bytes.of_str(render_settings(cfg)), .Stable)?
     }
-    let action_op = if cluster { requested } else if cfg.kube == "yes" && activate { "start-k3s" } else { "start" }
+    let action_op = if docker_preset { "start-docker" } else if cluster { requested } else if cfg.kube == "yes" && activate { "start-k3s" } else { "start" }
     managed_manage(action_op, root, instance, activate)?
 }
 
@@ -1093,6 +1112,7 @@ priv fn interactive(root: str, initial: str, verbose: u8, activate: bool) -> u8
                             let tmpl = pick_template(tty)?
                             if tmpl.is_empty() { 0u8 }
                             else if tmpl == "arm64" { guided_start(root, run_inst, activate, "", op)? }
+                            else if tmpl == "docker-dev" { guided_start(root, run_inst, activate, "", "start-docker")? }
                             else { guided_iso_create(root, run_inst, tmpl)? }
                         } else if setup {
                             let template = if op == "template" { instance.clone() } else { "" }
@@ -1154,7 +1174,7 @@ pub fn main() -> u8 {
             try { show_logs()?; return 0u8 }
             catch { std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot list logs at $path"); return 1u8 } }
         }
-        let host_verbs: Vec<str> = ["boot", "efi", "native", "slots", "perf", "agent-info", "load", "vm"]
+        let host_verbs: Vec<str> = ["boot", "efi", "native", "slots", "perf", "agent-info", "load", "vm", "runtime-image"]
         if !args.is_empty() && host_verbs.contains(args[0]) {
             let code = host_main(args)
             if args[0] == "load" || args[0] == "native" {
