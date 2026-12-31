@@ -136,6 +136,35 @@ for (const ext of ["apk", "aab"]) {
   });
 }
 
+test("script job runs a command, collects globbed artifacts and signs offline", () => {
+  const { run, flags, output, project } = fixture();
+  rmSync(join(project, "gradlew"));
+  const result = run([...flags, "--command",
+    "mkdir -p apps/android/build/apk && cp 'source file' apps/android/build/apk/aligned.apk",
+    "--artifact", "apps/android/build/apk/*.apk"]);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe(join(output, "apps/android/build/apk/aligned-signed.apk"));
+  expect(readFileSync(result.stdout.trim(), "utf8")).toBe("newsigned");
+});
+
+test("script jobs validate mode flags before starting Docker", () => {
+  const { dir, run } = fixture();
+  expect(run(["--command", "true", "--task", "assembleDebug"]).code).not.toBe(0);
+  expect(run(["--command", "true"]).code).not.toBe(0);
+  expect(run(["--artifact", "*.apk"]).code).not.toBe(0);
+  expect(run(["--command", "true", "--artifact", "../x.apk"]).code).not.toBe(0);
+  expect(run(["--command", "  ", "--artifact", "*.apk"]).code).not.toBe(0);
+  expect(existsSync(join(dir, "docker.log"))).toBe(false);
+});
+
+test("broken script job does not start signer or publish results", () => {
+  const { dir, run, flags, output } = fixture();
+  const result = run([...flags, "--command", "exit 3", "--artifact", "apps/android/build/apk/*.apk"]);
+  expect(result.code).not.toBe(0);
+  expect(existsSync(join(dir, "sign"))).toBe(false);
+  expect(existsSync(output)).toBe(false);
+});
+
 test("reject unsafe input before starting Docker", () => {
   const { dir, run, flags, project } = fixture();
   expect(run(flags, { HEMVM_ANDROID_STORE_PASSWORD: "" }).code).not.toBe(0);

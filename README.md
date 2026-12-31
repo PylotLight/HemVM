@@ -84,9 +84,9 @@ the VM's disk for next time.
 Run `hemvm VERB -h` for help on any command.
 
 The [Android builder](docs/android-builder.md) in the source CLI runs a
-Gradle project in Docker, exports APKs and app bundles, and optionally signs
-them in a separate offline container. With a running profile named `android`,
-try `bin/hemvm android build ./mobile --context android`.
+Gradle or script project in Docker, exports APKs and app bundles, and
+optionally signs them in a separate offline container. With a running profile
+named `android`, try `bin/hemvm android build ./mobile --context android`.
 
 ### Profiles and sizing
 

@@ -16,6 +16,8 @@ const help = [
   "Build a Gradle wrapper project (default .) on a running Docker engine.",
   "  --context NAME    Docker context (default hemlin, or select with -p)",
   "  --task TASK       One Gradle task, e.g. :app:bundleRelease (default assembleDebug)",
+  "  --command CMD     Run a shell build command instead of Gradle (script projects)",
+  "  --artifact GLOB   Workspace-relative artifact glob for --command (repeatable, required)",
   "  --output DIR      New directory for APK/AAB files (default PROJECT/hemvm-android/<job>)",
   "  --image REF       Trusted compatible SDK image (default " + image + ")",
   "  --no-cache        Use a fresh Gradle home and debug key for this job",
@@ -90,7 +92,8 @@ async function main() {
     args: Bun.argv.slice(2), allowPositionals: true,
     options: {
       help: { type: "boolean", short: "h" }, context: { type: "string", multiple: true },
-      task: { type: "string" }, output: { type: "string" }, image: { type: "string" },
+      task: { type: "string" }, command: { type: "string" }, artifact: { type: "string", multiple: true },
+      output: { type: "string" }, image: { type: "string" },
       keystore: { type: "string" }, alias: { type: "string" }, "no-cache": { type: "boolean" },
     },
   });
@@ -104,12 +107,24 @@ async function main() {
   const sdk = values.image ?? image;
   if (!context || !sdk || sdk.startsWith("-")) throw Error("Invalid Docker context or image");
   const project = realpathSync(positionals[1] ?? ".");
-  if (!existsSync(join(project, "gradlew")) || !lstatSync(join(project, "gradlew")).isFile()) {
+  const command = values.command;
+  const patterns = values.artifact ?? [];
+  if (command !== undefined && values.task !== undefined) throw Error("Use --task or --command, not both");
+  if (patterns.length && command === undefined) throw Error("--artifact requires --command");
+  if (command !== undefined && (!command.trim() || !patterns.length)) {
+    throw Error("--command needs a nonempty command and at least one --artifact glob");
+  }
+  for (const pattern of patterns) {
+    if (!pattern || pattern.startsWith("/") || pattern.startsWith("-") || /(^|\/)\.\.(\/|$)/.test(pattern)) {
+      throw Error("Invalid --artifact glob: " + pattern);
+    }
+  }
+  if (command === undefined && (!existsSync(join(project, "gradlew")) || !lstatSync(join(project, "gradlew")).isFile())) {
     throw Error("Expected a Gradle wrapper (gradlew) in " + project);
   }
   const sign = signing(project, values.keystore, values.alias);
   const task = values.task ?? (sign ? "assembleRelease" : "assembleDebug");
-  if (!/^:?[a-zA-Z0-9_][\w.-]*(?::[\w.-]+)*$/.test(task)) throw Error("Expected a Gradle task name");
+  if (command === undefined && !/^:?[a-zA-Z0-9_][\w.-]*(?::[\w.-]+)*$/.test(task)) throw Error("Expected a Gradle task name");
   const output = resolve(values.output ?? join(project, "hemvm-android", randomUUID()));
   if (existsSync(output)) throw Error("Output already exists: " + output);
 
@@ -119,13 +134,14 @@ async function main() {
     const source = join(temp, "source.tar");
     const archive = join(temp, "artifacts.tar");
     const cache = "hemvm-android-" + createHash("sha256").update(project).digest("hex").slice(0, 16);
-    console.error("Android " + task + " on " + context + " using " + sdk);
+    console.error("Android " + (command === undefined ? task : "command") + " on " + context + " using " + sdk);
     snapshot(project, source, sign?.path);
     const volumes = values["no-cache"] ? [] : [
       "--volume", cache + ":/root/.gradle", "--volume", cache + "-debug:/root/.android",
     ];
+    const buildArgs = command === undefined ? ["gradle", task] : ["command", command, ...patterns];
     await container(context, sdk, ["--workdir", "/workspace", ...volumes],
-      "build", [task], createReadStream(source), archive);
+      "build", buildArgs, createReadStream(source), archive);
     // Stage beside the destination for atomic publication even on external drives.
     mkdirSync(dirname(output), { recursive: true });
     stage = mkdtempSync(join(dirname(output), ".hemvm-android-"));
@@ -141,7 +157,9 @@ async function main() {
       }
       artifacts.push(path);
     }
-    if (!artifacts.length) throw Error("No APK or AAB found in build/outputs for " + task);
+    if (!artifacts.length) throw Error(command === undefined
+      ? "No APK or AAB found in build/outputs for " + task
+      : "No artifacts matched the --artifact globs");
     if (sign) {
       if (artifacts.length !== 1) throw Error("Signing requires exactly one artifact. Select a module and variant with --task");
       const input = join(result, artifacts[0]);

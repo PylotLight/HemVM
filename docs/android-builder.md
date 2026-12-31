@@ -55,6 +55,29 @@ bin/hemvm android build ./mobile --context android \
   state, including the debug key. Jobs sharing that path must trust one another.
   Use `--no-cache` for disposable jobs. This also creates a new debug identity.
 
+## Script builds (non-Gradle projects)
+
+Projects with their own build script (for example a shell script driving
+`aapt2`, `javac`, `kotlinc` and the NDK directly) can use `--command` instead
+of a Gradle task. The command runs with `bash -ec` in `/workspace` after the
+same source staging, and `--artifact` globs (workspace-relative, repeatable)
+select the APK/AAB files to export. `--command` and `--task` are mutually
+exclusive, and `--artifact` requires `--command`.
+
+```sh
+bin/hemvm android build /path/to/project --context android \
+  --image my-script-builder:local \
+  --command 'ACTWIRE_SIGNING=deferred ./apps/android/build.sh' \
+  --artifact 'apps/android/build/apk/*.apk'
+```
+
+Use `--image` for a trusted image that adds the extra toolchains the script
+needs (for example SDK platform/build-tools versions, an NDK, Kotlin or
+Blood) on top of the SDK image conventions above — the offline signer reuses
+the same image, so keep `ANDROID_HOME` and `ANDROID_BUILD_TOOLS_VERSION`
+working. Signing with `--keystore`/`--alias` applies to script jobs exactly
+as it does to Gradle jobs.
+
 ## Release signing
 
 Build an **unsigned** release variant. Supply a JKS or PKCS12 keystore outside
