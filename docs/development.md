@@ -65,11 +65,12 @@ first. The new cluster does not reclaim these volumes automatically.
 
 ### Reach a Docker service from the Mac
 
-The source build checks the profile's Docker socket every five seconds
-for IPv4 TCP publications on guest `127.0.0.1` and `0.0.0.0`. It requests
-the same ports on Mac `127.0.0.1` over the VM's authenticated SSH connection.
-This works independently of the selected Docker context. Restart a running
-profile with the rebuilt CLI to pick up the new supervisor.
+The supervisor watches the profile's Docker events socket (with periodic
+15-second reconciliation) for IPv4 TCP publications on guest `127.0.0.1` and
+`0.0.0.0`. It requests the same ports on Mac `127.0.0.1` over the VM's
+authenticated SSH connection (typically under 200 ms). This works independently
+of the selected Docker context. Restart a running profile with the rebuilt CLI
+to pick up the new supervisor.
 
 For example, after `bin/hemvm -p studio start --docker-only --no-activate`,
 publish `-p 127.0.0.1:4600:8080` with `docker --context studio run`.
@@ -133,7 +134,9 @@ Homebrew install before announcing the release.
 
 ## Further reading
 
+- [Package management (`hemvm pkg`)](package-management.md)
 - [HemVM and Hemlin readiness review](readiness.md)
+- [Next stages roadmap & verified benchmarks](next-stages.md)
 - [Signed bundles and native boot](native-images.md)
 - [Resource model](resource-model.md)
 - The full developer docs (build matrices, qualification runbooks, naming

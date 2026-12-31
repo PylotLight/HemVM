@@ -76,8 +76,10 @@ export default thorn.build({
     assert.equal(plan.steps.at(-1).action.name, "probe");
     assert.ok(plan.steps.at(-1).action.platform);
     const projectPlatforms = JSON.parse(warm("platforms", project));
+    assert.equal(projectPlatforms.guest_service_abi, 1);
     assert.equal(projectPlatforms.steps.at(-1).name, "probe");
     assert.ok(projectPlatforms.steps.at(-1).platform);
+    assert.match(projectPlatforms.steps.at(-1).guest_service, /^user-package/);
     assert.match(projectPlatforms.guest_service_policy, /ABI 1/);
     const { digest } = JSON.parse(warm("pack", project, cache));
     const index = JSON.parse(readFileSync(join(cache, digest + ".json"), "utf8"));
@@ -110,9 +112,15 @@ export default thorn.build({
 
   // Verify embedded vendored registry reports platforms and beats an older user mirror.
   const embedded = JSON.parse(run(root, [cli, "pkg", "platforms", "--offline", "--home", join(root, "embedded-home"), "--bin", join(root, "embedded-bin")]));
+  assert.equal(embedded.guest_service_abi, 1);
   assert(embedded.summary.total >= 160, "expected full vendored registry");
   assert(embedded.summary.linux_arm64 >= 5, "expected refreshed linux-arm64 declarations");
   assert(embedded.summary.unfiltered > 0, "expected unfiltered recipes reported separately");
+  const byName = new Map(embedded.declared.map((e: any) => [e.name, e.guest_service]));
+  assert.match(String(byName.get("docker")), /^cli-only/);
+  assert.match(String(byName.get("kubectl")), /^cli-only/);
+  assert.match(String(byName.get("rsync")), /^guest-service-candidate/);
+  assert.match(String(byName.get("awslc")), /^user-package/);
   const oldRepo = join(root, "old-mirror");
   for (const dir of ["legacy", ".index"]) mkdirSync(join(oldRepo, dir), { recursive: true });
   writeFileSync(join(oldRepo, ".index/legacy.json"), '{"versions":["1.0.0"]}');

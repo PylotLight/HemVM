@@ -189,6 +189,7 @@ struct PkgPlatformSummary {
 struct PkgPlatformReport {
     host_platform: str
     filter_platform: str
+    guest_service_abi: u64
     guest_service_policy: str
     summary: PkgPlatformSummary
     declared: Vec<PkgPlatformEntry>
@@ -209,12 +210,27 @@ struct PkgProjectPlatformReport {
     host_platform: str
     target_platform: str
     store_records: u64
+    guest_service_abi: u64
     guest_service_policy: str
     steps: Vec<PkgProjectStep>
 }
 
+const PKG_GUEST_SERVICE_ABI: u64 = 1u64
+const PKG_GUEST_SERVICE_POLICY: str = "Hemlin signed ABI 1 system services (docker, k3s, runtime, nas) are qualified and signed separately from Thorn registry packages"
+
 priv fn pkg_guest_eligibility(name: str) -> str {
-    if name == "docker" { return "cli-only (Hemlin ships signed engine separately)" }
+    let cli_only: Vec<str> = ["docker", "docker-compose", "kubectl", "helm", "kustomize", "kind", "minikube"]
+    if cli_only.contains(name) {
+        return "cli-only (client tool; Hemlin ships signed engine/cluster services separately)"
+    }
+    let required: Vec<str> = ["k3s", "containerd", "runc", "samba", "nfs-utils", "zfs", "openzfs", "hemlin-nasd"]
+    if required.contains(name) {
+        return "guest-service-required (owned by Hemlin OS or signed ABI 1 deployment; not a user-package substitute)"
+    }
+    let candidate: Vec<str> = ["smartmontools", "nut", "wireguard-tools", "rsync"]
+    if candidate.contains(name) {
+        return "guest-service-candidate (portable user-space NAS/storage tool; pair with Hemlin OS supervision)"
+    }
     "user-package (not a Hemlin signed ABI 1 system service)"
 }
 
@@ -232,7 +248,7 @@ priv fn pkg_show_platforms(engine: thorn.Engine, packages: Vec<str>, settings: P
     needs { thorn.Machine } fails { thorn.Problem, std.sys.IoError } {
     let host = thorn.host_platform()?
     let records = pkg_store_record_count(settings.home)?
-    let policy = "Hemlin signed ABI 1 system services (docker, k3s, runtime, nas) are qualified and signed separately from Thorn registry packages"
+    let policy = PKG_GUEST_SERVICE_POLICY.clone()
     if packages.len() == 1 && std.sys.Fs.exists("${packages[0]}/project.js")? {
         let project = packages[0].clone()
         if !std.sys.Fs.exists("$project/thorn.lock")? {
@@ -254,6 +270,7 @@ priv fn pkg_show_platforms(engine: thorn.Engine, packages: Vec<str>, settings: P
             host_platform: host.clone(),
             target_platform: if platform == "" { host } else { platform.clone() },
             store_records: records,
+            guest_service_abi: PKG_GUEST_SERVICE_ABI,
             guest_service_policy: policy,
             steps: steps,
         }
@@ -303,6 +320,7 @@ priv fn pkg_show_platforms(engine: thorn.Engine, packages: Vec<str>, settings: P
     let report = PkgPlatformReport {
         host_platform: host,
         filter_platform: platform.clone(),
+        guest_service_abi: PKG_GUEST_SERVICE_ABI,
         guest_service_policy: policy,
         summary: PkgPlatformSummary {
             total: items.len(),
@@ -479,4 +497,16 @@ test "pkg exit codes mirror thorn" {
     assert pkg_status(.BuildFailed) == 3u8
     assert pkg_status(.Cancelled) == 130u8
     assert pkg_status(.Io) == 1u8
+}
+
+test "pkg guest service eligibility classifies all categories" {
+    assert pkg_guest_eligibility("docker").starts_with("cli-only")
+    assert pkg_guest_eligibility("kubectl").starts_with("cli-only")
+    assert pkg_guest_eligibility("k3s").starts_with("guest-service-required")
+    assert pkg_guest_eligibility("containerd").starts_with("guest-service-required")
+    assert pkg_guest_eligibility("zfs").starts_with("guest-service-required")
+    assert pkg_guest_eligibility("rsync").starts_with("guest-service-candidate")
+    assert pkg_guest_eligibility("smartmontools").starts_with("guest-service-candidate")
+    assert pkg_guest_eligibility("ripgrep").starts_with("user-package")
+    assert pkg_guest_eligibility("unknown-example").starts_with("user-package")
 }

@@ -250,6 +250,8 @@ feedback are very welcome.
 
 - [Hemlin & HemVM user guide](https://github.com/PylotLight/hemlin/blob/main/docs/user-guide.md):
   daily Docker and k3s workflow, contexts, Thorn packages and presets
+- [Package management (`hemvm pkg`)](docs/package-management.md):
+  Thorn package store, platform reports, offline cache packs and embedded provenance
 - [Resource model](docs/resource-model.md) · [Signed bundles and native boot](docs/native-images.md)
 - [Developing HemVM](docs/development.md): source builds, unreleased
   features, test harnesses and releases
