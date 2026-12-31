@@ -231,7 +231,7 @@ priv fn sibling_binary(relative: str) -> str needs { std.sys.Env, std.sys.Fs } f
 // Interactive run: inherited stdio (optional window + serial console),
 // own process group so Ctrl-C/TERM reaches us via the watcher, which
 // aborts QEMU instead of orphaning the guest.
-priv fn run_load(argv: Vec<str>, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run_load(argv: Vec<str>, path: str, failure: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     let watch = std.sys.Signals.open([.Int, .Term])?
     defer close_watch(move watch)
     let cmd = command_at("", argv)
@@ -260,9 +260,9 @@ priv fn run_load(argv: Vec<str>, path: str) needs { std.sys.Fs, std.sys.Process,
     if status != .Some(.Code { code: 0 }) {
         if !path.is_empty() {
             if std.sys.Fs.stat(path)?.len < 65536 { std.sys.Stdio.eprintln(load(path)?) }
-            fail invalid("VM launch failed. See $path")
+            fail invalid("$failure. See $path")
         }
-        fail invalid("VM launch failed")
+        fail invalid(failure)
     }
 }
 
@@ -386,7 +386,7 @@ priv fn load_iso_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sy
     say("Loading $iso via $media (stub-direct EFI boot, read-only; $network)")?
     let path = diagnostic("iso", "sha256=$digest display=$display media=$media memory=$memory offline=$offline")
     if !path.is_empty() { say("HemVM diagnostics saved in $path")? }
-    run_load(argv, path)?
+    run_load(argv, path, "VM launch failed")?
 }
 
 priv fn load_cmd(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {

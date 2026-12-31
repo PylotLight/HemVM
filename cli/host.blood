@@ -106,7 +106,7 @@ priv fn run_vm_script(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.s
     require(std.sys.Fs.exists(script)?, "Run the source build of HemVM for vm commands")?
     let argv: Vec<str> = ["bun", script]
     for a in args { argv.push(a.clone()) }
-    run_load(argv, "")?
+    run_load(argv, "", "VM launch failed")?
 }
 
 priv fn run_runtime_image_script(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
@@ -116,17 +116,17 @@ priv fn run_runtime_image_script(args: Vec<str>) needs { std.sys.Fs, std.sys.Pro
     require(std.sys.Fs.exists(script)?, "Run the source build of HemVM for runtime-image commands")?
     let argv: Vec<str> = ["bun", script]
     for a in args { argv.push(a.clone()) }
-    run_load(argv, "")?
+    run_load(argv, "", "Runtime image build failed")?
 }
 
-priv fn run_isolate_script(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run_job_script(verb: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Signals } fails { std.sys.IoError } {
     let exe = self_executable()?
     let dir = try { std.path.parent(exe)? } catch { std.NotFound { .. } => fail invalid("Cannot locate HemVM") }
-    let script = "$dir/../vm/isolate.ts"
-    require(std.sys.Fs.exists(script)?, "Run the source build of HemVM for isolate commands")?
+    let script = "$dir/../vm/$verb.ts"
+    require(std.sys.Fs.exists(script)?, "Run the source build of HemVM for $verb commands")?
     let argv: Vec<str> = ["bun", script]
     for a in args { argv.push(a.clone()) }
-    run_load(argv, "")?
+    run_load(argv, "", "$verb job failed")?
 }
 
 // The host verbs dispatch to the boot package (boot|efi|slots), the
@@ -138,7 +138,7 @@ priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.s
         let dir = try { std.path.parent(exe)? } catch { std.NotFound { .. } => fail invalid("Cannot locate HemVM") }
         let argv: Vec<str> = ["bun", "$dir/../vm/migration.ts"]
         for i in 2..args.len() { argv.push(args[i].clone()) }
-        run_load(argv, "")?
+        run_load(argv, "", "Migration audit failed")?
         return
     }
     if args[0] == "perf" { perf_cmd(args)?; return }
@@ -157,10 +157,10 @@ priv fn host_dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.s
         run_runtime_image_script(rest)?
         return
     }
-    if args[0] == "isolate" {
+    if args[0] == "isolate" || args[0] == "android" {
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }
-        run_isolate_script(rest)?
+        run_job_script(args[0], rest)?
         return
     }
     if args[0] == "slots" { slots_cmd(args)? } else { boot_cmd(args)? }

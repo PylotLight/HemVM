@@ -58,6 +58,9 @@ jobs:
       - name: Build the package CLI
         run: blood run tools -- build cli
 
+      - name: Check Android jobs with offline fixtures
+        run: ANDROID_TEST_CLI=bin/hemvm bun test tests/android.test.ts
+
       - name: Check offline archive replay and rollback
         run: bun tests/pkg-store.ts bin/hemvm --unpack
 
