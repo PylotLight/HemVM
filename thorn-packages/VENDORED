@@ -1,3 +1,6 @@
 Vendored from https://github.com/anomalyco/thorn-packages.git at 0d818e3b2e87abb4a9ee49b55310185be87aba42 (2026-12-30T07:12:33Z; runtime files, local contributor instructions retained).
+Local delta (2026-12-31): regenerated 42 stale `.index/*.json` snapshots via
+`index.mjs` (bringing blood/blood-bin from 0.0.19 to 0.0.28) and updated
+`AGENTS.md` to list all 8 platforms supported by `index.mjs`.
 The .git is dropped; this note records the provenance. build.sh stages
 the registry (minus resolve.js) into the embedded runtime assets.
