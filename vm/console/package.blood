@@ -1,7 +1,7 @@
 Package {
     name: "hemvm.console"
     entry: "hemvm.console.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     caps: [.Process]
     ffi: Ffi {
         symbols: ["hm_*", "hemvm_*"]

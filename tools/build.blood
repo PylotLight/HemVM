@@ -100,14 +100,18 @@ pub fn build_sdk(root: str) -> u8 needs {
 } fails { std.sys.IoError, std.Malformed } {
     let sdk = "$root/thorn/sdk"
     let stamp = "$sdk/.stamp"
+    let toolchain = pin_from_manifest("$root/workspace.blood", "")?
+    if toolchain.is_empty() {
+        std.sys.Stdio.eprintln("no toolchain pin in workspace.blood")
+        return 1u8
+    }
     // The pinned toolchain's real binary wins over the brew launcher:
-    // the launcher's --version stays its own (0.0.19 here) while the
-    // SDK's build-app compares it against BLOOD_VERSION (0.0.28). An
-    // explicit BLOOD still wins; the record is the no-toolchain fallback.
+    // the SDK's build-app compares its --version against BLOOD_VERSION.
+    // An explicit BLOOD still wins.
     let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
     let blood = if !blood_env.is_empty() { blood_env } else {
         let home = home_dir()
-        let pinned = "$home/.blood/toolchains/v0.0.28/blood"
+        let pinned = "$home/.blood/toolchains/v$toolchain/blood"
         if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
     }
     let host_stamp = try { hemlin.boot.capture(["uname", "-sm"])? } catch { std.sys.IoError { .. } => "" }
@@ -119,9 +123,10 @@ pub fn build_sdk(root: str) -> u8 needs {
     let registry_hash = hemlin.boot.capture(["bash", "$root/thorn/scripts/registry-digest"])?.trim().clone()
     let expected_stamp = "$host_stamp $registry_hash"
     let stale = true
-    if std.sys.Fs.exists(stamp)? {
+    if std.sys.Fs.exists(stamp)? && std.sys.Fs.exists("$sdk/BLOOD_VERSION")? {
         let recorded = try { hemlin.boot.load(stamp.clone())? } catch { std.sys.IoError { .. } => return 1u8 }
-        if recorded.trim() == expected_stamp {
+        let sdk_version = hemlin.boot.load("$sdk/BLOOD_VERSION")?
+        if recorded.trim() == expected_stamp && sdk_version.trim() == toolchain {
             stale = false
             for dir in ["thorn/src", "thorn/pkg", "thorn/psychoscript", "thorn/native", "thorn/scripts"] {
                 if walk_newer("$root/$dir", stamp)? { stale = true; break }
@@ -167,7 +172,7 @@ pub fn build_sdk(root: str) -> u8 needs {
     let root_abs = std.path.resolve(root)?
     let sdk_abs = "$root_abs/thorn/sdk"
     let sdk_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN", "BLOOD", "XDG_CACHE_HOME"])
-    sdk_env.push("BLOOD_TOOLCHAIN=0.0.28")
+    sdk_env.push("BLOOD_TOOLCHAIN=$toolchain")
     sdk_env.push("BLOOD=$blood")
     sdk_env.push("XDG_CACHE_HOME=$root_abs/thorn/.cache")
     let built = leg(["./build.sh", "--library", sdk_abs], "$root/thorn", sdk_env, 0u64)?
@@ -175,14 +180,11 @@ pub fn build_sdk(root: str) -> u8 needs {
         std.sys.Stdio.eprintln("The Thorn SDK build failed")
         return 1u8
     }
-    // The workspace toolchain pin is the single source for the recorded
-    // version; build-app compares it against $BLOOD --version.
-    let toolchain = pin_from_manifest("$root/workspace.blood", "")?
-    if toolchain.is_empty() {
-        std.sys.Stdio.eprintln("no toolchain pin in workspace.blood")
+    let sdk_version = hemlin.boot.load("$sdk/BLOOD_VERSION")?
+    if sdk_version.trim() != toolchain {
+        std.sys.Stdio.eprintln("Thorn SDK Blood version does not match workspace.blood")
         return 1u8
     }
-    hemlin.boot.save("$sdk/BLOOD_VERSION", toolchain)?
     hemlin.boot.save(stamp, expected_stamp)?
     0u8
 }
@@ -213,7 +215,7 @@ pub fn build_boot(root: str) -> u8 needs {
     // A nested brew launcher must dispatch again for the child package.
     let build_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE"])
     if !std.sys.Fs.exists("$root/workspace.blood")? {
-        build_env.push("BLOOD_TOOLCHAIN=0.0.28")
+        build_env.push("BLOOD_TOOLCHAIN=0.0.29")
     }
     let cmd = hemlin.boot.command_at(pkg, ["blood", "build", "--release"])
     for flag in split_words(flags) { std.sys.arg(mut cmd, flag) }
@@ -255,11 +257,11 @@ pub fn build_cli(root: str) -> u8 needs {
     if stale {
         std.sys.Fs.make_dir_all("$root/bin")?
         // Same pinned-toolchain rule as build_sdk: the launcher's
-        // --version stays its own while build-app demands 0.0.28.
+        // --version stays its own while build-app demands 0.0.29.
         let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
         let blood = if !blood_env.is_empty() { blood_env } else {
             let home = home_dir()
-            let pinned = "$home/.blood/toolchains/v0.0.28/blood"
+            let pinned = "$home/.blood/toolchains/v0.0.29/blood"
             if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
         }
         let app_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE", "BLOOD"])
@@ -384,11 +386,11 @@ struct Platform { machine: str, artifact: str, vendor: str, image: str }
 fn platform_for(value: str) -> Option<Platform> {
     if value == "linux/arm64" {
         return .Some(Platform { machine: "aarch64", artifact: "hemlin-nasd",
-            vendor: "blood-0.0.28", image: "hemlin-build:fedora45-arm64" })
+            vendor: "blood-0.0.29", image: "hemlin-build:fedora45-arm64" })
     }
     if value == "linux/amd64" {
         return .Some(Platform { machine: "x86-64", artifact: "hemlin-nasd-amd64",
-            vendor: "blood-0.0.28-x86_64", image: "hemlin-build:fedora45-amd64" })
+            vendor: "blood-0.0.29-x86_64", image: "hemlin-build:fedora45-amd64" })
     }
     .None
 }
@@ -2037,7 +2039,7 @@ fn build_in_guest(root: str, home: str, inst: str, check: bool) -> u8 needs {
     if checked != 0u8 { return checked }
     let home_dir_value = home_dir()
     let blood_dir = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
-    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.28" } else { blood_dir }
+    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.29" } else { blood_dir }
     let flags = match env_pick("BLOOD_BUILD_FLAGS", "--opt z --lto full") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },

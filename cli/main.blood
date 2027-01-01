@@ -416,7 +416,7 @@ priv fn verb_help(verb: str, with_k3s: bool, force: bool) -> Option<str> {
 // The standard descriptors belong to the caller. Give them back still open.
 priv fn return_terminal(move fd: std.os.Fd) { let _ = std.os.into_raw(move fd) }
 
-priv fn menu_terminal(fullscreen: bool) -> bool needs { std.sys.Tty, std.sys.Env } {
+priv fn menu_terminal(fullscreen: bool) -> bool needs { std.sys.Tty, std.sys.Env, std.os.Libc } {
     if std.sys.Env.var("TERM") == .Some("dumb") { return false }
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
@@ -457,7 +457,7 @@ priv fn menu_status_header(root: str, instance: str, activate: bool) -> str
     "  \u{1b}[1;36mHemVM · $instance\u{1b}[0m   $state\r\n  \u{1b}[2m$mode\u{1b}[0m"
 }
 
-priv fn menu_keys(mut selected: u64, header_line: str, notice: str, instance: str, start_hint: str) -> str needs { std.sys.Tty, std.sys.Stdio }
+priv fn menu_keys(mut selected: u64, header_line: str, notice: str, instance: str, start_hint: str) -> str needs { std.sys.Tty, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.Malformed } {
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
@@ -476,7 +476,7 @@ priv fn menu_keys(mut selected: u64, header_line: str, notice: str, instance: st
     result
 }
 
-priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn menu_pause() -> bool needs { std.sys.Tty, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let input = std.os.from_raw(0)
     defer return_terminal(move input)
     let original = std.sys.Tty.raw_mode(input)?
@@ -604,7 +604,7 @@ priv fn menu_read(mut selected: u64, header_line: str, notice: str, instance: st
     }
 }
 
-priv fn pick_instance(root: str, title: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio }
+priv fn pick_instance(root: str, title: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.Malformed } {
     let names = managed_discover(root)?
     if names.is_empty() { return "" }
@@ -694,7 +694,7 @@ priv fn setup_field(label: str, fallback: str, options: Vec<str>, low: u64, high
     }
 }
 
-priv fn pick_template(tty: bool) -> str needs { std.sys.Tty, std.sys.Stdio }
+priv fn pick_template(tty: bool) -> str needs { std.sys.Tty, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.Malformed } {
     if !tty {
         say("\n  \u{1b}[1;36mChoose VM template\u{1b}[0m")?
@@ -962,7 +962,7 @@ priv fn guided_start(root: str, instance: str, activate: bool, template: str, re
 }
 
 priv fn interactive(root: str, initial: str, verbose: u8, activate: bool) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Tty, std.sys.Signals }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Tty, std.sys.Signals, std.os.Libc }
     fails { std.sys.IoError, std.Malformed } {
     let instance = initial.clone()
     if !valid_vm_name(instance) {
@@ -1137,7 +1137,7 @@ priv fn interactive(root: str, initial: str, verbose: u8, activate: bool) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
         // Thorn's sandbox re-exec (M2): a build spawns this binary again
         // as the Casket helper; that process carries its own argv and

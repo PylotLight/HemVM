@@ -35,7 +35,7 @@ pub extern service Sys {
     fn rpath(path: std.ffi.CStr, search_dirs: std.ffi.CStr, canon_dirs: std.ffi.CStr, keep: std.ffi.CStr) -> i32 = "thorn_rpath";
     fn audit_libs(path: std.ffi.CStr, out_root: std.ffi.CStr, search_dirs: std.ffi.CStr, host_libs: std.ffi.CStr) -> i32 = "thorn_audit_libs";
 }
-pub layer Runtime = { thorn.Native, std.mem.Arena }
+pub layer Runtime = { thorn.Native, std.mem.Arena, std.os.Libc }
 pub layer Native = { std.sys.Host, thorn.Sys, casket.Native, casket.CopySys, casket.DarwinSys, std.sys.ProcSys }
 pub layer Machine = { Runtime, Events }
 priv fn c(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Problem } {

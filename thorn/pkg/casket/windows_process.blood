@@ -132,7 +132,7 @@ fn drained(job: u64) -> bool needs { Native } {
 }
 
 fn cancelled(cancel: Cancel, watcher: std.sys.SignalWatcher) -> bool
-    needs { Native, std.sys.Signals } fails { std.sys.IoError, Problem } {
+    needs { Native, std.sys.Signals, std.os.Libc } fails { std.sys.IoError, Problem } {
     if std.os.target_os() != 2u8 { return false }
     match cancel {
         Cancel.Never => false,
@@ -153,7 +153,7 @@ fn cancelled(cancel: Cancel, watcher: std.sys.SignalWatcher) -> bool
 }
 
 pub fn windows_launch(plan: Plan, sid: u64, cancel: Cancel, watcher: std.sys.SignalWatcher) -> Outcome
-    needs { Native, std.mem.Arena, std.sys.Signals } fails { Problem, std.Malformed, std.sys.IoError } {
+    needs { Native, std.mem.Arena, std.sys.Signals, std.os.Libc } fails { Problem, std.Malformed, std.sys.IoError } {
     if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
     if cancelled(cancel, watcher)? { return Outcome.Cancelled }
     let job = Native.job(.None, .None)

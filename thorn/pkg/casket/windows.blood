@@ -23,7 +23,7 @@ pub fn win_discard(path: str) needs { Native, std.sys.Fs, std.sys.Stdio } {
 // No POSIX helper on Windows. The calling process owns the sole Job handle;
 // closing it, including by process death, terminates the whole job.
 fn windows_attempt(executable: str, action: Action, dest: str, cancel: Cancel, watcher: std.sys.SignalWatcher)
-    -> Outcome needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena, std.sys.Signals }
+    -> Outcome needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena, std.sys.Signals, std.os.Libc }
     fails { Problem, std.sys.IoError, std.Malformed } {
     if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
     if !win_absolute(executable) { fail problem("expected absolute path to the Casket executable") }
@@ -60,7 +60,7 @@ fn windows_attempt(executable: str, action: Action, dest: str, cancel: Cancel, w
 }
 
 pub fn windows_run(executable: str, action: Action, dest: str, cancel: Cancel) -> Outcome
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena, std.sys.Signals }
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena, std.sys.Signals, std.os.Libc }
     fails { Problem, std.sys.IoError, std.Malformed } {
     if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
     let signals: std.Vec<std.sys.Signal> = if cancel is Cancel.PendingSignals {
