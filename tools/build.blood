@@ -215,7 +215,7 @@ pub fn build_boot(root: str) -> u8 needs {
     // A nested brew launcher must dispatch again for the child package.
     let build_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE"])
     if !std.sys.Fs.exists("$root/workspace.blood")? {
-        build_env.push("BLOOD_TOOLCHAIN=0.0.29")
+        build_env.push("BLOOD_TOOLCHAIN=0.0.30")
     }
     let cmd = hemlin.boot.command_at(pkg, ["blood", "build", "--release"])
     for flag in split_words(flags) { std.sys.arg(mut cmd, flag) }
@@ -257,11 +257,11 @@ pub fn build_cli(root: str) -> u8 needs {
     if stale {
         std.sys.Fs.make_dir_all("$root/bin")?
         // Same pinned-toolchain rule as build_sdk: the launcher's
-        // --version stays its own while build-app demands 0.0.29.
+        // --version stays its own while build-app demands 0.0.30.
         let blood_env = std.sys.Env.var("BLOOD").unwrap_or("")
         let blood = if !blood_env.is_empty() { blood_env } else {
             let home = home_dir()
-            let pinned = "$home/.blood/toolchains/v0.0.29/blood"
+            let pinned = "$home/.blood/toolchains/v0.0.30/blood"
             if std.sys.Fs.exists(pinned)? { pinned } else { which("blood") }
         }
         let app_env = env_minus(["BLOOD_TOOLCHAIN_ACTIVE", "BLOOD"])
@@ -386,11 +386,11 @@ struct Platform { machine: str, artifact: str, vendor: str, image: str }
 fn platform_for(value: str) -> Option<Platform> {
     if value == "linux/arm64" {
         return .Some(Platform { machine: "aarch64", artifact: "hemlin-nasd",
-            vendor: "blood-0.0.29", image: "hemlin-build:fedora45-arm64" })
+            vendor: "blood-0.0.30", image: "hemlin-build:fedora45-arm64" })
     }
     if value == "linux/amd64" {
         return .Some(Platform { machine: "x86-64", artifact: "hemlin-nasd-amd64",
-            vendor: "blood-0.0.29-x86_64", image: "hemlin-build:fedora45-amd64" })
+            vendor: "blood-0.0.30-x86_64", image: "hemlin-build:fedora45-amd64" })
     }
     .None
 }
@@ -2039,7 +2039,7 @@ fn build_in_guest(root: str, home: str, inst: str, check: bool) -> u8 needs {
     if checked != 0u8 { return checked }
     let home_dir_value = home_dir()
     let blood_dir = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
-    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.29" } else { blood_dir }
+    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.30" } else { blood_dir }
     let flags = match env_pick("BLOOD_BUILD_FLAGS", "--opt z --lto full") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },

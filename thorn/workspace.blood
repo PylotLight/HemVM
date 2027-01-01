@@ -4,5 +4,5 @@ Workspace {
     // Vendored pin (M2): the workspace toolchain the CLI builds with —
     // scripts/blood compares against it; upstream leaves it unpinned
     // because its maintainer build uses the locked 0.0.19 instead.
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
 }
