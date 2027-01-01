@@ -152,8 +152,12 @@ pub fn clean_archive_check(root: str, out_arg: str) -> u8 needs {
     let stage = "$tmp/$name"
     std.sys.Fs.make_dir_all("$stage/bin")?
     std.sys.Fs.make_dir_all("$stage/vm")?
-    for script in ["runtime-image.ts", "isolate.ts", "migration.ts"] {
+    for script in ["runtime-image.ts", "isolate.ts", "migration.ts", "android.ts"] {
         std.sys.Fs.copy_file("$tmp/vm/$script", "$stage/vm/$script")?
+    }
+    std.sys.Fs.make_dir_all("$stage/vm/android")?
+    for script in ["build.sh", "sign.sh"] {
+        std.sys.Fs.copy_file("$tmp/vm/android/$script", "$stage/vm/android/$script")?
     }
     std.sys.Fs.make_dir_all("$stage/completions")?
     std.sys.Fs.make_dir_all("$tmp/verify/home")?
@@ -194,8 +198,11 @@ pub fn clean_archive_check(root: str, out_arg: str) -> u8 needs {
     hemlin.boot.require(ihelp.contains("cluster status"), "interactive --help missing cluster status")?
 
     let pcmd = hemlin.boot.command_at(vdir, ["bin/hemvm", "pkg", "--offline", "list"])
-    pcmd.env = .Some(verify_env)
+    pcmd.env = .Some(verify_env.clone())
     let _ = hemlin.boot.checked(pcmd)?
+    hemlin.boot.require(std.sys.Fs.exists("$vdir/vm/android.ts")?, "Packaged archive missing vm/android.ts")?
+    hemlin.boot.require(std.sys.Fs.exists("$vdir/vm/android/build.sh")?, "Packaged archive missing vm/android/build.sh")?
+    hemlin.boot.require(std.sys.Fs.exists("$vdir/vm/android/sign.sh")?, "Packaged archive missing vm/android/sign.sh")?
 
     let digest = hemlin.boot.file_hash("$tmp/$tarball")?
     hemlin.boot.save("$out_dir/$tarball.sha256", "$digest  $tarball\n")?
