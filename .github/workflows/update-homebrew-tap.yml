@@ -1,0 +1,71 @@
+name: Update Homebrew tap
+
+# When a HemVM GitHub release is published, update Formula/hemvm.rb in
+# pylotlight/homebrew-tap to the new version, asset URL and SHA-256 so
+# `brew upgrade hemvm` tracks releases without a manual tap edit.
+# Requires the HOMEBREW_TAP_TOKEN secret (a token trusted by the tap repo).
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  update-tap:
+    name: Update homebrew-tap formula
+    if: github.repository == 'PylotLight/HemVM' && startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require tap token
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN secret is not set on this repository."
+            exit 1
+          fi
+
+      - name: Download and verify release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          asset="hemvm-${version}-macos-arm64.tar.gz"
+          mkdir -p dist-assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$asset" --pattern "$asset.sha256" --dir dist-assets
+          (cd dist-assets && sha256sum -c "$asset.sha256")
+          {
+            echo "VERSION=$version"
+            echo "ASSET=$asset"
+            echo "SHA256=$(cut -d' ' -f1 "dist-assets/$asset.sha256")"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: pylotlight/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update formula and push
+        working-directory: tap
+        run: |
+          set -euo pipefail
+          formula=Formula/hemvm.rb
+          sed -i -E "s|^  url \".*\"|  url \"https://github.com/PylotLight/hemvm/releases/download/v${VERSION}/${ASSET}\"|" "$formula"
+          sed -i -E "s|^  version \".*\"|  version \"${VERSION}\"|" "$formula"
+          sed -i -E "s|^  sha256 \".*\"|  sha256 \"${SHA256}\"|" "$formula"
+          git diff
+          if git diff --quiet; then
+            echo "Tap formula already at ${VERSION}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$formula"
+          git commit -m "hemvm ${VERSION}"
+          git push
