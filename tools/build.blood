@@ -395,12 +395,12 @@ fn platform_for(value: str) -> Option<Platform> {
     .None
 }
 
-// Resolve the platform's vendored toolchain directory (BLOOD_DIR wins).
-fn vendor_dir(picked: Platform) -> str needs { std.sys.Env } {
-    let home = home_dir()
+// Resolve the platform's vendored toolchain directory (BLOOD_DIR wins,
+// then HEMLIN_BUILD/HEMVM_BUILD, then the conventional shared workspace).
+fn vendor_dir(picked: Platform) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let flagged = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
     if !flagged.is_empty() { return flagged }
-    "$home/repos/Vendor/bloodos/vendor/${picked.vendor}"
+    hemvm.tools.vendor_compiler(picked.vendor)?
 }
 
 // Build hemlin-nasd with the vendored Blood compiler inside a container
@@ -420,7 +420,7 @@ pub fn build_nasd(root: str, platform: str, check: bool) -> u8 needs {
     let image = picked.image.clone()
     let artifact_name = picked.artifact.clone()
     let machine = picked.machine.clone()
-    let vendor = vendor_dir(picked)
+    let vendor = vendor_dir(picked)?
     let compiler = "$vendor/blood"
     if !std.sys.Fs.exists(compiler)? || !std.sys.Fs.exists("$vendor/std-store/sysroot.k2")?
             || !std.sys.Fs.exists("$vendor/share")? {
@@ -2037,9 +2037,8 @@ fn build_in_guest(root: str, home: str, inst: str, check: bool) -> u8 needs {
     }
     let checked = build_nasd(root, platform, true)?
     if checked != 0u8 { return checked }
-    let home_dir_value = home_dir()
     let blood_dir = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
-    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Vendor/bloodos/vendor/blood-0.0.30" } else { blood_dir }
+    let blood_dir = if blood_dir.is_empty() { hemvm.tools.vendor_compiler("blood-0.0.30")? } else { blood_dir }
     let flags = match env_pick("BLOOD_BUILD_FLAGS", "--opt z --lto full") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },

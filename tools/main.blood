@@ -74,6 +74,8 @@ Environment:
   HEMVM_CUTOVER_INSTANCE / HEMVM_CUTOVER_BACKUP / HEMVM_DEBUGFS
   HEMVM_VM_LAUNCHER, IMAGES, PLATFORM, PORT, BLOOD_DIR, BLOOD,
   HEMVM_CHECKOUT
+  HEMVM_BUILD / HEMLIN_BUILD
+                        shared Buildroot/compiler/seed workspace root
 "#
 
 fn arg_flag(args: Vec<str>, flag: str) -> bool {
