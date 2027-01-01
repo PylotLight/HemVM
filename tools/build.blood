@@ -400,7 +400,7 @@ fn vendor_dir(picked: Platform) -> str needs { std.sys.Env } {
     let home = home_dir()
     let flagged = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
     if !flagged.is_empty() { return flagged }
-    "$home/repos/Personal/bloodos/vendor/${picked.vendor}"
+    "$home/repos/Vendor/bloodos/vendor/${picked.vendor}"
 }
 
 // Build hemlin-nasd with the vendored Blood compiler inside a container
@@ -2039,7 +2039,7 @@ fn build_in_guest(root: str, home: str, inst: str, check: bool) -> u8 needs {
     if checked != 0u8 { return checked }
     let home_dir_value = home_dir()
     let blood_dir = std.sys.Env.var("BLOOD_DIR").unwrap_or("")
-    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Personal/bloodos/vendor/blood-0.0.30" } else { blood_dir }
+    let blood_dir = if blood_dir.is_empty() { "$home_dir_value/repos/Vendor/bloodos/vendor/blood-0.0.30" } else { blood_dir }
     let flags = match env_pick("BLOOD_BUILD_FLAGS", "--opt z --lto full") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },

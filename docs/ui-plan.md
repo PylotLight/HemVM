@@ -60,7 +60,7 @@ follows.
 ### Blood 0.0.23 — UI and graphics capabilities
 
 From `blood guide ui`, `blood guide packages` and
-`~/repos/Personal/bloodos/vendor/blood-src`:
+`~/repos/Vendor/bloodos/vendor/blood-src`:
 
 - **`pkg/ui`** — retained-mode native UI toolkit, renders to GPU planes
   (quads/text/strokes/icons), not HTML/CSS. Native hosts: macOS (AppKit +

@@ -398,7 +398,7 @@ pub fn ci(root: str, strict: bool, only: Vec<str>) -> u8 needs {
         env_minus(["BLOOD_TOOLCHAIN_ACTIVE"]), 600000000000u64)?
     if !built { return 1u8 }
     let home = home_dir()
-    let seed = match env_pick("SEED", "$home/repos/Personal/bloodos/sdcard.img.gz") {
+    let seed = match env_pick("SEED", "$home/repos/Vendor/bloodos/sdcard.img.gz") {
         .Ok(value) => value,
         .Conflict(a, b) => { std.sys.Stdio.eprintln("$a and $b disagree"); return 2u8 },
     }
