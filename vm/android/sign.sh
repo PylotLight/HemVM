@@ -17,7 +17,7 @@ if [ "$2" = apk ]; then
     "$tools/zipalign" -P 16 -f 4 input.apk aligned.apk >&2
     "$tools/apksigner" sign --ks signing.keystore --ks-key-alias "$3" \
         --ks-pass file:store.pass --key-pass file:key.pass --out signed.apk aligned.apk >&2
-    "$tools/apksigner" verify --verbose signed.apk >&2
+    "$tools/apksigner" verify --verbose --print-certs signed.apk >&2
 else
     jarsigner -keystore signing.keystore -storepass:file store.pass -keypass:file key.pass \
         -signedjar signed.aab input.aab "$3" >&2

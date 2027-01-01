@@ -24,8 +24,10 @@ signed builds, the signing credentials.
 
 Docker pulls [Cirrus Labs' SDK image](https://github.com/cirruslabs/docker-images-android)
 on demand. The default `ghcr.io/cirruslabs/android-sdk:36` includes OpenJDK 21,
-API 36 and Build Tools 36.0.0. It uses `linux/amd64` for the Android host tools,
-so Apple silicon needs Rosetta enabled in the guest. The wrapper must run on
+API 36 and Build Tools 36.0.0. It uses `linux/amd64` by default for Cirrus's image (so Apple silicon needs
+Rosetta enabled in the guest). Custom `--image` references omit `--platform`
+unless requested, so a native `linux/arm64` image runs without emulation. Pass
+`--platform linux/amd64` or `--platform linux/arm64` to override explicitly. The wrapper must run on
 Java 21 (Gradle 8.5 or newer). The first build needs network access for the
 Gradle distribution, plugins, dependencies and any additional SDK packages.
 Use `--image REF` for a compatible trusted image, for example one with an NDK.
@@ -53,7 +55,10 @@ bin/hemvm android build ./mobile --context android \
   The default is `PROJECT/hemvm-android/<job-id>/`.
 - Two Docker volumes per project path retain the Gradle home and Android user
   state, including the debug key. Jobs sharing that path must trust one another.
-  Use `--no-cache` for disposable jobs. This also creates a new debug identity.
+  Pass `--cache-dir PATH` (repeatable, e.g. `--cache-dir /root/.blood`) to
+  persist additional project-scoped toolchain caches. Use `--no-cache` for
+  disposable jobs (cannot be combined with `--cache-dir`). This also creates a
+  new debug identity.
 
 ## Script builds (non-Gradle projects)
 
@@ -100,7 +105,8 @@ HemVM starts a second container with networking disabled, a read-only root
 filesystem, no build volumes and a 1 GiB temporary filesystem. It streams the
 passwords, keystore and artifact over stdin. The signer aligns and signs APKs
 with `zipalign` and `apksigner`, or signs AABs with `jarsigner`, then verifies
-the result. Only the signed file is published, with a `-signed` suffix.
+the result and prints the signing certificate fingerprints (`--print-certs`).
+Only the signed file is published, with a `-signed` suffix.
 
 Use trusted projects, engines and images. The signer has access to the key,
 and a project controls the bytes you sign. Pin an audited image by digest with

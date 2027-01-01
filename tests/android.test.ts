@@ -188,3 +188,55 @@ test("failed signature verification publishes nothing", () => {
   expect(existsSync(join(dir, "sign/signed.apk"))).toBe(true);
   expect(existsSync(output)).toBe(false);
 });
+
+test("default image uses linux/amd64; custom image omits --platform unless requested", () => {
+  const calls = (dir: string) =>
+    readFileSync(join(dir, "docker.log"), "utf8").split(/^--context android run /m).slice(1);
+
+  const { dir, run, flags } = fixture();
+  const def = run(flags);
+  expect(def.code, def.stderr).toBe(0);
+  const defCalls = calls(dir);
+  expect(defCalls).toHaveLength(2);
+  for (const call of defCalls) expect(call.split(" -c ")[0]).toContain("--platform linux/amd64");
+
+  const custom = fixture();
+  const nativeRun = custom.run([...custom.flags, "--image", "my-arm64-sdk:local"]);
+  expect(nativeRun.code, nativeRun.stderr).toBe(0);
+  const customCalls = calls(custom.dir);
+  expect(customCalls).toHaveLength(2);
+  for (const call of customCalls) expect(call.split(" -c ")[0]).not.toContain("--platform");
+
+  const explicit = fixture();
+  const expRun = explicit.run([...explicit.flags, "--image", "my-arm64-sdk:local", "--platform", "linux/arm64"]);
+  expect(expRun.code, expRun.stderr).toBe(0);
+  const expCalls = calls(explicit.dir);
+  expect(expCalls).toHaveLength(2);
+  for (const call of expCalls) expect(call.split(" -c ")[0]).toContain("--platform linux/arm64");
+});
+
+test("cache-dir mounts project-scoped volumes and validates paths", () => {
+  const { dir, run } = fixture();
+  const ok = run(["--cache-dir", "/root/.blood", "--cache-dir", "/root/.cache/"]);
+  expect(ok.code, ok.stderr).toBe(0);
+  const log = readFileSync(join(dir, "docker.log"), "utf8");
+  expect(log).toMatch(/hemvm-android-[0-9a-f]{16}-dir-[0-9a-f]{12}:\/root\/\.blood/);
+  expect(log).toMatch(/hemvm-android-[0-9a-f]{16}-dir-[0-9a-f]{12}:\/root\/\.cache\b/);
+
+  const bad = fixture();
+  for (const args of [
+    ["--platform", "-bad"],
+    ["--platform", "linux"],
+    ["--cache-dir", "relative/path"],
+    ["--cache-dir", "/"],
+    ["--cache-dir", "/workspace"],
+    ["--cache-dir", "/workspace/sub"],
+    ["--cache-dir", "/tmp"],
+    ["--cache-dir", "/root/../etc"],
+    ["--cache-dir", "/root/.blood:ro"],
+    ["--cache-dir", "/root/.blood", "--no-cache"],
+  ]) {
+    expect(bad.run(args).code).not.toBe(0);
+  }
+  expect(existsSync(join(bad.dir, "docker.log"))).toBe(false);
+});

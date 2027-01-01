@@ -20,6 +20,9 @@ const help = [
   "  --artifact GLOB   Workspace-relative artifact glob for --command (repeatable, required)",
   "  --output DIR      New directory for APK/AAB files (default PROJECT/hemvm-android/<job>)",
   "  --image REF       Trusted compatible SDK image (default " + image + ")",
+  "  --platform ARCH   Docker platform (default linux/amd64 for the default image,",
+  "                    omitted for custom --image to use its native architecture)",
+  "  --cache-dir PATH  Extra project-scoped cache volume path (repeatable, e.g. /root/.blood)",
   "  --no-cache        Use a fresh Gradle home and debug key for this job",
   "  --keystore FILE   Sign a single artifact offline (default task assembleRelease)",
   "  --alias NAME      Signing key alias. Keep the keystore outside PROJECT.",
@@ -62,18 +65,20 @@ function snapshot(project: string, archive: string, key?: string) {
     }
   }
   walk("");
-  execFileSync("tar", ["-cf", archive, "--null", "-T", "-"], {
+  const tarFlags = process.platform === "darwin" ? ["--no-xattrs", "--no-mac-metadata"] : [];
+  execFileSync("tar", [...tarFlags, "-cf", archive, "--null", "-T", "-"], {
     input: files.join("\0") + "\0", cwd: project, env: { ...env, COPYFILE_DISABLE: "1" },
   });
 }
 
-async function container(context: string, sdk: string, flags: string[], script: string,
+async function container(context: string, sdk: string, platform: string | undefined, flags: string[], script: string,
                          args: string[], input: AsyncIterable<Buffer>, output: string) {
   const code = readFileSync(join(import.meta.dir, "android", script + ".sh"), "utf8");
   const fd = openSync(output, "wx", 0o600);
+  const platformFlags = platform ? ["--platform", platform] : [];
   try {
     const child = spawn("docker", [
-      "--context", context, "run", "--rm", "-i", "--platform", "linux/amd64",
+      "--context", context, "run", "--rm", "-i", ...platformFlags,
       ...flags, "--entrypoint", "bash", sdk, "-c", code, script, ...args,
     ], { env, stdio: ["pipe", fd, "inherit"] });
     const status = new Promise<void>((ok, fail) => {
@@ -93,7 +98,8 @@ async function main() {
     options: {
       help: { type: "boolean", short: "h" }, context: { type: "string", multiple: true },
       task: { type: "string" }, command: { type: "string" }, artifact: { type: "string", multiple: true },
-      output: { type: "string" }, image: { type: "string" },
+      output: { type: "string" }, image: { type: "string" }, platform: { type: "string" },
+      "cache-dir": { type: "string", multiple: true },
       keystore: { type: "string" }, alias: { type: "string" }, "no-cache": { type: "boolean" },
     },
   });
@@ -105,7 +111,24 @@ async function main() {
   }
   const context = values.context?.[0] ?? env.HEMVM_INSTANCE ?? env.HEMLIN_INSTANCE ?? "hemlin";
   const sdk = values.image ?? image;
+  const platform = values.platform ?? (values.image === undefined ? "linux/amd64" : undefined);
   if (!context || !sdk || sdk.startsWith("-")) throw Error("Invalid Docker context or image");
+  if (platform !== undefined && !/^[a-z0-9_]+\/[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)?$/.test(platform)) {
+    throw Error("Invalid --platform: " + platform);
+  }
+  const cacheDirs: string[] = [];
+  for (const raw of values["cache-dir"] ?? []) {
+    const dir = raw.replace(/\/+$/, "");
+    if (!dir.startsWith("/") || /[\s:\x00-\x1f]/.test(dir) || /(^|\/)\.\.?(\/|$)/.test(dir) ||
+        dir === "/" || dir === "/workspace" || dir.startsWith("/workspace/") ||
+        dir === "/tmp" || dir.startsWith("/tmp/")) {
+      throw Error("Invalid --cache-dir: " + raw);
+    }
+    if (!cacheDirs.includes(dir)) cacheDirs.push(dir);
+  }
+  if (cacheDirs.length && values["no-cache"]) {
+    throw Error("Use --cache-dir or --no-cache, not both");
+  }
   const project = realpathSync(positionals[1] ?? ".");
   const command = values.command;
   const patterns = values.artifact ?? [];
@@ -134,13 +157,17 @@ async function main() {
     const source = join(temp, "source.tar");
     const archive = join(temp, "artifacts.tar");
     const cache = "hemvm-android-" + createHash("sha256").update(project).digest("hex").slice(0, 16);
-    console.error("Android " + (command === undefined ? task : "command") + " on " + context + " using " + sdk);
+    console.error("Android " + (command === undefined ? task : "command") + " on " + context + " using " + sdk + (platform ? " (" + platform + ")" : ""));
     snapshot(project, source, sign?.path);
     const volumes = values["no-cache"] ? [] : [
       "--volume", cache + ":/root/.gradle", "--volume", cache + "-debug:/root/.android",
+      ...cacheDirs.flatMap(dir => {
+        const suffix = createHash("sha256").update(dir).digest("hex").slice(0, 12);
+        return ["--volume", cache + "-dir-" + suffix + ":" + dir];
+      }),
     ];
     const buildArgs = command === undefined ? ["gradle", task] : ["command", command, ...patterns];
-    await container(context, sdk, ["--workdir", "/workspace", ...volumes],
+    await container(context, sdk, platform, ["--workdir", "/workspace", ...volumes],
       "build", buildArgs, createReadStream(source), archive);
     // Stage beside the destination for atomic publication even on external drives.
     mkdirSync(dirname(output), { recursive: true });
@@ -172,7 +199,7 @@ async function main() {
         yield* createReadStream(input);
       }
       const signed = join(stage, "signed." + ext);
-      await container(context, sdk, [
+      await container(context, sdk, platform, [
         "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--workdir", "/tmp",
       ], "sign", [String(key.length), ext, sign.alias], payload(), signed);
       artifacts[0] = artifacts[0].replace(/(-unsigned)?\.(apk|aab)$/, "-signed.$2");
